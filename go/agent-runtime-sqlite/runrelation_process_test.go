@@ -246,7 +246,7 @@ func TestSQLiteRunRelationConcurrentOSProcesses(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer func() { _ = reopened.Close() }()
-			all, err := sqlite.NewRunRelationStore(reopened).ListAll(t.Context())
+			all, err := sqlite.NewRunRelationStore(reopened).ListChildren(t.Context(), winner.ParentRunID)
 			if err != nil || len(all) != 1 || !runrelation.EqualIdentity(all[0], winner) {
 				t.Fatalf("cross-process uniqueness lost: %+v winner=%+v err=%v", all, winner, err)
 			}

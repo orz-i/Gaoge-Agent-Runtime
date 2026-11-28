@@ -6,7 +6,6 @@ import (
 	"testing"
 	"time"
 
-	continuationadapter "github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/adapters/continuation"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/agent"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/continuation"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
@@ -57,7 +56,7 @@ func TestNativeQuarantineBlocksContinuationUntilVerifiedRepair(t *testing.T) {
 	delivery := queuecore.NewMemory(queuecore.Dependencies{})
 	scheduler, err := continuation.NewScheduler(continuation.SchedulerDependencies{
 		Outbox: base, Queue: delivery, Runs: rt, Relations: relations,
-	}, continuationadapter.Triggers()...)
+	})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -8,7 +8,6 @@ import (
 	"testing"
 	"time"
 
-	continuationadapter "github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/adapters/continuation"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/agent"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/continuation"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
@@ -54,23 +53,6 @@ func TestDispatcherRejectsDuplicateResumerRegistration(t *testing.T) {
 		t.Fatalf("duplicate resumer error = %v", err)
 	}
 }
-func TestSchedulerRejectsDuplicateTriggerRegistration(t *testing.T) {
-	t.Parallel()
-	store := memory.NewStore()
-	runtime := newRuntimeWithStore(t, store)
-	relations, err := runrelation.New(memory.NewRunRelationStore(), fixedClock{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	delivery := queuecore.NewMemory(queuecore.Dependencies{Clock: fixedClock{}})
-	resolver := func(kernel.EventDraft) (continuation.Trigger, bool) {
-		return continuation.TriggerSegmentYielded, true
-	}
-	_, err = continuation.NewScheduler(continuation.SchedulerDependencies{Outbox: store, Queue: delivery, Relations: relations, Runs: runtime, Clock: fixedClock{}, ProjectorID: "duplicate-trigger-test"}, continuation.RegisterTriggers(kernel.RunKind("echo"), resolver), continuation.RegisterTriggers(kernel.RunKind("echo"), resolver))
-	if !errors.Is(err, continuation.ErrInvalidInput) {
-		t.Fatalf("duplicate trigger error = %v", err)
-	}
-}
 func assertParentPayload(t *testing.T, job queuecore.Job, parent kernel.Snapshot, child kernel.Snapshot) {
 	t.Helper()
 	var payload continuation.Payload
@@ -101,6 +83,57 @@ func TestSchedulerProjectsUnknownWakeupAsGenericRunReady(t *testing.T) {
 		t.Fatalf("generic wakeup payload = %#v", payload)
 	}
 }
+func TestSchedulerCoalescesBusinessPhaseWakeupsByRevisionAndGeneration(t *testing.T) {
+	fixture := newSchedulerFixture(t)
+	run := createRun(t, fixture.runtime, "one-native-wakeup", agent.RunKind)
+	early := fixedClock{}.Now().Add(time.Minute)
+	late := early.Add(time.Minute)
+	committed, err := fixture.runtime.Apply(t.Context(), run.Run.ID, run.Run.Revision, kernel.Mutation{
+		Status: kernel.RunStatusRunning, State: json.RawMessage(`{}`), Events: []kernel.EventDraft{
+			{Type: "agent.model_invocation.completed", Wakeup: true, WakeupAt: &late},
+			{Type: "interaction.resolved", Wakeup: true, WakeupAt: &early},
+			{Type: "agent.tool_wait_deadline", Wakeup: true, WakeupAt: &late, WakeupGeneration: 7},
+			{Type: "agent.external_result_ready", Wakeup: true, WakeupAt: &early, WakeupGeneration: 7},
+			{Type: "agent.other_wait", Wakeup: true, WakeupAt: &late, WakeupGeneration: 8},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err = fixture.scheduler.Project(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	jobs := queuedJobs(t, fixture.delivery, 3)
+	seen := map[uint64]bool{}
+	for _, job := range jobs {
+		var payload continuation.Payload
+		if err = json.Unmarshal(job.Payload, &payload); err != nil {
+			t.Fatal(err)
+		}
+		if seen[payload.WaitGeneration] || payload.RunID != run.Run.ID || payload.ExpectedRevision != committed.Run.Revision || payload.SourceRevision != committed.Run.Revision || payload.SourceRunID != run.Run.ID {
+			t.Fatalf("duplicate or foreign wakeup: %+v", payload)
+		}
+		seen[payload.WaitGeneration] = true
+		want := early
+		if payload.WaitGeneration == 8 {
+			want = late
+		}
+		if !job.AvailableAt.Equal(want) {
+			t.Fatalf("wrong due time: %s want %s", job.AvailableAt, want)
+		}
+		if (payload.WaitGeneration == 0 && payload.Trigger != continuation.TriggerRunReady) || (payload.WaitGeneration != 0 && payload.Trigger != continuation.TriggerToolWait) {
+			t.Fatalf("phase leaked into wakeup: %+v", payload)
+		}
+	}
+	for _, gen := range []uint64{0, 7, 8} {
+		if !seen[gen] {
+			t.Fatalf("missing generation %d", gen)
+		}
+	}
+}
+
 func TestDispatcherSkipsPausedBudgetUntilExplicitGrantWakeup(t *testing.T) {
 	t.Parallel()
 	runtime := newRuntime(t)
@@ -192,7 +225,7 @@ func newSchedulerFixture(t *testing.T) schedulerFixture {
 		t.Fatal(err)
 	}
 	delivery := queuecore.NewMemory(queuecore.Dependencies{Clock: fixedClock{}})
-	scheduler, err := continuation.NewScheduler(continuation.SchedulerDependencies{Outbox: store, Queue: delivery, Relations: relations, Runs: runtime, Clock: fixedClock{}, ProjectorID: "scheduler-test"}, continuationadapter.Triggers()...)
+	scheduler, err := continuation.NewScheduler(continuation.SchedulerDependencies{Outbox: store, Queue: delivery, Relations: relations, Runs: runtime, Clock: fixedClock{}, ProjectorID: "scheduler-test"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -237,7 +270,7 @@ func newWorkerFixture(t *testing.T) workerFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	payload := continuation.Payload{SchemaVersion: continuation.SchemaVersion, RunID: "run-1", ExpectedRevision: 3, Trigger: continuation.TriggerWaitResolved, SourceRunID: "run-1", SourceRevision: 3}
+	payload := continuation.Payload{SchemaVersion: continuation.SchemaVersion, RunID: "run-1", ExpectedRevision: 3, Trigger: continuation.TriggerRunReady, SourceRunID: "run-1", SourceRevision: 3}
 	encoded, err := json.Marshal(payload)
 	if err != nil {
 		t.Fatal(err)

@@ -60,10 +60,6 @@ func (s *RunRelationStore) ListReconcilePage(ctx context.Context, after string, 
 	return runrelation.ReconciliationPageFromScan(after, limit, scan)
 }
 
-func (s *RunRelationStore) MarkObserved(ctx context.Context, child string, parentRevision, childRevision uint64) error {
-	return s.MarkEnqueued(ctx, child, parentRevision, childRevision)
-}
-
 // MarkEnqueued records only original queue acceptance or feature-verified
 // consumption. It cannot alter Runs, grants, relations, or physical effects.
 func (s *RunRelationStore) MarkEnqueued(ctx context.Context, child string, parentRevision, childRevision uint64) error {

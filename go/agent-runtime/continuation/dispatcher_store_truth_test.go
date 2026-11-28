@@ -56,18 +56,18 @@ func TestDispatcherOnlyACKsAuthoritativelyPersistedTerminalOutcomes(t *testing.T
 		persisted bool
 		nilError  bool
 	}{
-		{name: "self-wakeup uncommitted", trigger: continuation.TriggerSegmentYielded},
-		{name: "self-wakeup committed", trigger: continuation.TriggerSegmentYielded, persisted: true},
-		{name: "self-wakeup uncommitted nil error", trigger: continuation.TriggerSegmentYielded, nilError: true},
-		{name: "self-wakeup committed nil error", trigger: continuation.TriggerSegmentYielded, persisted: true, nilError: true},
+		{name: "self-wakeup uncommitted", trigger: continuation.TriggerRunReady},
+		{name: "self-wakeup committed", trigger: continuation.TriggerRunReady, persisted: true},
+		{name: "self-wakeup uncommitted nil error", trigger: continuation.TriggerRunReady, nilError: true},
+		{name: "self-wakeup committed nil error", trigger: continuation.TriggerRunReady, persisted: true, nilError: true},
 		{name: "child-terminal uncommitted", trigger: continuation.TriggerChildTerminal},
 		{name: "child-terminal committed", trigger: continuation.TriggerChildTerminal, persisted: true},
 		{name: "child-terminal uncommitted nil error", trigger: continuation.TriggerChildTerminal, nilError: true},
 		{name: "child-terminal committed nil error", trigger: continuation.TriggerChildTerminal, persisted: true, nilError: true},
-		{name: "tool-wait uncommitted", trigger: continuation.TriggerToolResultReady},
-		{name: "tool-wait committed", trigger: continuation.TriggerToolResultReady, persisted: true},
-		{name: "tool-wait uncommitted nil error", trigger: continuation.TriggerToolResultReady, nilError: true},
-		{name: "tool-wait committed nil error", trigger: continuation.TriggerToolResultReady, persisted: true, nilError: true},
+		{name: "tool-wait uncommitted", trigger: continuation.TriggerToolWait},
+		{name: "tool-wait committed", trigger: continuation.TriggerToolWait, persisted: true},
+		{name: "tool-wait uncommitted nil error", trigger: continuation.TriggerToolWait, nilError: true},
+		{name: "tool-wait committed nil error", trigger: continuation.TriggerToolWait, persisted: true, nilError: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			runtime := newRuntime(t)
@@ -85,7 +85,7 @@ func TestDispatcherOnlyACKsAuthoritativelyPersistedTerminalOutcomes(t *testing.T
 			if test.trigger == continuation.TriggerChildTerminal {
 				payload.SourceRunID, payload.SourceRevision = "source-run", 2
 			}
-			if test.trigger == continuation.TriggerToolResultReady {
+			if test.trigger == continuation.TriggerToolWait {
 				payload.WaitGeneration = 1
 			}
 			dispatched := dispatcher.Dispatch(t.Context(), payload)

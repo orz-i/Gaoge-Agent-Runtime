@@ -117,20 +117,6 @@ func (s *RunRelationStore) ListChildren(ctx context.Context, parentRunID string)
 	return scanRunRelations(rows)
 }
 
-// ListAll reads all immutable relations in the shared deterministic order.
-func (s *RunRelationStore) ListAll(ctx context.Context) ([]runrelation.Relation, error) {
-	if s == nil || s.db == nil || ctx == nil {
-		return nil, runrelation.ErrInvalidInput
-	}
-	rows, err := s.db.QueryContext(ctx,
-		`SELECT parent_run_id,child_run_id,kind,owner_node_id,created_ns
-		 FROM runtime_run_relations ORDER BY created_ns,kind,owner_node_id,child_run_id`)
-	if err != nil {
-		return nil, conflictOrDatabaseError(err)
-	}
-	return scanRunRelations(rows)
-}
-
 type runRelationScanner interface {
 	Scan(...any) error
 }

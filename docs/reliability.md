@@ -61,26 +61,23 @@ policy remain separate scaling work.
 
 ### Bounded child-terminal reconciliation
 
-The optional `runrelation.ReconciliationPager` lets built-in Memory and PostgreSQL
-adapters scan at most 128 indexed ChildRunIDs per `Scheduler.Reconcile` tick.
-PostgreSQL joins only the scanned IDs to current Run statuses. `MarkEnqueued`
-advances monotonic revisions **after** queue acceptance; optional first-party
-consumption guards use `MarkObserved` only after verifying the parent has
-already consumed the child in durable feature state. The cursor is
-in-memory and disposable, while PostgreSQL handoff progress survives restart.
-A later parent Revision reopens the relation, preserving the early-child,
-late-parent wait race repair. Existing custom Stores without the optional pager
-retain the legacy full-scan fallback.
+The scheduler requires `runrelation.ReconciliationPager`. Memory, SQLite and
+PostgreSQL scan at most 128 indexed ChildRunIDs per tick. SQL joins the scanned
+IDs to current Run statuses; the same scheduler predicate handles outbox
+projection and recovery. `MarkEnqueued` advances monotonic delivery progress
+only after durable queue acceptance. A later parent revision reopens the
+relation to repair early-child/late-parent waits. The cursor is disposable;
+failed rows remain unmarked and are retried after the next wrap. There is no
+full-table fallback or independent in-process retry queue.
 
-**Host migration prerequisite:** add `last_parent_revision` and
-`last_child_revision` to `agent_run_relations` through `postgres.Migrate` before
-starting upgraded workers. For production set `RequireDurableQueue` and use a
-persistent Redis queue; set `ReconcileGuard` to the first-party adapter when
-appropriate. The new SQL query scans a bounded index page, but an entire
-historical relation cycle still takes multiple ticks. A durable dirty-relation
-feed, queue-epoch recovery, and strict production recovery-latency SLO remain
-separate scaling work. See
-[stage-two evidence](audits/2026-10-14-stage2-reconciliation.md).
+AC-07's v2 continuation profile uses one ordinary wakeup and one
+generation-bound Tool wait wakeup, plus the original child-terminal relation
+fact. A Worker invokes the same Runtime resumer as an embedded caller;
+concurrent delivery and direct calls compete on native execution admission.
+A queue ACK, progress watermark, or telemetry event grants no execution or
+effect settlement. Production hosts must configure a durable Redis queue.
+The existing protected terminal-delivery fence still requires trusted Runtime
+quarantine evidence; delivery exhaustion cannot itself close an unknown Run.
 
 Sources: [PostgreSQL agent recovery](../go/agent-runtime-postgres/agent_recovery_real_test.go),
 [PostgreSQL atomicity](../go/agent-runtime-postgres/atomicity_real_test.go),

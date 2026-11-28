@@ -92,7 +92,7 @@ func RunRelationalReconciliationSuite(t *testing.T, store kernel.Store, relation
 	if e := pager.MarkEnqueued(ctx, ready.Run.ID, parent.Run.Revision, ready.Run.Revision); e != nil {
 		t.Fatal(e)
 	}
-	if e := pager.MarkObserved(ctx, ready.Run.ID, 1, 1); e != nil {
+	if e := pager.MarkEnqueued(ctx, ready.Run.ID, 1, 1); e != nil {
 		t.Fatal(e)
 	}
 	relations = reopen()
@@ -109,7 +109,7 @@ func RunRelationalReconciliationSuite(t *testing.T, store kernel.Store, relation
 	check(inputs[1].ChildRunID, 2, ready.Run.ID, true, runrelation.ReconciliationCandidate{
 		Relation: inputs[3], LastParentRevision: parent.Run.Revision, LastChildRevision: ready.Run.Revision,
 	})
-	if e = pager.MarkObserved(ctx, ready.Run.ID, next.Run.Revision, ready.Run.Revision); e != nil {
+	if e = pager.MarkEnqueued(ctx, ready.Run.ID, next.Run.Revision, ready.Run.Revision); e != nil {
 		t.Fatal(e)
 	}
 	if e = pager.MarkEnqueued(ctx, ready.Run.ID, parent.Run.Revision, 1); e != nil {

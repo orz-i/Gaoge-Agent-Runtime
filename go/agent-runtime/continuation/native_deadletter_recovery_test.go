@@ -91,7 +91,7 @@ func TestNativeUnknownToolDeadLetterRequeueKeepsCommitProof(t *testing.T) {
 	payload, err := json.Marshal(continuation.Payload{
 		SchemaVersion: continuation.SchemaVersion, RunID: signal.Run.ID,
 		ExpectedRevision: signal.Run.Revision, SourceRunID: signal.Run.ID,
-		SourceRevision: signal.Run.Revision, Trigger: continuation.TriggerToolResultReady,
+		SourceRevision: signal.Run.Revision, Trigger: continuation.TriggerToolWait,
 		WaitGeneration: wait.Generation,
 	})
 	if err != nil {

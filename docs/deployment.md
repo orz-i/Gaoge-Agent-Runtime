@@ -77,29 +77,23 @@ explicitly, then rerun migration. Do not silently select, rewrite or delete a
 root to make the index succeed. Keep old workers stopped during this migration
 and rollout.
 
-### Stage-two reconciliation migration
+### Continuation delivery profile v2
 
-Before deploying workers with bounded child-terminal reconciliation, run the
-host-owned PostgreSQL migration (`postgres.Migrate(db)` or equivalent) to add
-`last_parent_revision` and `last_child_revision` to `agent_run_relations` as
-non-null columns defaulting to zero. Existing immutable parent/child identities
-are unchanged. The new scheduler uses the optional `runrelation.ReconciliationPager`
-capability to scan at most 128 indexed relation IDs per tick before joining
-parent/child status; custom Store adapters without it retain the legacy
-unbounded `ListAll` fallback.
+AC-07 uses a fresh `runtime-continuations-v2` queue and
+`runtime.continuation.v2` payloads. Stop old workers before switching profiles;
+do not reinterpret or delete old in-flight deliveries. The Host must explicitly
+reconcile any old outstanding operations using their original Runtime facts.
+No production migration is performed by this release.
 
-Existing relations begin with zero handoff watermarks, so an upgraded worker may
-re-enqueue historical terminal-child facts for parents that are still running.
-Keep queue idempotency, downstream effect fencing and dead-letter monitoring in
-place, and avoid mixing old/new workers without an explicit compatibility check.
-A rollback can ignore the extra SQL columns but restores the old full-scan
-behavior. Production hosts should set `SchedulerDependencies.RequireDurableQueue`
-to reject volatile queues and configure Redis persistence and retention.
-To suppress already-consumed first-party child facts, explicitly set
-`SchedulerDependencies.ReconcileGuard = continuationadapter.ReconcileGuard`.
-Unknown/custom kinds remain conservatively eligible; queue-epoch recovery and
-an indexed dirty-relation feed are not provided by this patch. See
-[stage-two governance evidence](audits/2026-10-14-stage2-reconciliation.md).
+The scheduler projects committed Wakeup metadata directly. It coalesces events
+at the same Run revision and wait generation, and uses the original due time.
+The bounded relation pager is required for reconciliation; adapters scan at
+most 128 indexed child IDs per tick. A single monotonic delivery watermark
+advances after durable queue acceptance. Failed candidates are revisited after
+cursor wrap, without an independent in-process retry backlog. Parent/child
+ownership remains immutable. For production use `RequireDurableQueue` and
+configure Redis persistence and retention. Queue leases and ACKs govern
+delivery only, not native execution admission or external effect settlement.
 
 For telemetry, inject the host's OpenTelemetry provider into
 `go/agent-runtime-otel` and export to an OTLP endpoint/Collector. For state and

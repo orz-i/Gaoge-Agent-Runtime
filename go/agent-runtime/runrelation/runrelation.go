@@ -47,15 +47,14 @@ type Store interface {
 	Put(context.Context, Relation) (Relation, bool, error)
 	GetByChild(context.Context, string) (Relation, error)
 	ListChildren(context.Context, string) ([]Relation, error)
-	ListAll(context.Context) ([]Relation, error)
 }
 
 // MaxReconcilePageSize caps each durable relation recovery scan.
 const MaxReconcilePageSize = 128
 
 // ReconciliationCandidate is an immutable relation plus its last settled
-// child-terminal revisions. Progress records queue acceptance or a verified
-// feature-owned consumed fact; it is not an external side-effect receipt.
+// child-terminal revisions. Progress records durable queue acceptance;
+// it is not an external side-effect receipt.
 type ReconciliationCandidate struct {
 	Relation           Relation
 	LastParentRevision uint64
@@ -75,15 +74,13 @@ type ReconciliationPage struct {
 	HasMore          bool
 }
 
-// ReconciliationPager is an optional recovery capability. Adapters may
+// ReconciliationPager is the bounded recovery capability. Adapters may
 // prefilter to terminal children with changed parent/child revisions; results
 // must be ordered by ChildRunID and strictly after the supplied cursor.
-// MarkEnqueued follows queue acceptance; MarkObserved follows a feature-owned
-// guard proving the child was already consumed in the durable parent state.
+// MarkEnqueued follows durable queue acceptance; it never authorizes execution.
 type ReconciliationPager interface {
 	ListReconcilePage(context.Context, string, int) (ReconciliationPage, error)
 	MarkEnqueued(context.Context, string, uint64, uint64) error
-	MarkObserved(context.Context, string, uint64, uint64) error
 }
 
 // ReconciliationProvider exposes the optional pager without widening Store.
@@ -145,8 +142,8 @@ func (registry *Registry) Ensure(ctx context.Context, draft Draft) (Relation, er
 	return persisted, err
 }
 
-// ReconciliationPager exposes bounded recovery when the backing adapter
-// implements it. Existing host-defined Store implementations remain valid.
+// ReconciliationPager exposes bounded recovery for the scheduler; an adapter
+// without paging cannot be used for continuation reconciliation.
 func (registry *Registry) ReconciliationPager() (ReconciliationPager, bool) {
 	if registry == nil || registry.store == nil {
 		return nil, false
@@ -169,19 +166,6 @@ func (registry *Registry) ListChildren(ctx context.Context, parentRunID string) 
 		return nil, ErrInvalidInput
 	}
 	items, err := registry.store.ListChildren(ctx, strings.TrimSpace(parentRunID))
-	if err != nil {
-		return nil, err
-	}
-	Sort(items)
-	return items, nil
-}
-
-// ListAll returns every immutable ownership fact for continuation reconciliation.
-func (registry *Registry) ListAll(ctx context.Context) ([]Relation, error) {
-	if registry == nil || registry.store == nil {
-		return nil, ErrInvalidInput
-	}
-	items, err := registry.store.ListAll(ctx)
 	if err != nil {
 		return nil, err
 	}

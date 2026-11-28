@@ -17,35 +17,24 @@ import (
 // ErrorReporter receives non-transactional scheduling failures for host observability.
 type ErrorReporter func(error)
 
-// ReconcileGuard is an optional feature-owned predicate for a terminal child.
-// Returning false means the parent has already consumed this child in its
-// durable state, so a new parent Revision must not re-enqueue that old fact.
-// Unknown feature kinds should return true to preserve recovery safety.
-type ReconcileGuard func(context.Context, kernel.Snapshot, runrelation.Relation) (bool, error)
-
 // Scheduler converts committed Kernel transitions into idempotent delivery Jobs.
 type Scheduler struct {
 	outbox    kernel.TransitionOutbox
 	queue     Enqueuer
 	relations interface {
 		GetByChild(context.Context, string) (runrelation.Relation, error)
-		ListAll(context.Context) ([]runrelation.Relation, error)
 	}
 	runs      SnapshotLoader
 	clock     kernel.Clock
 	workerID  string
 	jobPolicy queuecore.Policy
-	triggers  map[kernel.RunKind]SelfTriggerResolver
-	guard     ReconcileGuard
 
-	// The optional pager bounds recovery work per tick. Cursor state is local
+	// The pager bounds recovery work per tick. Cursor state is local
 	// and disposable; durable per-relation handoff watermarks live in the Store.
-	reconcilePager    runrelation.ReconciliationPager
-	durableDelivery   bool
-	reconcileMu       sync.Mutex
-	reconcileCursor   string
-	reconcileFailures map[string]runrelation.ReconciliationCandidate
-	reconcileRetryIDs []string
+	reconcilePager  runrelation.ReconciliationPager
+	durableDelivery bool
+	reconcileMu     sync.Mutex
+	reconcileCursor string
 }
 
 // SchedulerDependencies explicitly provide transition projection dependencies.
@@ -54,89 +43,26 @@ type SchedulerDependencies struct {
 	Queue     Enqueuer
 	Relations interface {
 		GetByChild(context.Context, string) (runrelation.Relation, error)
-		ListAll(context.Context) ([]runrelation.Relation, error)
 	}
-	Runs           SnapshotLoader
-	Clock          kernel.Clock
-	ProjectorID    string
-	ReconcileGuard ReconcileGuard
+	Runs        SnapshotLoader
+	Clock       kernel.Clock
+	ProjectorID string
 	// RequireDurableQueue rejects volatile queues for production reconciliation.
 	// Redis persistence and retention still need host-side configuration.
 	RequireDurableQueue bool
 }
 
-const (
-	maxReconcileRetryBacklog   = 128
-	maxReconcileRetriesPerTick = 16
-)
-
-var errReconcileRetryBacklogFull = errors.New("continuation reconciliation retry backlog is full")
-
-// Reconcile repairs terminal child handoffs. Built-in adapters use bounded
-// keyset pages. Progress advances after durable queue acceptance or
-// feature-verified consumption; invalid relations are reported without delivery.
-// Legacy host-defined relation adapters without a pager retain ListAll fallback.
+// Reconcile processes one bounded cursor page. Failure leaves the durable
+// delivery watermark unchanged; subsequent pages proceed and wrap to retry.
 func (scheduler *Scheduler) Reconcile(ctx context.Context) error {
-	if scheduler == nil {
+	if scheduler == nil || ctx == nil {
 		return ErrInvalidInput
-	}
-	if scheduler.reconcilePager == nil {
-		return scheduler.reconcileLegacy(ctx)
 	}
 	scheduler.reconcileMu.Lock()
 	defer scheduler.reconcileMu.Unlock()
-	result := scheduler.retryReconcileFailures(ctx)
-	if err := ctx.Err(); err != nil {
-		return errors.Join(result, err)
-	}
-	page, err := scheduler.reconcilePager.ListReconcilePage(
-		ctx, scheduler.reconcileCursor, runrelation.MaxReconcilePageSize,
-	)
-	if err != nil {
-		return errors.Join(result, err)
-	}
-	result = errors.Join(result, page.RejectionError())
-	lastProcessed := scheduler.reconcileCursor
-	for _, candidate := range page.Candidates {
-		if err = ctx.Err(); err != nil {
-			scheduler.reconcileCursor = lastProcessed
-			return errors.Join(result, err)
-		}
-		id := candidate.Relation.ChildRunID
-		if _, pending := scheduler.reconcileFailures[id]; pending {
-			lastProcessed = id
-			continue
-		}
-		candidateErr := scheduler.reconcileCandidate(ctx, candidate)
-		if err = ctx.Err(); err != nil {
-			// An interrupted candidate must be retried on the next tick.
-			scheduler.reconcileCursor = lastProcessed
-			return errors.Join(result, candidateErr, err)
-		}
-		if candidateErr != nil {
-			if len(scheduler.reconcileFailures) >= maxReconcileRetryBacklog {
-				// The relation remains unsettled in the durable pager. Do not
-				// stall every later candidate behind a full in-memory retry
-				// backlog; a future cursor wrap will revisit this item.
-				result = errors.Join(result, candidateErr, errReconcileRetryBacklogFull)
-				lastProcessed = id
-				continue
-			}
-			if scheduler.reconcileFailures == nil {
-				scheduler.reconcileFailures = make(map[string]runrelation.ReconciliationCandidate)
-			}
-			scheduler.reconcileFailures[id] = candidate
-			scheduler.reconcileRetryIDs = append(scheduler.reconcileRetryIDs, id)
-			result = errors.Join(result, candidateErr)
-		}
-		lastProcessed = id
-	}
-	if page.HasMore {
-		scheduler.reconcileCursor = page.NextCursor
-	} else {
-		scheduler.reconcileCursor = ""
-	}
-	return result
+	next, err := scheduler.reconcilePage(ctx, scheduler.reconcileCursor)
+	scheduler.reconcileCursor = next
+	return err
 }
 
 // ReconcilePage processes one bounded scan range for a short-lived host.
@@ -146,14 +72,17 @@ func (scheduler *Scheduler) Reconcile(ctx context.Context) error {
 // safe: a volatile queue never advances an enqueue watermark, and a durable
 // queue preserves the original job identity. On
 // cancellation, return the last processed position. Empty next means wrap.
-// Unlike Reconcile, this API never uses an unbounded legacy scan or retains
-// an in-memory retry backlog; it is suitable for re-created schedulers.
+// This stateless cursor form uses the same bounded scan as Reconcile.
 func (scheduler *Scheduler) ReconcilePage(ctx context.Context, after string) (next string, err error) {
 	if scheduler == nil || ctx == nil || scheduler.reconcilePager == nil {
 		return after, ErrInvalidInput
 	}
 	scheduler.reconcileMu.Lock()
 	defer scheduler.reconcileMu.Unlock()
+	return scheduler.reconcilePage(ctx, after)
+}
+
+func (scheduler *Scheduler) reconcilePage(ctx context.Context, after string) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return after, err
 	}
@@ -162,7 +91,7 @@ func (scheduler *Scheduler) ReconcilePage(ctx context.Context, after string) (ne
 		return after, err
 	}
 	result := page.RejectionError()
-	next = after
+	next := after
 	for _, candidate := range page.Candidates {
 		if err = ctx.Err(); err != nil {
 			return next, errors.Join(result, err)
@@ -183,111 +112,23 @@ func (scheduler *Scheduler) ReconcilePage(ctx context.Context, after string) (ne
 	return "", result
 }
 
-// retryReconcileFailures rotates a bounded, in-memory retry queue so a single
-// failing relation does not block all later pages. Missing watermarks remain
-// durable; on process restart the cursor resets and old failures are rescanned.
-func (scheduler *Scheduler) retryReconcileFailures(ctx context.Context) error {
-	var result error
-	count := min(maxReconcileRetriesPerTick, len(scheduler.reconcileRetryIDs))
-	for index := 0; index < count; index++ {
-		if err := ctx.Err(); err != nil {
-			return errors.Join(result, err)
-		}
-		id := scheduler.reconcileRetryIDs[0]
-		scheduler.reconcileRetryIDs = scheduler.reconcileRetryIDs[1:]
-		candidate := scheduler.reconcileFailures[id]
-		err := scheduler.reconcileCandidate(ctx, candidate)
-		if err != nil {
-			scheduler.reconcileRetryIDs = append(scheduler.reconcileRetryIDs, id)
-			result = errors.Join(result, err)
-		} else {
-			delete(scheduler.reconcileFailures, id)
-		}
-	}
-	return result
-}
-
-func (scheduler *Scheduler) reconcileCandidate(
-	ctx context.Context, candidate runrelation.ReconciliationCandidate,
-) error {
+func (scheduler *Scheduler) reconcileCandidate(ctx context.Context, candidate runrelation.ReconciliationCandidate) error {
 	if candidate.Relation.Kind != runrelation.KindDelegation {
 		return fmt.Errorf("%w: retired RunRelation kind %q", ErrInvalidInput, candidate.Relation.Kind)
 	}
 	child, err := scheduler.runs.Load(ctx, candidate.Relation.ChildRunID)
-	if errors.Is(err, kernel.ErrNotFound) || (err == nil && !terminal(child.Run.Status)) {
+	if errors.Is(err, kernel.ErrNotFound) {
 		return nil
 	}
 	if err != nil {
 		return err
 	}
-	parent, err := scheduler.runs.Load(ctx, candidate.Relation.ParentRunID)
-	if errors.Is(err, kernel.ErrNotFound) || (err == nil && parent.Run.Status != kernel.RunStatusRunning) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	if !sameRelationTenant(parent, child) {
-		return fmt.Errorf("%w: cross-tenant run relation", ErrInvalidInput)
-	}
-	if candidate.LastParentRevision >= parent.Run.Revision &&
-		candidate.LastChildRevision >= child.Run.Revision {
-		return nil
-	}
-	if scheduler.guard != nil {
-		needed, guardErr := scheduler.guard(ctx, parent, candidate.Relation)
-		if guardErr != nil {
-			return guardErr
-		}
-		if !needed {
-			// A feature-verified consumed child is a settled fact, not a new
-			// delivery. Advance the observed revisions to suppress replay.
-			return scheduler.reconcilePager.MarkObserved(
-				ctx, child.Run.ID, parent.Run.Revision, child.Run.Revision,
-			)
-		}
-	}
-	if err = scheduler.Schedule(ctx, Payload{
-		SchemaVersion: SchemaVersion, RunID: parent.Run.ID,
-		ExpectedRevision: parent.Run.Revision, Trigger: TriggerChildTerminal,
-		SourceRunID: child.Run.ID, SourceRevision: child.Run.Revision,
-	}); err != nil {
-		return err
-	}
-	// A volatile (or undeclared) queue can lose accepted work independently
-	// of the relation Store. Leave the original fact discoverable on wrap.
-	// Only the verified-consumed guard above can mark it without durable delivery.
-	if !scheduler.durableDelivery {
-		return nil
-	}
-	return scheduler.reconcilePager.MarkEnqueued(
-		ctx, child.Run.ID, parent.Run.Revision, child.Run.Revision,
-	)
-}
-
-func (scheduler *Scheduler) reconcileLegacy(ctx context.Context) error {
-	relations, err := scheduler.relations.ListAll(ctx)
-	if err != nil {
-		return err
-	}
-	var result error
-	for _, relation := range relations {
-		child, loadErr := scheduler.runs.Load(ctx, relation.ChildRunID)
-		if errors.Is(loadErr, kernel.ErrNotFound) || (loadErr == nil && !terminal(child.Run.Status)) {
-			continue
-		}
-		if loadErr != nil {
-			result = errors.Join(result, loadErr)
-			continue
-		}
-		result = errors.Join(result, scheduler.scheduleRelation(ctx, relation, child))
-	}
-	return result
+	return scheduler.scheduleRelation(ctx, candidate, child)
 }
 
 // Project drains the durable committed-transition outbox. Queue identity makes
-// retry after enqueue-before-ack idempotent: a duplicate queue conflict is a
-// successful logical handoff and the outbox record can then be acknowledged.
+// retry after enqueue-before-ack idempotent: exact duplicate acceptance
+// permits acknowledgement; a conflicting identity remains retryable.
 func (scheduler *Scheduler) Project(ctx context.Context) error {
 	if scheduler == nil || scheduler.outbox == nil {
 		return ErrInvalidInput
@@ -319,7 +160,7 @@ func (scheduler *Scheduler) Project(ctx context.Context) error {
 }
 
 // NewScheduler creates a durable committed-transition projector.
-func NewScheduler(dependencies SchedulerDependencies, registrations ...TriggerRegistration) (*Scheduler, error) {
+func NewScheduler(dependencies SchedulerDependencies) (*Scheduler, error) {
 	if dependencies.Outbox == nil || dependencies.Queue == nil || dependencies.Relations == nil || dependencies.Runs == nil {
 		return nil, ErrInvalidInput
 	}
@@ -334,24 +175,17 @@ func NewScheduler(dependencies SchedulerDependencies, registrations ...TriggerRe
 	if strings.TrimSpace(dependencies.ProjectorID) == "" {
 		dependencies.ProjectorID = randomWorkerID() + "-projector"
 	}
-	triggers := make(map[kernel.RunKind]SelfTriggerResolver, len(registrations))
-	for _, registration := range registrations {
-		if !validRegistrationKind(registration.kind) || registration.resolver == nil {
-			return nil, ErrInvalidInput
-		}
-		if _, duplicate := triggers[registration.kind]; duplicate {
-			return nil, ErrInvalidInput
-		}
-		triggers[registration.kind] = registration.resolver
+	provider, ok := dependencies.Relations.(runrelation.ReconciliationProvider)
+	if !ok {
+		return nil, ErrInvalidInput
 	}
-	var pager runrelation.ReconciliationPager
-	if provider, ok := dependencies.Relations.(runrelation.ReconciliationProvider); ok {
-		pager, _ = provider.ReconciliationPager()
+	pager, ok := provider.ReconciliationPager()
+	if !ok || pager == nil {
+		return nil, ErrInvalidInput
 	}
 	return &Scheduler{
 		outbox: dependencies.Outbox, queue: dependencies.Queue, relations: dependencies.Relations, runs: dependencies.Runs,
-		clock: dependencies.Clock, workerID: strings.TrimSpace(dependencies.ProjectorID), triggers: triggers,
-		guard:          dependencies.ReconcileGuard,
+		clock: dependencies.Clock, workerID: strings.TrimSpace(dependencies.ProjectorID),
 		reconcilePager: pager, durableDelivery: durableDelivery,
 		jobPolicy: queuecore.Policy{
 			MaxAttempts: 12, VisibilityTimeout: 2 * time.Minute,
@@ -368,20 +202,28 @@ func (scheduler *Scheduler) projectTransition(ctx context.Context, transition ke
 	if terminal(transition.Status) {
 		result = errors.Join(result, scheduler.scheduleOwningParent(ctx, transition))
 	}
+	// One wakeup per original committed Run revision and wait generation.
+	// When several events describe that wakeup, retain the earliest due time.
+	due := make(map[uint64]*time.Time)
 	for _, event := range transition.Events {
 		if !event.Wakeup {
 			continue
 		}
+		generation := event.WakeupGeneration
+		previous, exists := due[generation]
+		if !exists || previous != nil && (event.WakeupAt == nil || event.WakeupAt.Before(*previous)) {
+			due[generation] = event.WakeupAt
+		}
+	}
+	for generation, at := range due {
 		trigger := TriggerRunReady
-		if registered, ok := scheduler.selfTrigger(transition.Kind, event); ok {
-			trigger = registered
+		if generation != 0 {
+			trigger = TriggerToolWait
 		}
 		result = errors.Join(result, scheduler.schedule(ctx, Payload{
-			SchemaVersion: SchemaVersion, RunID: transition.RunID,
-			ExpectedRevision: transition.Revision, Trigger: trigger,
-			SourceRunID: transition.RunID, SourceRevision: transition.Revision,
-			WaitGeneration: event.WakeupGeneration,
-		}, event.WakeupAt))
+			SchemaVersion: SchemaVersion, RunID: transition.RunID, ExpectedRevision: transition.Revision,
+			Trigger: trigger, SourceRunID: transition.RunID, SourceRevision: transition.Revision, WaitGeneration: generation,
+		}, at))
 	}
 	return result
 }
@@ -427,62 +269,60 @@ func (scheduler *Scheduler) scheduleOwningParent(ctx context.Context, transition
 	if err != nil {
 		return err
 	}
-	return scheduler.scheduleRelation(ctx, relation, child)
+	return scheduler.scheduleRelation(ctx, runrelation.ReconciliationCandidate{Relation: relation}, child)
 }
 
 func sameRelationTenant(parent, child kernel.Snapshot) bool {
 	return parent.Run.Actor.TenantID != "" && parent.Run.Actor.TenantID == child.Run.Actor.TenantID
 }
 
-func (scheduler *Scheduler) scheduleRelation(
-	ctx context.Context,
-	relation runrelation.Relation,
-	child kernel.Snapshot,
-) error {
+// The same delivery predicate serves committed-transition projection and
+// periodic repair. The watermark is delivery progress, never Run authority.
+func (scheduler *Scheduler) scheduleRelation(ctx context.Context, candidate runrelation.ReconciliationCandidate, child kernel.Snapshot) error {
+	relation := candidate.Relation
 	if relation.Kind != runrelation.KindDelegation {
 		return fmt.Errorf("%w: retired RunRelation kind %q", ErrInvalidInput, relation.Kind)
+	}
+	if !terminal(child.Run.Status) {
+		return nil
 	}
 	parent, err := scheduler.runs.Load(ctx, relation.ParentRunID)
 	if errors.Is(err, kernel.ErrNotFound) {
 		return nil
 	}
-	if err != nil || terminal(parent.Run.Status) {
+	if err != nil || parent.Run.Status != kernel.RunStatusRunning {
 		return err
 	}
-	// A persisted relation is an ownership hint, not a grant to cross a
-	// tenant boundary. Keep invalid work retryable for host diagnostics.
-	if child.Run.ID != relation.ChildRunID || !sameRelationTenant(parent, child) {
-		return fmt.Errorf("%w: cross-tenant run relation", ErrInvalidInput)
+	if child.Run.ID != relation.ChildRunID || parent.Run.ID != relation.ParentRunID || !sameRelationTenant(parent, child) {
+		return fmt.Errorf("%w: cross-tenant or mismatched run relation", ErrInvalidInput)
 	}
-	return scheduler.Schedule(ctx, Payload{
-		SchemaVersion: SchemaVersion, RunID: parent.Run.ID,
-		ExpectedRevision: parent.Run.Revision, Trigger: TriggerChildTerminal,
-		SourceRunID: child.Run.ID, SourceRevision: child.Run.Revision,
-	})
-}
-
-func (scheduler *Scheduler) selfTrigger(kind kernel.RunKind, event kernel.EventDraft) (Trigger, bool) {
-	resolver, ok := scheduler.triggers[kind]
-	if !ok {
-		return "", false
+	if candidate.LastParentRevision >= parent.Run.Revision && candidate.LastChildRevision >= child.Run.Revision {
+		return nil
 	}
-	return resolver(event)
+	if err = scheduler.Schedule(ctx, Payload{SchemaVersion: SchemaVersion, RunID: parent.Run.ID,
+		ExpectedRevision: parent.Run.Revision, Trigger: TriggerChildTerminal, SourceRunID: child.Run.ID, SourceRevision: child.Run.Revision}); err != nil {
+		return err
+	}
+	if !scheduler.durableDelivery {
+		return nil
+	}
+	return scheduler.reconcilePager.MarkEnqueued(ctx, child.Run.ID, parent.Run.Revision, child.Run.Revision)
 }
 
 func clientJobID(payload Payload) string {
 	if payload.Trigger == TriggerChildTerminal {
 		return fmt.Sprintf("%s:%s:%s:%d:%d", payload.Trigger, payload.RunID, payload.SourceRunID, payload.SourceRevision, payload.ExpectedRevision)
 	}
-	return fmt.Sprintf("%s:%s:%s:%d", payload.Trigger, payload.RunID, payload.SourceRunID, payload.SourceRevision)
+	return fmt.Sprintf("%s:%s:%d:%d", payload.Trigger, payload.RunID, payload.SourceRevision, payload.WaitGeneration)
 }
 
 func triggerPriority(trigger Trigger) int {
 	switch trigger {
 	case TriggerChildTerminal:
 		return 20
-	case TriggerApprovalResolved, TriggerModelReady, TriggerWaitResolved, TriggerToolWaitDeadline, TriggerToolResultReady:
+	case TriggerToolWait:
 		return 10
-	case TriggerSegmentYielded, TriggerRunReady:
+	case TriggerRunReady:
 		return 0
 	default:
 		return 0

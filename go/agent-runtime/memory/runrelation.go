@@ -2,7 +2,6 @@ package memory
 
 import (
 	"context"
-	"errors"
 	"sort"
 	"strings"
 	"sync"
@@ -100,21 +99,6 @@ func (store *RunRelationStore) ListChildren(
 	return result, nil
 }
 
-// ListAll returns every relation in deterministic order.
-func (store *RunRelationStore) ListAll(_ context.Context) ([]runrelation.Relation, error) {
-	if store == nil {
-		return nil, runrelation.ErrInvalidInput
-	}
-	store.mu.RLock()
-	defer store.mu.RUnlock()
-	result := make([]runrelation.Relation, 0, len(store.byChild))
-	for _, relation := range store.byChild {
-		result = append(result, relation)
-	}
-	runrelation.Sort(result)
-	return result, nil
-}
-
 type reconciliationProgress struct {
 	parentRevision uint64
 	childRevision  uint64
@@ -148,23 +132,6 @@ func (store *RunRelationStore) ListReconcilePage(
 		page.NextCursor = id
 	}
 	return page, nil
-}
-
-// ListReconcileCandidates preserves the previous convenience surface. Use
-// ListReconcilePage for bounded scans with correct cursor advancement.
-func (store *RunRelationStore) ListReconcileCandidates(
-	ctx context.Context, afterChildRunID string, limit int,
-) ([]runrelation.ReconciliationCandidate, error) {
-	page, err := store.ListReconcilePage(ctx, afterChildRunID, limit)
-	return page.Candidates, errors.Join(err, page.RejectionError())
-}
-
-// MarkObserved records that a feature-owned guard verified this child was
-// already consumed by the parent. It shares the monotonic progress update.
-func (store *RunRelationStore) MarkObserved(
-	ctx context.Context, childRunID string, parentRevision, childRevision uint64,
-) error {
-	return store.MarkEnqueued(ctx, childRunID, parentRevision, childRevision)
 }
 
 // MarkEnqueued advances the durable-handoff watermark monotonically.

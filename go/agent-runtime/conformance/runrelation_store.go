@@ -76,11 +76,11 @@ func testRunRelationQueries(t *testing.T, store runrelation.Store) {
 	if err != nil || resolved.OwnerNodeID != "step-2" {
 		t.Fatalf("resolved = %#v, err=%v", resolved, err)
 	}
-	all, err := store.ListAll(context.Background())
-	if err != nil || len(all) != 3 || all[0].ChildRunID != "child-3" ||
-		all[1].ChildRunID != "child-1" || all[2].ChildRunID != "child-2" {
-		t.Fatalf("all = %#v, err=%v", all, err)
+	otherChildren, err := store.ListChildren(context.Background(), "parent-other")
+	if err != nil || len(otherChildren) != 1 || !runrelation.EqualIdentity(otherChildren[0], other) {
+		t.Fatalf("unrelated parent children = %#v, err=%v", otherChildren, err)
 	}
+
 }
 
 func testRunRelation(parent, child string, kind runrelation.Kind, owner string, seconds int) runrelation.Relation {

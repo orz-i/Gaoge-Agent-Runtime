@@ -13,9 +13,9 @@ import (
 )
 
 const (
-	QueueName     = "runtime-continuations"
-	JobKind       = "runtime.continuation.v1"
-	SchemaVersion = 1
+	QueueName     = "runtime-continuations-v2"
+	JobKind       = "runtime.continuation.v2"
+	SchemaVersion = 2
 )
 
 var (
@@ -30,19 +30,11 @@ var (
 // Trigger identifies the committed fact that permits a Run to resume.
 type Trigger string
 
+// Only the durable delivery identity matters, not the business phase.
 const (
-	TriggerChildTerminal    Trigger = "child_terminal"
-	TriggerApprovalResolved Trigger = "approval_resolved"
-	TriggerModelReady       Trigger = "model_ready"
-	TriggerWaitResolved     Trigger = "wait_resolved"
-	TriggerSegmentYielded   Trigger = "segment_yielded"
-	TriggerToolWaitDeadline Trigger = "tool_wait_deadline"
-	TriggerToolResultReady  Trigger = "tool_result_ready"
-	// TriggerRunReady is the feature-neutral fallback for any committed event
-	// explicitly marked Wakeup. Feature-specific trigger names remain useful for
-	// prioritization/diagnostics, but correctness must not depend on every new
-	// autonomous event type being duplicated in the continuation registry.
-	TriggerRunReady Trigger = "run_ready"
+	TriggerRunReady      Trigger = "run_ready"
+	TriggerChildTerminal Trigger = "child_terminal"
+	TriggerToolWait      Trigger = "tool_wait"
 )
 
 // Payload is the immutable continuation Job body. ExpectedRevision prevents a
@@ -127,7 +119,7 @@ func normalizePayload(payload Payload) (Payload, error) {
 		payload.ExpectedRevision == 0 || payload.SourceRevision == 0 || !validTrigger(payload.Trigger) {
 		return Payload{}, ErrInvalidInput
 	}
-	if (payload.Trigger == TriggerToolWaitDeadline || payload.Trigger == TriggerToolResultReady) && payload.WaitGeneration == 0 {
+	if (payload.Trigger == TriggerToolWait) != (payload.WaitGeneration != 0) {
 		return Payload{}, ErrInvalidInput
 	}
 	// The projector emits self-wakeups only from the owning Run and its
@@ -152,9 +144,7 @@ func decodePayload(encoded json.RawMessage) (Payload, error) {
 }
 
 func validTrigger(trigger Trigger) bool {
-	return trigger == TriggerChildTerminal || trigger == TriggerApprovalResolved ||
-		trigger == TriggerModelReady || trigger == TriggerWaitResolved || trigger == TriggerSegmentYielded ||
-		trigger == TriggerRunReady || trigger == TriggerToolWaitDeadline || trigger == TriggerToolResultReady
+	return trigger == TriggerRunReady || trigger == TriggerChildTerminal || trigger == TriggerToolWait
 }
 
 func terminal(status kernel.RunStatus) bool {

@@ -8,7 +8,6 @@ import (
 	"testing"
 	"time"
 
-	continuationadapter "github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/adapters/continuation"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/agent"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/continuation"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
@@ -97,7 +96,7 @@ func TestNativeDirectAndContinuationWorkerCompeteUnderSameLease(t *testing.T) {
 	queue := queuecore.NewMemory(queuecore.Dependencies{})
 	scheduler, err := continuation.NewScheduler(continuation.SchedulerDependencies{
 		Outbox: base, Queue: queue, Runs: rt, Relations: relations,
-	}, continuationadapter.Triggers()...)
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -112,8 +111,15 @@ func TestNativeDirectAndContinuationWorkerCompeteUnderSameLease(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	reports := make(chan error, 8)
 	worker, err := continuation.NewWorker(queue, dispatcher, continuation.WorkerOptions{
-		WorkerID: "hosted-worker", PollInterval: 5 * time.Millisecond, ClaimLimit: 1,
+		WorkerID: "hosted-worker", PollInterval: 5 * time.Millisecond, ClaimLimit: 1, Concurrency: 2,
+		Report: func(e error) {
+			select {
+			case reports <- e:
+			default:
+			}
+		},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -143,6 +149,26 @@ func TestNativeDirectAndContinuationWorkerCompeteUnderSameLease(t *testing.T) {
 	_, contender := direct.Resume(t.Context(), started.Run.ID, latest.Run.Revision)
 	if !errors.Is(contender, agent.ErrModelOutcomeUnknown) || m.calls.Load() != 1 {
 		t.Fatalf("direct activation bypassed pending physical outcome: %v calls=%d", contender, m.calls.Load())
+	}
+	// A second worker lane may deliver a wakeup for the very same Run while
+	// its first physical callback is running. Runtime, not a process-local
+	// Worker lock, must reject the contender without another Model effect.
+	if err = scheduler.Schedule(t.Context(), continuation.Payload{
+		RunID: latest.Run.ID, ExpectedRevision: latest.Run.Revision,
+		Trigger: continuation.TriggerRunReady, SourceRunID: latest.Run.ID, SourceRevision: latest.Run.Revision,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case report := <-reports:
+		if !errors.Is(report, agent.ErrModelOutcomeUnknown) {
+			t.Fatalf("second delivery did not preserve unknown original outcome: %v", report)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("second delivery was serialized by Worker instead of reaching Runtime")
+	}
+	if m.calls.Load() != 1 {
+		t.Fatal("parallel delivery duplicated Model")
 	}
 	unchanged, loadErr := rt.Load(t.Context(), started.Run.ID)
 	retained, grantErr := rt.LookupChildExecution(t.Context(), started.Run.ID)

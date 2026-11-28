@@ -57,9 +57,7 @@ func TestRegistryRejectsUnavailableAndInvalidInputs(t *testing.T) {
 	if _, err = unavailable.ListChildren(context.Background(), "parent"); !errors.Is(err, runrelation.ErrInvalidInput) {
 		t.Fatalf("nil children error=%v", err)
 	}
-	if _, err = unavailable.ListAll(context.Background()); !errors.Is(err, runrelation.ErrInvalidInput) {
-		t.Fatalf("nil all error=%v", err)
-	}
+
 }
 func TestPrepareRejectsInvalidRelationContracts(t *testing.T) {
 	t.Parallel()

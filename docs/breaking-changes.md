@@ -3474,3 +3474,24 @@ The continuation-claim Item is now separate from a persisted completion Item, wr
 - **No late physical effects after cancellation ACK:** A2A `ResumeRun` and `CancelRun` now serialize their *external* operation admission through the original signed Kernel revision CAS and preserve an exclusive pending physical intent until the original callback actually returns. `LoadRun` and subsequent Controls return `ErrRemoteOutcomeUnknown` rather than certifying remote terminal status while a submitted Send/Cancel may still begin. A pending, returned cancellation response is not permission to resend `CancelTask`; the original remote task may be reconciled via read-only GET once the physical return marker has been durably recorded.
 - **Caller Revision remains authoritative:** `Plugin.ResumeRun`/`Plugin.Cancel` no longer rebind stale `expectedRevision` requests to a newer remote input wait after Host routing. A changed revision fails with `kernel.ErrConflict` before external calls. Remote GetTask transport errors are returned as stable non-sensitive unknown-outcome errors, not untrusted provider text.
 - **Unresolved after crash:** previously admitted sends/cancels without a durable original callback-return fact remain blocked for explicit operator/remote-provider reconciliation. No timeout-based re-admission, response-ID de-duplication assumption, legacy proof compatibility, or synthetic no-effect ACK is introduced. The A2A evaluation corpus is now revision 3.
+
+
+### AC-07 continuation and relation hard cut
+
+- The continuation queue and Job schema are v2; use the exported
+  `continuation.QueueName`, `JobKind`, and `SchemaVersion`. No v1 job
+  compatibility decoder or dual dispatch path. Existing deployments must
+  stop old consumers and reconcile original in-flight Runtime facts before
+  switching to a new queue profile.
+- `NewScheduler` consumes committed Wakeup metadata directly; remove
+  `TriggerRegistration`, `RegisterTriggers`, `continuationadapter.Triggers`
+  and the redundant `continuationadapter.Resumers` wrapper; register the same
+  Runner directly with `RegisterResumer(agent.RunKind, runner)`. Use `TriggerRunReady`, `TriggerToolWait`
+  (exact wait generation), or `TriggerChildTerminal` (original relation).
+- Reconciliation requires bounded paging. Remove `ListAll`,
+  `ListReconcileCandidates`, `MarkObserved`, and `ReconcileGuard`; use
+  `GetByChild`, `ListChildren`, `ListReconcilePage`, and the delivery-only
+  `MarkEnqueued` watermark.
+- Workers no longer serialize Run IDs in a process-local lock. All actual
+  resumers must enforce original Runtime execution ownership and CAS; Queue
+  leases remain delivery leases.

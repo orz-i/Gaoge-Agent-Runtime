@@ -16,7 +16,6 @@ import (
 	"github.com/google/uuid"
 	postgresadapter "github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-postgres"
 	redisadapter "github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-redis"
-	continuationadapter "github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/adapters/continuation"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/agent"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/continuation"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
@@ -266,7 +265,7 @@ func TestRealPostgresRedisNativeEarlySignalProviderRecovery(t *testing.T) {
 		Outbox: postgresadapter.NewKernelStore(db), Queue: queue, Relations: relations,
 		Runs:                projectorRuntime,
 		RequireDurableQueue: true, ProjectorID: id + "-projector",
-	}, continuationadapter.Triggers()...)
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -283,7 +282,7 @@ func TestRealPostgresRedisNativeEarlySignalProviderRecovery(t *testing.T) {
 		if err = json.Unmarshal(job.Payload, &payload); err != nil {
 			t.Fatal(err)
 		}
-		if payload.RunID == id && payload.Trigger == continuation.TriggerToolResultReady &&
+		if payload.RunID == id && payload.Trigger == continuation.TriggerToolWait &&
 			payload.WaitGeneration == pending.Generation {
 			readyJob = job
 		}

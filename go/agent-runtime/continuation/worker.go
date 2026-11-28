@@ -47,12 +47,6 @@ type Worker struct {
 	closed  bool
 	cancel  context.CancelFunc
 	done    chan struct{}
-	runs    map[string]*workerRunGate
-}
-
-type workerRunGate struct {
-	ready chan struct{}
-	refs  int
 }
 
 // NewWorker constructs a leased continuation consumer.
@@ -78,7 +72,7 @@ func NewWorker(queue DeliveryQueue, handler Handler, options WorkerOptions) (*Wo
 	if options.Concurrency > 100 {
 		return nil, ErrInvalidInput
 	}
-	return &Worker{queue: queue, handler: handler, options: options, runs: map[string]*workerRunGate{}}, nil
+	return &Worker{queue: queue, handler: handler, options: options}, nil
 }
 
 // Start begins bounded polling until the host context or Close cancels it.
@@ -241,7 +235,7 @@ func (worker *Worker) consumeDelivery(ctx context.Context, delivery queuecore.De
 		err = ErrInvalidInput
 	}
 	if err == nil {
-		err = worker.dispatchRun(dispatchCtx, payload)
+		err = worker.handler.Dispatch(dispatchCtx, payload)
 	}
 	terminalFenced := false
 	if err != nil {
@@ -291,36 +285,6 @@ func (worker *Worker) consumeDelivery(ctx context.Context, delivery queuecore.De
 		err = errors.Join(err, nackErr)
 	}
 	worker.report(err)
-}
-
-// Distinct child-terminal deliveries can target the same legacy Run. Keep
-// those activations serial even while unrelated Runs make progress. Queue
-// lease renewal remains active while waiting; cancellation releases the lane.
-func (worker *Worker) dispatchRun(ctx context.Context, payload Payload) error {
-	worker.mu.Lock()
-	gate := worker.runs[payload.RunID]
-	if gate == nil {
-		gate = &workerRunGate{ready: make(chan struct{}, 1)}
-		gate.ready <- struct{}{}
-		worker.runs[payload.RunID] = gate
-	}
-	gate.refs++
-	worker.mu.Unlock()
-	defer func() {
-		worker.mu.Lock()
-		gate.refs--
-		if gate.refs == 0 {
-			delete(worker.runs, payload.RunID)
-		}
-		worker.mu.Unlock()
-	}()
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-gate.ready:
-		defer func() { gate.ready <- struct{}{} }()
-		return worker.handler.Dispatch(ctx, payload)
-	}
 }
 
 // Invalid payloads cannot identify an authoritative Run and are orphan

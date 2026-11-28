@@ -8,7 +8,6 @@ import (
 	"testing"
 	"time"
 
-	continuationadapter "github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/adapters/continuation"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/agent"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/continuation"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
@@ -87,7 +86,7 @@ func newDurableWaitFixture(t *testing.T) *durableWaitFixture {
 	}
 	fixture.relations = relations
 	fixture.queue = queuecore.NewMemory(queuecore.Dependencies{Clock: fixture.clock})
-	fixture.scheduler, err = continuation.NewScheduler(continuation.SchedulerDependencies{Outbox: fixture.store, Queue: fixture.queue, Relations: relations, Runs: fixture.runtime, Clock: fixture.clock}, continuationadapter.Triggers()...)
+	fixture.scheduler, err = continuation.NewScheduler(continuation.SchedulerDependencies{Outbox: fixture.store, Queue: fixture.queue, Relations: relations, Runs: fixture.runtime, Clock: fixture.clock})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -286,7 +285,7 @@ func TestNativeToolWaitDispatchRequiresVerifiedProviderReceipt(t *testing.T) {
 	}
 	payload := continuation.Payload{SchemaVersion: continuation.SchemaVersion,
 		RunID: signaled.Run.ID, ExpectedRevision: signaled.Run.Revision,
-		Trigger:     continuation.TriggerToolResultReady,
+		Trigger:     continuation.TriggerToolWait,
 		SourceRunID: signaled.Run.ID, SourceRevision: signaled.Run.Revision,
 		WaitGeneration: wait.Generation}
 	dispatchErr := dispatcher.Dispatch(ctx, payload)
