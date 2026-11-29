@@ -11,6 +11,7 @@ import (
 	harness "github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-harness"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/agent"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/budget"
+	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/model"
 )
 
@@ -117,7 +118,12 @@ func RejectedHostedReceiptPreservesOriginalQuota(t *testing.T, factory func(*tes
 				t.Fatalf("original model state: %+v %v", state.ModelInvocations, err)
 			}
 			inv := state.ModelInvocations[0]
-			if inv.ErrorCode != "model.post_generation_failed" || !reflect.DeepEqual(model.CloneResponse(inv.Response), model.CloneResponse(billing)) {
+			runtime, err := kernel.New(kernel.Dependencies{Store: runs})
+			if err != nil {
+				t.Fatal(err)
+			}
+			response, err := agent.ReadModelResponse(ctx, runtime, inv)
+			if err != nil || inv.ErrorCode != "model.post_generation_failed" || !reflect.DeepEqual(model.CloneResponse(response), model.CloneResponse(billing)) {
 				t.Fatalf("rejected model payload was authorized: %+v", inv)
 			}
 		})

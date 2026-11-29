@@ -248,13 +248,14 @@ func assertCompletedRejectedToolReceipt(t *testing.T, rejectedOutput []any) {
 		t.Fatalf("lost known paid usage: budget=%+v invocations=%+v", view.Budget.Usage, view.ModelInvocations)
 	}
 	for i, invocation := range view.ModelInvocations {
-		if invocation.Status != agent.ModelInvocationConsumed || invocation.ExecutionAttempt != 1 ||
+		response, receiptErr := agent.ReadModelResponse(t.Context(), rt, invocation)
+		if receiptErr != nil || invocation.Status != agent.ModelInvocationConsumed || invocation.ExecutionAttempt != 1 ||
 			invocation.ProviderResponseID != fmt.Sprintf("paid-response-%d", i+1) ||
-			invocation.Response.Usage == nil || invocation.Response.Usage.InputTokens != 17 || invocation.Response.Usage.OutputTokens != 5 ||
+			response.Usage == nil || response.Usage.InputTokens != 17 || response.Usage.OutputTokens != 5 ||
 			invocation.CompletedAt == nil || invocation.ConsumedAt == nil ||
 			(i == 1 && (invocation.ErrorCode != "model.post_generation_failed" ||
-				len(invocation.Response.ToolCalls) != 0 || invocation.Response.ProviderReplay != nil ||
-				invocation.Response.Content != "")) {
+				len(response.ToolCalls) != 0 || response.ProviderReplay != nil ||
+				response.Content != "")) {
 			t.Fatalf("non-durable or unsafe paid response %d: %+v", i, invocation)
 		}
 	}

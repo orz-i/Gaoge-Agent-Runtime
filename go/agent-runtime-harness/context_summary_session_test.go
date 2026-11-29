@@ -436,7 +436,7 @@ func TestAgentSessionSummaryProducesNativeStateAndVerifiesPriorOrigin(t *testing
 				return
 			}
 			state := runtimecontext.CloneWorkingState(checkpoint.Window.WorkingState)
-			if state == nil || state.Version != 1 || state.Derivation == nil || !agent.VerifyWorkingStateSummaryOrigin(runtimeSnapshot, state, second.Turn.SessionID, options.Session.Actor, options.Session.Thread) {
+			if state == nil || state.Version != 1 || state.Derivation == nil || !agent.VerifyWorkingStateSummaryOrigin(t.Context(), options.Runtime, runtimeSnapshot, state, second.Turn.SessionID, options.Session.Actor, options.Session.Thread) {
 				t.Fatalf("installed state has no matching native origin: %+v", state)
 			}
 			if shared {

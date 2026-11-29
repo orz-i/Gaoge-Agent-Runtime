@@ -1,10 +1,13 @@
 package agent
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/jsoncontract"
+	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/model"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/tools"
 )
@@ -39,22 +42,23 @@ func TestPersistedNamedProviderCompletionNeedsPhysicalIdentity(t *testing.T) {
 				}
 				t.Run(name, func(t *testing.T) {
 					now := time.Now().UTC()
-					usage := &model.Usage{InputTokens: 11, OutputTokens: 3}
 					invocation := ModelInvocation{
 						ID: "inv-1", RunID: "run-1", SourceRevision: 1,
 						RequestHash: strings.Repeat("b", 64), CreatedAt: now, CompletedAt: &now, ConsumedAt: &now,
 						Provider: tc.provider, ProviderResponseID: tc.persistedID,
-						Response: model.Response{ResponseID: tc.responseID, ToolCalls: []tools.Call{{ID: "call", ToolKey: "lookup"}}, Usage: model.CloneUsage(usage)},
-						Status:   ModelInvocationConsumed,
+						Status: ModelInvocationConsumed,
 					}
+					response := model.Response{ResponseID: tc.responseID, ToolCalls: []tools.Call{{ID: "call", ToolKey: "lookup"}}, Usage: &model.Usage{InputTokens: 11, OutputTokens: 3}}
+					phase := kernel.EffectConsumed
 					if tc.provider != "" {
 						invocation.BindingFingerprint = strings.Repeat("a", 64)
 					}
 					if rejected {
 						invocation.ErrorCode = "model.post_generation_failed"
-						invocation.Response.ToolCalls = nil
+						response.ToolCalls = nil
 					}
 					if completed {
+						phase = kernel.EffectRecorded
 						invocation.Status = ModelInvocationCompleted
 						invocation.ConsumedAt = nil
 						invocation.Request = model.Request{RunID: "run-1", InvocationID: "inv-1", Messages: []model.Message{{Role: model.RoleUser, Content: model.TextParts("hello")}}}
@@ -64,7 +68,16 @@ func TestPersistedNamedProviderCompletionNeedsPhysicalIdentity(t *testing.T) {
 						}
 						invocation.RequestHash = hash
 					}
-					if got := validModelInvocations([]ModelInvocation{invocation}); got != tc.valid {
+					seal, err := jsoncontract.SealOpaque(modelEffectEvidence, response)
+					if err != nil {
+						t.Fatal(err)
+					}
+					raw, err := json.Marshal(modelEffectReceipt{Response: response, ErrorCode: invocation.ErrorCode, Evidence: &seal})
+					if err != nil {
+						t.Fatal(err)
+					}
+					_, receiptErr := decodeModelEffect(kernel.Effect{Phase: phase, Outcome: raw}, invocation)
+					if got := validModelInvocations([]ModelInvocation{invocation}) && receiptErr == nil; got != tc.valid {
 						t.Fatalf("persisted named Provider identity accepted=%t want=%t response=%q stored=%q", got, tc.valid, tc.responseID, tc.persistedID)
 					}
 				})

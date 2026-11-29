@@ -60,7 +60,7 @@ func (adapter *ContextSummaryAdapter) plan(ctx context.Context, runner *Runner, 
 	priorVersion := 0
 	var oldEvidence []string
 	if previous.Window.WorkingState != nil {
-		if plan.PriorSummaryRun == nil || !VerifyWorkingStateSummaryOrigin(*plan.PriorSummaryRun, previous.Window.WorkingState, previous.ScopeID, snapshot.Run.Actor, snapshot.Run.Thread) {
+		if plan.PriorSummaryRun == nil || !VerifyWorkingStateSummaryOrigin(ctx, runner.runtime, *plan.PriorSummaryRun, previous.Window.WorkingState, previous.ScopeID, snapshot.Run.Actor, snapshot.Run.Thread) {
 			return ModelInvocation{}, false, nil
 		}
 		priorVersion = previous.Window.WorkingState.Version
@@ -307,12 +307,11 @@ func summaryArchiveJSON(artifacts []runtimecontext.Artifact) []json.RawMessage {
 
 // WorkingStateFromSummaryInvocation reconstructs only derived task data. It
 // neither authorizes Context installation nor verifies a historical root owner.
-func WorkingStateFromSummaryInvocation(invocation ModelInvocation) (*runtimecontext.WorkingState, error) {
+func WorkingStateFromSummaryInvocation(invocation ModelInvocation, response model.Response) (*runtimecontext.WorkingState, error) {
 	if invocation.Purpose != ModelInvocationContextSummary || !validSummaryBinding(invocation.ContextSummary) ||
 		(invocation.Status != ModelInvocationCompleted && invocation.Status != ModelInvocationConsumed) || invocation.ErrorCode != "" {
 		return nil, ErrInvalidModelResponse
 	}
-	response := invocation.Response
 	if response.Refused || response.Continue || len(response.ToolCalls) != 0 || len(response.HostedToolCalls) != 0 ||
 		len(response.Artifacts) != 0 || len(response.Citations) != 0 || len(response.Content) > runtimecontext.MaxWorkingStateBytes ||
 		jsoncontract.ValidateCanonicalUTF8(response.Content) != nil || jsoncontract.ValidateUniqueJSONObject([]byte(response.Content)) != nil ||

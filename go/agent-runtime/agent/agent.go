@@ -477,7 +477,6 @@ func publicModelInvocations(values []ModelInvocation) []ModelInvocation {
 	for index, invocation := range values {
 		messages := invocation.Request.Messages
 		invocation.Request.Messages = nil
-		invocation.Response.ProviderReplay = nil
 		invocations[index] = cloneModelInvocation(invocation)
 		invocations[index].Request.Messages = publicModelMessages(messages)
 	}
@@ -1207,6 +1206,9 @@ func (runner *Runner) consumeCompletedModel(ctx context.Context, snapshot kernel
 	if err != nil {
 		return snapshot, true, err
 	}
+	if err = runner.requireSettledModelQualification(ctx, *invocation, receipt); err != nil {
+		return snapshot, true, err
+	}
 	ledgerID := ""
 	if invocation.SamplingPlan != nil {
 		ledgerID = invocation.SamplingPlan.LedgerID
@@ -1221,8 +1223,7 @@ func (runner *Runner) consumeCompletedModel(ctx context.Context, snapshot kernel
 		failed, failErr := runner.fail(ctx, snapshot, state, "agent.model_invocation_invalid", ErrInvalidRequest)
 		return failed, true, failErr
 	}
-	consumed.Response = receipt.Response
-	budgetDimension, budgetErr := chargeConsumedModelUsage(&state, consumed)
+	budgetDimension, budgetErr := chargeConsumedModelUsage(&state, receipt.Usage)
 	if budgetErr != nil {
 		failed, failErr := runner.fail(ctx, snapshot, state, "agent.usage_invalid", budgetErr)
 		return failed, true, failErr
@@ -1235,11 +1236,11 @@ func (runner *Runner) consumeCompletedModel(ctx context.Context, snapshot kernel
 		return failed, true, failErr
 	}
 	if consumed.Purpose == ModelInvocationContextSummary {
-		next, e := runner.consumeContextSummary(ctx, snapshot, state, consumed)
+		next, e := runner.consumeContextSummary(ctx, snapshot, state, consumed, receipt)
 		return next, e != nil, e
 	}
 	definitions, catalogFingerprints := modelDefinitions(consumed)
-	response := model.CloneResponse(consumed.Response)
+	response := receipt
 	// User-visible consumption retains the existing whitespace normalization;
 	// the original durable receipt itself is never rewritten.
 	response.Content = strings.TrimSpace(response.Content)
@@ -2712,11 +2713,11 @@ func validAgentUsage(value runtimebudget.Usage) bool {
 		value.ChildRuns == 0 && value.CostUnits == 0
 }
 
-func chargeConsumedModelUsage(state *runState, invocation ModelInvocation) (runtimebudget.Dimension, error) {
+func chargeConsumedModelUsage(state *runState, receipt *model.Usage) (runtimebudget.Dimension, error) {
 	if state == nil {
 		return "", ErrInvalidRequest
 	}
-	if runtimebudget.HasTokenLimits(state.Budget.Limits) && invocation.Response.Usage == nil {
+	if runtimebudget.HasTokenLimits(state.Budget.Limits) && receipt == nil {
 		usage, err := runtimebudget.ChargeModelCall(state.Budget.Usage, nil)
 		if err != nil {
 			return "", errors.Join(ErrInvalidModelResponse, err)
@@ -2725,12 +2726,12 @@ func chargeConsumedModelUsage(state *runState, invocation ModelInvocation) (runt
 		return "", ErrUsageUnavailable
 	}
 	var observed *runtimebudget.TokenUsage
-	if invocation.Response.Usage != nil {
+	if receipt != nil {
 		observed = &runtimebudget.TokenUsage{
-			InputTokens: invocation.Response.Usage.InputTokens, OutputTokens: invocation.Response.Usage.OutputTokens,
-			CacheReadTokens:  invocation.Response.Usage.CacheReadTokens,
-			CacheWriteTokens: invocation.Response.Usage.CacheWriteTokens,
-			ReasoningTokens:  invocation.Response.Usage.ReasoningTokens,
+			InputTokens: receipt.InputTokens, OutputTokens: receipt.OutputTokens,
+			CacheReadTokens:  receipt.CacheReadTokens,
+			CacheWriteTokens: receipt.CacheWriteTokens,
+			ReasoningTokens:  receipt.ReasoningTokens,
 		}
 	}
 	usage, err := runtimebudget.ChargeModelCall(state.Budget.Usage, observed)

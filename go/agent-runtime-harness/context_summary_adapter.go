@@ -195,7 +195,7 @@ func (p contextSummaryPorts) priorSummaryRun(ctx context.Context, current Turn, 
 	if !matched {
 		return nil
 	}
-	if !agent.VerifyWorkingStateSummaryOrigin(snapshot, state, current.SessionID, owner.Run.Actor, owner.Run.Thread) {
+	if !agent.VerifyWorkingStateSummaryOrigin(ctx, p.runtime, snapshot, state, current.SessionID, owner.Run.Actor, owner.Run.Thread) {
 		return nil
 	}
 	return &snapshot

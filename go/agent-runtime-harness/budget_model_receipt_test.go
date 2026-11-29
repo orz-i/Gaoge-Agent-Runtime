@@ -117,8 +117,12 @@ func TestBudgetProjectionFailureCannotEraseSettledModelReceipt(t *testing.T) {
 				t.Fatalf("projection erased original committed receipt: %+v", res)
 			}
 			v, err := agent.ViewState(original)
-			if err != nil || len(v.ModelInvocations) != 1 || v.ModelInvocations[0].ErrorCode != "" || v.ModelInvocations[0].Response.Content != "known final answer" {
+			if err != nil || len(v.ModelInvocations) != 1 {
 				t.Fatalf("original successful receipt rewritten: %+v %v", v, err)
+			}
+			response, err := agent.ReadModelResponse(t.Context(), rt, v.ModelInvocations[0])
+			if err != nil || v.ModelInvocations[0].ErrorCode != "" || response.Content != "known final answer" {
+				t.Fatalf("original successful receipt rewritten: %+v %v", response, err)
 			}
 			ledger, err := rt.BudgetStore().LoadBudget(t.Context(), "hosted-budget-turn")
 			if err != nil || ledger.View("").UnknownUsage || ledger.View("").Usage.LLMCalls != 1 || ledger.View("").Usage.TotalTokens != 30 || ledger.View("").Reserved.LLMCalls != 0 || client.calls != 1 {
@@ -338,10 +342,11 @@ func assertNativeReceiptConsumed(t *testing.T, runtime *kernel.Runtime, before, 
 	if receipt.Request.RunID != "" || receipt.Request.InvocationID != "" || len(receipt.Request.Messages) != 0 || len(receipt.Request.Tools) != 0 || receipt.SamplingPlan != nil {
 		t.Fatal("consumed invocation retained executable request instead of original hash")
 	}
-	if receipt.Status != agent.ModelInvocationConsumed || receipt.ProviderResponseID != "known-completion" || receipt.Response.Usage == nil || receipt.Response.Usage.InputTokens != 20 || receipt.Response.Usage.OutputTokens != 10 || receipt.ConsumedAt == nil || view.Budget.Usage.LLMCalls != 1 || view.Budget.Usage.ToolCalls != 0 {
+	response, err := agent.ReadModelResponse(t.Context(), runtime, receipt)
+	if err != nil || receipt.Status != agent.ModelInvocationConsumed || receipt.ProviderResponseID != "known-completion" || response.Usage == nil || response.Usage.InputTokens != 20 || response.Usage.OutputTokens != 10 || receipt.ConsumedAt == nil || view.Budget.Usage.LLMCalls != 1 || view.Budget.Usage.ToolCalls != 0 {
 		t.Fatalf("original receipt not consumed exactly once: %+v", view)
 	}
-	if _, err = runtime.LookupChildExecution(t.Context(), before.Run.ID); !errors.Is(err, kernel.ErrNotFound) {
-		t.Fatalf("settled native grant retained: %v", err)
+	if effect, err := runtime.LoadEffect(t.Context(), receipt.ID); err != nil || effect.Phase != kernel.EffectConsumed || after.Run.Frontier != "" {
+		t.Fatalf("original Effect not consumed: %+v %v", effect, err)
 	}
 }

@@ -56,7 +56,7 @@ func (runner *Runner) ReconcileModelOutcome(ctx context.Context, runID string, r
 		}
 	}
 	request := inv.SamplingPlan.request(inv.Request)
-	response, receiptErr := runner.recoveryModelReceipt(ctx, inv, request, true)
+	response, receiptErr := runner.recoveryModelReceipt(ctx, inv, request)
 	originalInvocation := inv
 	var ledgerMutation *budget.LedgerMutation
 	if a := runner.modelBudget(inv.SamplingPlan); a != nil && inv.Status == ModelInvocationPending {
@@ -67,7 +67,7 @@ func (runner *Runner) ReconcileModelOutcome(ctx context.Context, runID string, r
 		if res.Status == budget.ReservationHeld {
 			// Validate the actual original verifier receipt before computing
 			// accounting (including hosted effects and quota rejection).
-			if _, err = runner.qualifiedRecoveredModelReceipt(state, inv, response, receiptErr, true); err != nil {
+			if _, _, err = runner.qualifiedRecoveredModelReceipt(state, inv, response, receiptErr); err != nil {
 				return snapshot, err
 			}
 			ledgerMutation, response, receiptErr, err = a.planModelReceipt(ctx, inv, response, receiptErr)
@@ -76,7 +76,7 @@ func (runner *Runner) ReconcileModelOutcome(ctx context.Context, runID string, r
 			}
 		}
 	}
-	inv, err = runner.qualifiedRecoveredModelReceipt(state, inv, response, receiptErr, true)
+	inv, response, err = runner.qualifiedRecoveredModelReceipt(state, inv, response, receiptErr)
 	if err != nil {
 		return snapshot, err
 	}
@@ -85,7 +85,7 @@ func (runner *Runner) ReconcileModelOutcome(ctx context.Context, runID string, r
 		if err != nil {
 			return snapshot, err
 		}
-		if !samePersistedModelResponse(original.Response, inv.Response) || originalInvocation.ProviderResponseID != inv.ProviderResponseID || original.ErrorCode != inv.ErrorCode {
+		if !samePersistedModelResponse(original, response) || originalInvocation.ErrorCode != inv.ErrorCode {
 			return snapshot, ErrInvalidModelResponse
 		}
 		return snapshot, nil
@@ -97,7 +97,9 @@ func (runner *Runner) ReconcileModelOutcome(ctx context.Context, runID string, r
 	if err != nil {
 		return snapshot, err
 	}
-	repaired, err := runner.commitOperationTransition(ctx, snapshot, kernel.Mutation{Ledger: ledgerMutation, Status: kernel.RunStatusRunning, State: encoded, Checkpoint: snapshot.Checkpoint, Events: []kernel.EventDraft{{Type: "agent.model_invocation.completed", Message: inv.ID, Wakeup: true}}}, true)
+	mutation := kernel.Mutation{Ledger: ledgerMutation, Status: kernel.RunStatusRunning, State: encoded, Checkpoint: snapshot.Checkpoint,
+		Events: []kernel.EventDraft{{Type: "agent.model_invocation.completed", Message: inv.ID, Wakeup: true}}}
+	repaired, err := runner.recordModelReceipt(ctx, snapshot, mutation, inv, response)
 	if err != nil {
 		return snapshot, errors.Join(ErrModelOutcomeUnknown, err)
 	}
@@ -105,9 +107,9 @@ func (runner *Runner) ReconcileModelOutcome(ctx context.Context, runID string, r
 }
 
 // Qualify the original physical receipt before planning its native commit.
-func (runner *Runner) qualifiedRecoveredModelReceipt(state runState, inv ModelInvocation, response model.Response, receiptErr error, clearDiagnostic bool) (ModelInvocation, error) {
+func (runner *Runner) qualifiedRecoveredModelReceipt(state runState, inv ModelInvocation, response model.Response, receiptErr error) (ModelInvocation, model.Response, error) {
 	if inv.SamplingPlan == nil || !inv.SamplingPlan.valid(inv.Request) {
-		return ModelInvocation{}, ErrModelOutcomeUnknown
+		return ModelInvocation{}, model.Response{}, ErrModelOutcomeUnknown
 	}
 	authorityState := state
 	if inv.Status == ModelInvocationCompleted {
@@ -118,19 +120,17 @@ func (runner *Runner) qualifiedRecoveredModelReceipt(state runState, inv ModelIn
 	response, receiptErr = authority.validate(response, receiptErr)
 	rejected := model.IsResponseRejectedError(receiptErr) && response.Usage != nil && model.ValidUsage(response.Usage)
 	if receiptErr != nil && !rejected {
-		return ModelInvocation{}, errors.Join(ErrModelOutcomeUnknown, receiptErr)
+		return ModelInvocation{}, model.Response{}, errors.Join(ErrModelOutcomeUnknown, receiptErr)
 	}
 	if !rejected && !model.ValidResponse(response) {
-		return ModelInvocation{}, errors.Join(ErrModelOutcomeUnknown, ErrInvalidModelResponse)
+		return ModelInvocation{}, model.Response{}, errors.Join(ErrModelOutcomeUnknown, ErrInvalidModelResponse)
 	}
-	inv = completeModelInvocation(inv, response, receiptErr, rejected, runner.clock.Now().UTC())
-	if clearDiagnostic {
-		inv.OutcomeErrorCode, inv.OutcomeErrorDetail = "", ""
+	response = completeModelInvocation(&inv, response, receiptErr, rejected, runner.clock.Now().UTC())
+	inv.OutcomeErrorCode, inv.OutcomeErrorDetail = "", ""
+	if !validModelInvocationReceipt(inv, response) {
+		return ModelInvocation{}, model.Response{}, ErrInvalidModelResponse
 	}
-	if !validModelInvocationReceipt(inv) {
-		return ModelInvocation{}, ErrInvalidModelResponse
-	}
-	return inv, nil
+	return inv, response, nil
 }
 
 // A SharedBudget invocation has one qualification owner: its original
@@ -163,7 +163,7 @@ func (runner *Runner) originalModelReservation(ctx context.Context, inv ModelInv
 	return actual, nil
 }
 
-func (runner *Runner) recoveryModelReceipt(ctx context.Context, inv ModelInvocation, request model.Request, hostCompleted bool) (model.Response, error) {
+func (runner *Runner) recoveryModelReceipt(ctx context.Context, inv ModelInvocation, request model.Request) (model.Response, error) {
 	if inv.SamplingPlan.LedgerID != "" {
 		res, err := runner.originalModelReservation(ctx, inv)
 		if err != nil {
@@ -183,7 +183,7 @@ func (runner *Runner) recoveryModelReceipt(ctx context.Context, inv ModelInvocat
 // A recovered or previously committed receipt may only be consumed after
 // its original budget qualifies it. A stricter local rejection (for example
 // a post-settlement projection error) cannot promote the ledger's response.
-func (runner *Runner) requireSettledModelQualification(ctx context.Context, inv ModelInvocation) error {
+func (runner *Runner) requireSettledModelQualification(ctx context.Context, inv ModelInvocation, original model.Response) error {
 	if inv.Status != ModelInvocationCompleted || inv.SamplingPlan == nil || inv.SamplingPlan.LedgerID == "" {
 		return nil
 	}
@@ -191,12 +191,6 @@ func (runner *Runner) requireSettledModelQualification(ctx context.Context, inv 
 	if err != nil {
 		return errors.Join(ErrModelOutcomeUnknown, err)
 	}
-	return matchesSettledModelReceipt(inv, res)
-}
-
-// Match the exact original receipt for both ordinary consumption and managed
-// qualification. A classified rejection is settled evidence, not a retry.
-func matchesSettledModelReceipt(inv ModelInvocation, res budget.Reservation) error {
 	if res.Status != budget.ReservationSettled {
 		return errors.Join(ErrModelOutcomeUnknown, budget.ErrWaiting)
 	}
@@ -216,7 +210,7 @@ func matchesSettledModelReceipt(inv ModelInvocation, res budget.Reservation) err
 	if inv.ErrorCode != "" {
 		response = model.BillingOnlyResponse(response)
 	}
-	if !samePersistedModelResponse(inv.Response, response) ||
+	if !samePersistedModelResponse(original, response) ||
 		inv.ProviderResponseID != strings.TrimSpace(response.ResponseID) {
 		return errors.Join(ErrModelOutcomeUnknown, ErrInvalidModelResponse)
 	}

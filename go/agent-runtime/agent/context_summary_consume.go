@@ -8,7 +8,7 @@ import (
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/model"
 )
 
-func (runner *Runner) consumeContextSummary(ctx context.Context, snapshot kernel.Snapshot, state runState, invocation ModelInvocation) (kernel.Snapshot, error) {
+func (runner *Runner) consumeContextSummary(ctx context.Context, snapshot kernel.Snapshot, state runState, invocation ModelInvocation, response model.Response) (kernel.Snapshot, error) {
 	adapter := runner.contextSummary
 	if adapter == nil {
 		return snapshot, ErrInvalidRequest
@@ -30,7 +30,7 @@ func (runner *Runner) consumeContextSummary(ctx context.Context, snapshot kernel
 		!sameBoundedValue(read.Cursor.Turn.ContextRef, summaryRef(read.Cursor.Checkpoint)) {
 		return snapshot, ErrInvalidRequest
 	}
-	working, parseErr := WorkingStateFromSummaryInvocation(invocation)
+	working, parseErr := WorkingStateFromSummaryInvocation(invocation, response)
 	var target *runtimecontext.Checkpoint
 	var artifacts []runtimecontext.Artifact
 	if parseErr == nil {

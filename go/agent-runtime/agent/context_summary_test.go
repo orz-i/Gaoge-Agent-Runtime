@@ -175,27 +175,34 @@ func (p *summaryCorePorts) BindSummary(_ context.Context, cursor SummaryCursor, 
 
 type summaryCoreFaultStore struct {
 	*memory.Store
-	event string
-	after bool
-	fired bool
+	event     string
+	after     bool
+	fired     bool
+	blockRead bool
+}
+
+func (s *summaryCoreFaultStore) Load(ctx context.Context, id string) (kernel.Snapshot, error) {
+	if s.blockRead {
+		s.blockRead = false
+		return kernel.Snapshot{}, errSummaryCoreCrash
+	}
+	return s.Store.Load(ctx, id)
 }
 
 func (s *summaryCoreFaultStore) Commit(commitCtx context.Context, commitID string, commitRev uint64, commitMutation kernel.StoreMutation, commitAuth kernel.CommitAuthority) (kernel.Snapshot, bool, error) {
-	if commitAuth.Lease == nil && commitAuth.Control == nil && commitAuth.Recovery == nil || commitAuth.Lease != nil {
-		if !s.fired {
-			for _, event := range commitMutation.Events {
-				if event.Type == s.event {
-					s.fired = true
-					if s.after {
-						if _, _, err := s.Store.Commit(commitCtx, commitID, commitRev, commitMutation, commitAuth); err != nil {
-							return kernel.Snapshot{}, false, err
-						}
+	if !s.fired {
+		for _, event := range commitMutation.Events {
+			if event.Type == s.event {
+				s.fired = true
+				if s.after {
+					if _, _, err := s.Store.Commit(commitCtx, commitID, commitRev, commitMutation, commitAuth); err != nil {
+						return kernel.Snapshot{}, false, err
 					}
-					return kernel.Snapshot{}, false, errSummaryCoreCrash
+					s.blockRead = true
 				}
+				return kernel.Snapshot{}, false, errSummaryCoreCrash
 			}
 		}
-		return s.Store.Commit(commitCtx, commitID, commitRev, commitMutation, commitAuth)
 	}
 	return s.Store.Commit(commitCtx, commitID, commitRev, commitMutation, commitAuth)
 }
@@ -271,7 +278,7 @@ func TestContextSummaryNativeSuccessHasOneReceiptAndOneBusinessCall(t *testing.T
 		t.Fatal("summary or business lost its purpose/tool/cap boundary")
 	}
 	if len(view.Messages) != 2 || model.TextValue(view.Messages[1].Content) != "business answer" || ports.current.Window.WorkingState == nil ||
-		!VerifyWorkingStateSummaryOrigin(snapshot, ports.current.Window.WorkingState, "session", request.Actor, request.Thread) {
+		!VerifyWorkingStateSummaryOrigin(t.Context(), rt, snapshot, ports.current.Window.WorkingState, "session", request.Actor, request.Thread) {
 		t.Fatal("summary became a business response or lost verifiable origin")
 	}
 	for _, artifact := range ports.artifacts {
@@ -490,7 +497,7 @@ func TestContextSummaryNextTurnUpdatesOnlyVerifiedAutomaticState(t *testing.T) {
 			if ports.current.Window.WorkingState.Version != wantVersion || len(provider.calls()) != wantCalls {
 				t.Fatalf("automatic origin did not govern update: version=%d calls=%d", ports.current.Window.WorkingState.Version, len(provider.calls()))
 			}
-			if !corruptOrigin && (!VerifyWorkingStateSummaryOrigin(second, ports.current.Window.WorkingState, "session", request.Actor, request.Thread) ||
+			if !corruptOrigin && (!VerifyWorkingStateSummaryOrigin(t.Context(), rt, second, ports.current.Window.WorkingState, "session", request.Actor, request.Thread) ||
 				len(ports.current.Window.WorkingState.EvidenceRefs) <= len(priorState.EvidenceRefs)) {
 				t.Fatal("automatic V2 lost native provenance or old evidence")
 			}

@@ -2,6 +2,7 @@ package agent_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -115,19 +116,20 @@ func TestModelInvocationKnownRejectionHasOneToolFreeTerminalRepair(t *testing.T)
 				t.Fatalf("known completion usage lost: %+v", view.Budget.Usage)
 			}
 			for _, invocation := range view.ModelInvocations {
-				if invocation.Status != agent.ModelInvocationConsumed || invocation.CompletedAt == nil || invocation.ConsumedAt == nil || invocation.Response.Usage == nil {
+				response, receiptErr := agent.ReadModelResponse(t.Context(), runtime, invocation)
+				if receiptErr != nil || invocation.Status != agent.ModelInvocationConsumed || invocation.CompletedAt == nil || invocation.ConsumedAt == nil || response.Usage == nil {
 					t.Fatalf("known completion left pending: %+v", invocation)
 				}
 				effect, loadErr := runtime.LoadEffect(t.Context(), invocation.ID)
 				if loadErr != nil || effect.Phase != kernel.EffectConsumed {
 					t.Fatalf("known response left an Effect open: %+v %v", effect, loadErr)
 				}
-				if invocation.ErrorCode != "" && (invocation.Response.Content != "" ||
-					len(invocation.Response.ToolCalls) != 0 || len(invocation.Response.HostedToolCalls) != 0 ||
-					len(invocation.Response.Artifacts) != 0 || len(invocation.Response.Citations) != 0 ||
-					invocation.Response.ProviderReplay != nil || invocation.Response.Refused ||
-					invocation.Response.Continue) {
-					t.Fatalf("rejected model payload persisted into durable completion receipt: %+v", invocation.Response)
+				if invocation.ErrorCode != "" && (response.Content != "" ||
+					len(response.ToolCalls) != 0 || len(response.HostedToolCalls) != 0 ||
+					len(response.Artifacts) != 0 || len(response.Citations) != 0 ||
+					response.ProviderReplay != nil || response.Refused ||
+					response.Continue) {
+					t.Fatalf("rejected model payload persisted into durable completion receipt: %+v", response)
 				}
 			}
 			if test.rejections > 0 && view.ModelInvocations[0].ErrorCode == "" {
@@ -152,16 +154,16 @@ func TestNamedRejectedResponseWithoutPhysicalIDIsNotBillable(t *testing.T) {
 		t.Fatalf("unproved completed rejection proceeded: run=%+v err=%v calls=%d",
 			result.Run, err, len(provider.callsCopy()))
 	}
-	state := mustModelInvocationView(t, mustLoadModelInvocationRun(t, newModelInvocationRuntime(t, base), result.Run.ID))
+	runtime := newModelInvocationRuntime(t, base)
+	state := mustModelInvocationView(t, mustLoadModelInvocationRun(t, runtime, result.Run.ID))
 	if state.Budget.Usage.LLMCalls != 0 || state.Budget.Usage.InputTokens != 0 ||
 		state.Budget.Usage.OutputTokens != 0 || len(state.ModelInvocations) != 1 ||
 		state.ModelInvocations[0].Status != agent.ModelInvocationPending ||
-		state.ModelInvocations[0].ProviderResponseID != "" ||
-		state.ModelInvocations[0].Response.Usage != nil || state.ModelInvocations[0].Response.ResponseID != "" ||
-		len(state.ModelInvocations[0].Response.ToolCalls) != 0 {
+		state.ModelInvocations[0].ProviderResponseID != "" {
 		t.Fatalf("ID-less unverified completion was persisted/billed: budget=%+v invocations=%+v",
 			state.Budget.Usage, state.ModelInvocations)
 	}
+	assertPendingModelEffect(t, runtime, state.ModelInvocations[0])
 }
 
 func TestModelTerminalRepairBoundSurvivesRestart(t *testing.T) {
@@ -226,7 +228,7 @@ func TestModelInvocationRecoversCrashAfterPendingCommitBeforeProviderCall(t *tes
 	if view.MaxModelOutputTokens != 64 {
 		t.Fatal("Run sampling ceiling lost on pending-intent recovery")
 	}
-	assertConsumedInvocation(t, view, calls[0].InvocationID)
+	assertConsumedInvocation(t, runtime, view, calls[0].InvocationID)
 	if view.Budget.Usage.LLMCalls != 1 || view.Budget.Usage.InputTokens != 7 ||
 		view.Budget.Usage.OutputTokens != 3 || view.Budget.Usage.TotalTokens != 10 ||
 		view.Budget.Usage.ReasoningTokens != 2 {
@@ -322,6 +324,19 @@ func TestModelInvocationRecoversCrashAfterReceiptBeforeConsumption(t *testing.T)
 	runtime := newModelInvocationRuntime(t, base)
 	receipt := mustLoadModelInvocationRun(t, runtime, "model-after-receipt")
 	assertInvocationState(t, receipt, agent.ModelInvocationCompleted, 0)
+	var state struct {
+		ModelInvocations []map[string]json.RawMessage `json:"modelInvocations"`
+	}
+	if err := json.Unmarshal(receipt.State, &state); err != nil || len(state.ModelInvocations) != 1 {
+		t.Fatalf("could not inspect durable model metadata: %v", err)
+	}
+	if _, duplicated := state.ModelInvocations[0]["response"]; duplicated {
+		t.Fatal("Run state duplicated the original Model Effect outcome")
+	}
+	effect, err := runtime.LoadEffect(t.Context(), calls[0].InvocationID)
+	if err != nil || effect.Phase != kernel.EffectRecorded || !json.Valid(effect.Outcome) {
+		t.Fatalf("completion did not retain its original Effect: %+v %v", effect, err)
+	}
 	restarted := newModelInvocationRunnerWithClock(
 		t, runtime, provider, modelInvocationClock{offset: 3 * time.Minute},
 	)
@@ -336,7 +351,7 @@ func TestModelInvocationRecoversCrashAfterReceiptBeforeConsumption(t *testing.T)
 	if view.MaxModelOutputTokens != 64 || calls[0].MaxOutputTokens != 64 {
 		t.Fatal("Run sampling ceiling lost on completed-receipt recovery")
 	}
-	assertConsumedInvocation(t, view, calls[0].InvocationID)
+	assertConsumedInvocation(t, runtime, view, calls[0].InvocationID)
 }
 
 func TestModelInvocationDuplicateExecutionConsumesOneLogicalReceipt(t *testing.T) {
@@ -390,7 +405,7 @@ func TestModelInvocationDuplicateExecutionConsumesOneLogicalReceipt(t *testing.T
 		t.Fatalf("final status = %s", final.Run.Status)
 	}
 	view := mustModelInvocationView(t, final)
-	assertConsumedInvocation(t, view, calls[0].InvocationID)
+	assertConsumedInvocation(t, runtime, view, calls[0].InvocationID)
 }
 
 func TestModelInvocationRetryableProviderErrorReusesPendingIntent(t *testing.T) {
@@ -434,9 +449,10 @@ func TestModelInvocationPersistsStreamingResponseMetadata(t *testing.T) {
 		t.Fatalf("model invocations = %#v", view.ModelInvocations)
 	}
 	invocation := view.ModelInvocations[0]
-	if invocation.Provider != "fault-test-provider" || invocation.ProviderResponseID != "resp_stream_1" ||
-		invocation.Response.ResponseID != "resp_stream_1" || invocation.Response.Usage == nil ||
-		invocation.Response.Usage.InputTokens != 7 || invocation.Response.Usage.OutputTokens != 3 {
+	response, receiptErr := agent.ReadModelResponse(t.Context(), runtime, invocation)
+	if receiptErr != nil || invocation.Provider != "fault-test-provider" || invocation.ProviderResponseID != "resp_stream_1" ||
+		response.ResponseID != "resp_stream_1" || response.Usage == nil ||
+		response.Usage.InputTokens != 7 || response.Usage.OutputTokens != 3 {
 		t.Fatalf("durable provider metadata = %#v", invocation)
 	}
 	if invocation.RequestHash == "" || invocation.SourceRevision == 0 || invocation.CreatedAt.IsZero() ||
@@ -677,14 +693,23 @@ func assertInvocationState(
 	}
 }
 
-func assertConsumedInvocation(t *testing.T, view agent.View, invocationID string) {
+func assertConsumedInvocation(t *testing.T, runtime *kernel.Runtime, view agent.View, invocationID string) {
 	t.Helper()
 	if view.Budget.Usage.LLMCalls != 1 || len(view.ModelInvocations) != 1 {
 		t.Fatalf("consumed invocation view = %#v", view)
 	}
 	invocation := view.ModelInvocations[0]
-	if invocation.ID != invocationID || invocation.Status != agent.ModelInvocationConsumed ||
-		invocation.CompletedAt == nil || invocation.ConsumedAt == nil || invocation.Response.Content != "done" {
+	response, err := agent.ReadModelResponse(t.Context(), runtime, invocation)
+	if err != nil || invocation.ID != invocationID || invocation.Status != agent.ModelInvocationConsumed ||
+		invocation.CompletedAt == nil || invocation.ConsumedAt == nil || response.Content != "done" {
 		t.Fatalf("consumed invocation = %#v", invocation)
+	}
+}
+
+func assertPendingModelEffect(t *testing.T, runtime *kernel.Runtime, invocation agent.ModelInvocation) {
+	t.Helper()
+	effect, err := runtime.LoadEffect(t.Context(), invocation.ID)
+	if err != nil || effect.RunID != invocation.RunID || effect.Phase != kernel.EffectPending || len(effect.Outcome) != 0 {
+		t.Fatalf("unknown Model outcome gained durable evidence: %+v %v", effect, err)
 	}
 }

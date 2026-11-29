@@ -372,13 +372,19 @@ func logAutoSummaryResumeFacts(t *testing.T, ctx context.Context, db *gorm.DB, s
 		binding := invocation.ContextSummary
 		t.Logf("summary cursor sourceTurn=%s/rev%d expectedTargetRevision=%d frozenUpdate=%s actualUpdate=%s", binding.Cursor.Turn.Status, binding.Cursor.Turn.Revision, binding.Cursor.Turn.Revision+1, binding.Cursor.UpdatedAt.Format(time.RFC3339Nano), turn.UpdatedAt.Format(time.RFC3339Nano))
 		source, sourceErr := store.GetContextCheckpoint(ctx, binding.Source.CheckpointID)
-		working, workingErr := agent.WorkingStateFromSummaryInvocation(invocation)
+		runtime, runtimeErr := kernel.New(kernel.Dependencies{Store: postgresadapter.NewKernelStore(db)})
+		if runtimeErr != nil {
+			t.Logf("open runtime for summary diagnostics: %v", runtimeErr)
+			return
+		}
+		response, receiptErr := agent.ReadModelResponse(ctx, runtime, invocation)
+		working, workingErr := agent.WorkingStateFromSummaryInvocation(invocation, response)
 		manager := runtimecontext.NewManager(runtimecontext.Dependencies{})
 		candidate, compactErr := manager.CompactPortable(runtimecontext.PortableCompactionRequest{Previous: source, RunID: snapshot.Run.ID, Messages: runtimecontext.Materialize(source.Window), Policy: binding.ContextPolicy, OmitExtract: true})
 		candidate.Window.WorkingState = working
 		target, targetErr := manager.Rollover(ctx, runtimecontext.RolloverRequest{Previous: source, Window: candidate.Window, Artifacts: candidate.Artifacts, Reason: "working_state_summary", ModelWindowFingerprint: binding.ModelWindowFingerprint})
 		actual, actualErr := store.GetContextCheckpoint(ctx, turn.ContextCheckpointID)
-		t.Logf("summary reconstruction exactTarget=%t sourceError=%v workingError=%v compactError=%v targetError=%v actualError=%v", reflect.DeepEqual(target, actual), sourceErr, workingErr, compactErr, targetErr, actualErr)
+		t.Logf("summary reconstruction exactTarget=%t sourceError=%v receiptError=%v workingError=%v compactError=%v targetError=%v actualError=%v", reflect.DeepEqual(target, actual), sourceErr, receiptErr, workingErr, compactErr, targetErr, actualErr)
 	}
 }
 

@@ -44,7 +44,7 @@ func assertTerminalReplayMessage(t *testing.T, snapshot kernel.Snapshot, content
 	t.Fatal("trusted assistant message is missing")
 }
 
-func assertTerminalReplayNotPublic(t *testing.T, snapshot kernel.Snapshot, markers ...string) {
+func assertTerminalReplayNotPublic(t *testing.T, runtime *kernel.Runtime, snapshot kernel.Snapshot, markers ...string) {
 	t.Helper()
 	view, err := agent.ViewState(snapshot)
 	if err != nil {
@@ -56,8 +56,11 @@ func assertTerminalReplayNotPublic(t *testing.T, snapshot kernel.Snapshot, marke
 		}
 	}
 	for _, invocation := range view.ModelInvocations {
-		if invocation.Response.ProviderReplay != nil {
-			t.Fatal("public receipt exposed provider replay")
+		if invocation.Status != agent.ModelInvocationPending {
+			response, err := agent.ReadModelResponse(t.Context(), runtime, invocation)
+			if err != nil || response.ProviderReplay != nil {
+				t.Fatalf("public receipt could not be read safely: %v", err)
+			}
 		}
 		for _, message := range invocation.Request.Messages {
 			if message.ProviderReplay != nil {
@@ -94,7 +97,7 @@ func TestTerminalProviderReplayPersistsWithoutAliasingOrPublicExposure(t *testin
 		t.Fatal(err)
 	}
 	assertTerminalReplayMessage(t, stored, content, want)
-	assertTerminalReplayNotPublic(t, stored, marker)
+	assertTerminalReplayNotPublic(t, runtime, stored, marker)
 
 	// The model still owns its returned buffer. Later model-side changes must
 	// not alter the committed assistant transcript.
@@ -104,7 +107,7 @@ func TestTerminalProviderReplayPersistsWithoutAliasingOrPublicExposure(t *testin
 		t.Fatal(err)
 	}
 	assertTerminalReplayMessage(t, stored, content, want)
-	assertTerminalReplayNotPublic(t, stored, marker)
+	assertTerminalReplayNotPublic(t, runtime, stored, marker)
 }
 
 func TestRejectedCompletionReplaySurvivesRestartAndRepair(t *testing.T) {
@@ -134,7 +137,7 @@ func TestRejectedCompletionReplaySurvivesRestartAndRepair(t *testing.T) {
 		t.Fatalf("correction was not durable: status=%s err=%v", stored.Run.Status, err)
 	}
 	assertTerminalReplayMessage(t, stored, rejected, wantRejected)
-	assertTerminalReplayNotPublic(t, stored, rejectedMarker)
+	assertTerminalReplayNotPublic(t, runtime, stored, rejectedMarker)
 	rejectedReplay.Data[0], rejectedReplay.Provider = 'X', "changed"
 
 	second, err := agent.NewRunner(agent.Dependencies{Runtime: runtime, Model: provider})
@@ -161,5 +164,5 @@ func TestRejectedCompletionReplaySurvivesRestartAndRepair(t *testing.T) {
 	}
 	assertTerminalReplayMessage(t, stored, rejected, wantRejected)
 	assertTerminalReplayMessage(t, stored, corrected, wantCorrected)
-	assertTerminalReplayNotPublic(t, stored, rejectedMarker, correctedMarker)
+	assertTerminalReplayNotPublic(t, runtime, stored, rejectedMarker, correctedMarker)
 }

@@ -14,8 +14,8 @@ import (
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/tools"
 )
 
-// Physical Tool/Provider bytes have to survive *every* typed State field,
-// including model-intent receipts and recovered Tools, not just Messages.
+// Tool and Provider input bytes survive every typed State field, including
+// pending calls and the original model intent.
 func TestAgentStateOneSealedOpaquePathForAllOriginalEvidence(t *testing.T) {
 	const raw = `{ "html": "<>&", "n": 9007199254740993, "escape": "\\u003c" }`
 	call := tools.Call{ID: "tool", ToolKey: "lookup", Name: "lookup", Arguments: json.RawMessage(raw)}
@@ -25,18 +25,12 @@ func TestAgentStateOneSealedOpaquePathForAllOriginalEvidence(t *testing.T) {
 		Messages:     []model.Message{message},
 		ModelOptions: json.RawMessage(`{ "name": "<>&" }`),
 		PendingCalls: []tools.Call{call},
-		ToolReturns:  []returnedTool{{CallID: call.ID, Outcome: &toolOutcomeReceipt{Result: tools.ExecutionResult{Content: json.RawMessage(`{ "original": "<>&" }`)}}}},
 		ModelInvocations: []ModelInvocation{{
 			Request: model.Request{
 				ModelOptions: json.RawMessage(raw),
 				Messages:     []model.Message{message},
 				Tools:        []tools.Definition{{Key: "lookup", Name: "lookup", InputSchema: json.RawMessage(`{ "type": "object" }`)}},
 				HostedTools:  []model.HostedTool{{Key: "native", Target: json.RawMessage(`{ "target": "<>&" }`)}},
-			},
-			Response: model.Response{
-				ToolCalls:       []tools.Call{call},
-				ProviderReplay:  model.CloneProviderReplay(message.ProviderReplay),
-				HostedToolCalls: []model.HostedToolCall{{ID: "native-1", ToolKey: "native", Input: json.RawMessage(raw), Output: json.RawMessage(raw)}},
 			},
 		}},
 	}
@@ -79,7 +73,7 @@ func TestAgentStateMissingOrContradictoryOriginalEvidenceFailsClosed(t *testing.
 		edit func(*persistedRunState)
 	}{
 		{"missing-original", func(v *persistedRunState) { v.OriginalStateEvidence = nil }},
-		{"prior-wire-version", func(v *persistedRunState) { v.OriginalStateEvidence.Version = "agent-state-opaque-v4" }},
+		{"prior-wire-version", func(v *persistedRunState) { v.OriginalStateEvidence.Version = "agent-state-opaque-v5" }},
 		{"changed-original", func(v *persistedRunState) { v.OriginalStateEvidence.Fields[0].Raw = []byte(`{"html":"forged"}`) }},
 		{"stripped-field", func(v *persistedRunState) { v.OriginalStateEvidence.Fields = v.OriginalStateEvidence.Fields[:1] }},
 		{"duplicate-field", func(v *persistedRunState) {

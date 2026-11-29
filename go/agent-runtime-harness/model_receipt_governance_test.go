@@ -209,8 +209,12 @@ func TestSettledQuotaRejectionSurvivesRootReceiptFault(t *testing.T) {
 					}
 				}
 				view, err := agent.ViewState(repaired)
-				if err != nil || view.ModelInvocations[0].ErrorCode != "model.post_generation_failed" || view.ModelInvocations[0].Response.Content != "" {
+				if err != nil || len(view.ModelInvocations) != 1 {
 					t.Fatalf("recovery promoted rejection: %+v %v", view, err)
+				}
+				response, err := agent.ReadModelResponse(t.Context(), rt, view.ModelInvocations[0])
+				if err != nil || view.ModelInvocations[0].ErrorCode != "model.post_generation_failed" || response.Content != "" {
+					t.Fatalf("recovery promoted rejection: %+v %v", response, err)
 				}
 				settled, err := rt.BudgetStore().LoadBudget(t.Context(), "hosted-budget-turn")
 				if err != nil || settled.View("").Usage.LLMCalls != 1 || settled.View("").Usage.OutputTokens != scenario.response.Usage.OutputTokens {
@@ -280,9 +284,13 @@ func TestRecoveredAcceptedReceiptRetainsOriginalToolAndReplayBytes(t *testing.T)
 		t.Fatalf("ledger changed original: %+v %v", receipt, err)
 	}
 	view, err := agent.ViewState(repaired)
+	if err != nil || len(view.ModelInvocations) != 1 {
+		t.Fatalf("recovery changed original: %+v %v", view, err)
+	}
 	publicOriginal := model.CloneResponse(original)
 	publicOriginal.ProviderReplay = nil // The public view must not expose provider replay.
-	if err != nil || !reflect.DeepEqual(model.CloneResponse(view.ModelInvocations[0].Response), publicOriginal) {
+	response, err := agent.ReadModelResponse(t.Context(), rt, view.ModelInvocations[0])
+	if err != nil || !reflect.DeepEqual(model.CloneResponse(response), publicOriginal) {
 		t.Fatalf("recovery changed original: %+v %v", view, err)
 	}
 	final, err := restarted.Resume(t.Context(), repaired.Run.ID, repaired.Run.Revision)
@@ -365,7 +373,11 @@ func TestModelReceiptPresenceDoesNotChangeToolExecutionAuthority(t *testing.T) {
 							if e != nil {
 								t.Fatal(e)
 							}
-							if v.ModelInvocations[0].Status != agent.ModelInvocationCompleted || !reflect.DeepEqual(v.ModelInvocations[0].Response.ToolCalls[0].Arguments, args) {
+							if len(v.ModelInvocations) != 1 || v.ModelInvocations[0].Status != agent.ModelInvocationCompleted {
+								t.Fatal("persisted invocation did not retain its completion")
+							}
+							response, e := agent.ReadModelResponse(t.Context(), rt, v.ModelInvocations[0])
+							if e != nil || len(response.ToolCalls) != 1 || !reflect.DeepEqual(response.ToolCalls[0].Arguments, args) {
 								t.Fatal("persisted invocation changed arguments")
 							}
 						}

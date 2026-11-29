@@ -171,13 +171,14 @@ func TestCompletedMixedAnthropicToolConsumesPaidAgentInvocation(t *testing.T) {
 					view.Budget.Usage, view.ModelInvocations)
 			}
 			for i, invocation := range view.ModelInvocations {
-				if invocation.Status != agent.ModelInvocationConsumed || invocation.ExecutionAttempt != 1 ||
+				response, receiptErr := agent.ReadModelResponse(t.Context(), rt, invocation)
+				if receiptErr != nil || invocation.Status != agent.ModelInvocationConsumed || invocation.ExecutionAttempt != 1 ||
 					invocation.ProviderResponseID != fmt.Sprintf("paid-%d", i+1) ||
-					invocation.Response.Usage == nil || invocation.Response.Usage.InputTokens != 17 || invocation.Response.Usage.OutputTokens != 5 ||
+					response.Usage == nil || response.Usage.InputTokens != 17 || response.Usage.OutputTokens != 5 ||
 					invocation.CompletedAt == nil || invocation.ConsumedAt == nil ||
 					(i == 1 && (invocation.ErrorCode != "model.post_generation_failed" ||
-						len(invocation.Response.ToolCalls) != 0 || invocation.Response.Content != "" ||
-						invocation.Response.ProviderReplay != nil)) {
+						len(response.ToolCalls) != 0 || response.Content != "" ||
+						response.ProviderReplay != nil)) {
 					t.Fatalf("invalid persisted receipt %d: %+v", i, invocation)
 				}
 			}

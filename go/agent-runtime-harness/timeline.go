@@ -191,12 +191,16 @@ func (runner *Runner) recordModelTimelineItems(ctx context.Context, turn Turn, i
 		if receipt.RunID != snapshot.Run.ID {
 			return ErrConflict
 		}
-		for _, artifact := range receipt.Response.Artifacts {
+		response, err := agent.ReadModelResponse(ctx, runner.runtime, receipt)
+		if err != nil {
+			return err
+		}
+		for _, artifact := range response.Artifacts {
 			if err = appendArtifactTimelineItem(ctx, runner.store, runner.clock, runner.turnFeed, turn, invocation, receipt.RunID, artifact); err != nil {
 				return err
 			}
 		}
-		for index, call := range receipt.Response.HostedToolCalls {
+		for index, call := range response.HostedToolCalls {
 			if err = appendHostedToolTimelineItem(ctx, runner.store, runner.clock, runner.turnFeed, turn, invocation, receipt.RunID, receipt.ID, call, index); err != nil {
 				return err
 			}

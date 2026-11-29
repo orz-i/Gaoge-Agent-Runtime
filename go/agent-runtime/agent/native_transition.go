@@ -11,16 +11,32 @@ import (
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/internal/featurecontrol"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/jsoncontract"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
+	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/model"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/tools"
 )
 
-func (r *Runner) commitNativeTransition(ctx context.Context, s kernel.Snapshot, m kernel.Mutation) (kernel.Snapshot, error) {
-	return r.commitOperationTransition(ctx, s, m, false)
+func (r *Runner) recordModelReceipt(ctx context.Context, s kernel.Snapshot, m kernel.Mutation, inv ModelInvocation, response model.Response) (kernel.Snapshot, error) {
+	if !validModelInvocationReceipt(inv, response) {
+		return s, ErrInvalidModelResponse
+	}
+	original, err := r.originalModelEffect(ctx, s.Run.ID, inv)
+	if err != nil || original.Phase != kernel.EffectPending || s.Run.Frontier != original.ID {
+		return s, errors.Join(ErrModelOutcomeUnknown, err)
+	}
+	seal, err := jsoncontract.SealOpaque(modelEffectEvidence, response)
+	if err != nil {
+		return s, err
+	}
+	recorded := original
+	recorded.Phase = kernel.EffectRecorded
+	recorded.Outcome, err = json.Marshal(modelEffectReceipt{Response: response, ErrorCode: inv.ErrorCode, Evidence: &seal})
+	if err != nil {
+		return s, err
+	}
+	return r.applyOperationChanges(ctx, s, m, []kernel.EffectChange{{Before: &original, After: recorded}}, original.ID, true)
 }
 
-// The normal reducer determines admit/record/consume from the actual original
-// operation state. No enclosing callback has a durable lifecycle to retire.
-func (r *Runner) commitOperationTransition(ctx context.Context, s kernel.Snapshot, m kernel.Mutation, receiptOnly bool) (kernel.Snapshot, error) {
+func (r *Runner) commitNativeTransition(ctx context.Context, s kernel.Snapshot, m kernel.Mutation) (kernel.Snapshot, error) {
 	before, err := decodeState(s.State)
 	if err != nil {
 		return s, err
@@ -71,21 +87,10 @@ func (r *Runner) commitOperationTransition(ctx context.Context, s kernel.Snapsho
 			input, _ = json.Marshal(v.SamplingPlan.request(v.Request))
 		}
 		e := kernel.Effect{ID: v.ID, RunID: s.Run.ID, Kind: kind, Input: input, Phase: kernel.EffectPending}
-		if v.Status == ModelInvocationCompleted || v.Status == ModelInvocationConsumed {
+		if v.Status == ModelInvocationCompleted {
 			e.Phase = kernel.EffectRecorded
-			if v.Status == ModelInvocationCompleted {
-				seal, err := jsoncontract.SealOpaque(modelEffectEvidence, v.Response)
-				if err != nil {
-					return s, err
-				}
-				e.Outcome, err = json.Marshal(modelEffectReceipt{Response: v.Response, ErrorCode: v.ErrorCode, Evidence: &seal})
-				if err != nil {
-					return s, err
-				}
-			}
-			if v.Status == ModelInvocationConsumed && (kind != "summary" || v.SummaryTargetHash != "" || summaryConsumedEvent(m.Events, v.ID)) {
-				e.Phase = kernel.EffectConsumed
-			}
+		} else if v.Status == ModelInvocationConsumed {
+			e.Phase = kernel.EffectConsumed
 		}
 		old, e2 := r.runtime.LoadEffect(ctx, v.ID)
 		if previous, ok := activeModelInvocation(before); ok && previous.ID == v.ID && previous.DispatchAttempt != 0 && e2 != nil {
@@ -93,6 +98,9 @@ func (r *Runner) commitOperationTransition(ctx context.Context, s kernel.Snapsho
 		}
 		if e2 == nil && old.Phase == kernel.EffectConsumed {
 			continue
+		}
+		if old.Phase == kernel.EffectPending && e.Phase != kernel.EffectPending {
+			return s, ErrModelOutcomeUnknown
 		}
 		if err = put(old, e2, e); err != nil {
 			return s, err
@@ -171,16 +179,7 @@ func (r *Runner) commitOperationTransition(ctx context.Context, s kernel.Snapsho
 			break
 		}
 	}
-	if receiptOnly && len(changes) == 0 {
-		return s, kernel.ErrEffectPending
-	}
-	// Recording an actual original return is not execution. An expired or
-	// replaced computation lease must not discard its model/tool receipt.
-	originalReturn := len(changes) > 0 && m.Status == s.Run.Status
-	for _, change := range changes {
-		originalReturn = originalReturn && change.Before != nil && change.Before.Phase == kernel.EffectPending && change.After.Phase == kernel.EffectRecorded
-	}
-	return r.applyOperationChanges(ctx, s, m, changes, frontier, receiptOnly || originalReturn)
+	return r.applyOperationChanges(ctx, s, m, changes, frontier, false)
 }
 
 func (r *Runner) applyOperationChanges(ctx context.Context, s kernel.Snapshot, m kernel.Mutation, changes []kernel.EffectChange, frontier string, receiptOnly bool) (kernel.Snapshot, error) {
@@ -215,13 +214,4 @@ func (r *Runner) applyOperationChanges(ctx context.Context, s kernel.Snapshot, m
 		return actual, nil
 	}
 	return out, err
-}
-
-func summaryConsumedEvent(events []kernel.EventDraft, id string) bool {
-	for _, e := range events {
-		if e.Type == EventContextSummaryConsumed && e.Message == id {
-			return true
-		}
-	}
-	return false
 }

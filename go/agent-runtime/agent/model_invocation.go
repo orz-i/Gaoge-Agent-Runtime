@@ -61,7 +61,6 @@ type ModelInvocation struct {
 	Request            model.Request         `json:"request,omitzero"`
 	SamplingPlan       *SamplingPlan         `json:"samplingPlan,omitempty"`
 	ProviderResponseID string                `json:"providerResponseID,omitempty"`
-	Response           model.Response        `json:"response,omitempty"`
 
 	ErrorCode          string `json:"errorCode,omitempty"`
 	OutcomeErrorCode   string `json:"outcomeErrorCode,omitempty"`
@@ -170,11 +169,8 @@ type modelEffectReceipt struct {
 
 const modelEffectEvidence = "agent-model-effect-response-v1"
 
-func (r *Runner) originalModelEffect(ctx context.Context, runID string, inv ModelInvocation) (kernel.Effect, error) {
-	if inv.SamplingPlan == nil {
-		return kernel.Effect{}, ErrModelOutcomeUnknown
-	}
-	effect, err := r.runtime.LoadEffect(ctx, inv.ID)
+func loadModelEffect(ctx context.Context, runtime *kernel.Runtime, runID string, inv ModelInvocation) (kernel.Effect, error) {
+	effect, err := runtime.LoadEffect(ctx, inv.ID)
 	if err != nil {
 		return effect, errors.Join(ErrModelOutcomeUnknown, err)
 	}
@@ -182,26 +178,57 @@ func (r *Runner) originalModelEffect(ctx context.Context, runID string, inv Mode
 	if inv.Purpose == ModelInvocationContextSummary {
 		expectedKind = "summary"
 	}
-	input, err := json.Marshal(inv.SamplingPlan.request(inv.Request))
-	if err != nil || effect.ID != inv.ID || effect.RunID != runID || effect.Kind != expectedKind || !bytes.Equal(effect.Input, input) {
+	if effect.ID != inv.ID || effect.RunID != runID || inv.RunID != runID || effect.Kind != expectedKind {
 		return kernel.Effect{}, errors.Join(ErrModelOutcomeUnknown, ErrInvalidModelResponse)
 	}
 	return effect, nil
 }
 
-func (r *Runner) originalModelReceipt(ctx context.Context, runID string, inv ModelInvocation) (modelEffectReceipt, error) {
-	effect, err := r.originalModelEffect(ctx, runID, inv)
-	if err != nil {
-		return modelEffectReceipt{}, err
+func (r *Runner) originalModelEffect(ctx context.Context, runID string, inv ModelInvocation) (kernel.Effect, error) {
+	if inv.SamplingPlan == nil {
+		return kernel.Effect{}, ErrModelOutcomeUnknown
 	}
+	effect, err := loadModelEffect(ctx, r.runtime, runID, inv)
+	if err != nil {
+		return effect, err
+	}
+	input, err := json.Marshal(inv.SamplingPlan.request(inv.Request))
+	if err != nil || !bytes.Equal(effect.Input, input) {
+		return kernel.Effect{}, errors.Join(ErrModelOutcomeUnknown, ErrInvalidModelResponse)
+	}
+	return effect, nil
+}
+
+// ReadModelResponse reads the public response for a completed or consumed
+// invocation in ViewState. Provider replay remains internal to execution.
+func ReadModelResponse(ctx context.Context, runtime *kernel.Runtime, inv ModelInvocation) (model.Response, error) {
+	effect, err := loadModelEffect(ctx, runtime, inv.RunID, inv)
+	if err != nil {
+		return model.Response{}, err
+	}
+	response, err := decodeModelEffect(effect, inv)
+	response.ProviderReplay = nil
+	return response, err
+}
+
+func decodeModelEffect(effect kernel.Effect, inv ModelInvocation) (model.Response, error) {
 	var receipt modelEffectReceipt
-	if effect.Phase != kernel.EffectRecorded ||
+	if (inv.Status != ModelInvocationCompleted && inv.Status != ModelInvocationConsumed) ||
+		(effect.Phase != kernel.EffectRecorded && effect.Phase != kernel.EffectConsumed) ||
 		json.Unmarshal(effect.Outcome, &receipt) != nil || receipt.ErrorCode != inv.ErrorCode ||
 		jsoncontract.RestoreOpaque(modelEffectEvidence, &receipt.Response, receipt.Evidence) != nil ||
-		!samePersistedModelResponse(receipt.Response, inv.Response) {
-		return modelEffectReceipt{}, errors.Join(ErrModelOutcomeUnknown, ErrInvalidModelResponse)
+		!validModelInvocationReceipt(inv, receipt.Response) {
+		return model.Response{}, errors.Join(ErrModelOutcomeUnknown, ErrInvalidModelResponse)
 	}
-	return receipt, nil
+	return receipt.Response, nil
+}
+
+func (r *Runner) originalModelReceipt(ctx context.Context, runID string, inv ModelInvocation) (model.Response, error) {
+	effect, err := r.originalModelEffect(ctx, runID, inv)
+	if err != nil || effect.Phase != kernel.EffectRecorded {
+		return model.Response{}, errors.Join(ErrModelOutcomeUnknown, err)
+	}
+	return decodeModelEffect(effect, inv)
 }
 
 func replaceLastModelInvocation(state *runState, invocation ModelInvocation) bool {
@@ -226,24 +253,12 @@ func consumeLastModelInvocation(state *runState, now time.Time) (ModelInvocation
 	invocation.Status = ModelInvocationConsumed
 	invocation.ConsumedAt = &consumedAt
 	consumed := cloneModelInvocation(invocation)
-	// Once consumed, the normalized request is no longer needed for replay. The
-	// hash and receipt remain durable while duplicated transcript bytes are not.
+	// The original Effect retains the physical input and outcome.
 	invocation.Request = model.Request{}
 	invocation.CatalogFingerprints = nil
 	invocation.SamplingPlan = nil
-	// The stored receipt already belongs to this state. The returned consumed
-	// value above is isolated, so copying this entire response again only
-	// duplicates opaque replay and Tool payloads without adding isolation.
 	state.ModelInvocations[index] = invocation
 	return consumed, true
-}
-
-func cloneModelInvocations(values []ModelInvocation) []ModelInvocation {
-	result := make([]ModelInvocation, len(values))
-	for index, invocation := range values {
-		result[index] = cloneModelInvocation(invocation)
-	}
-	return result
 }
 
 func cloneModelInvocation(value ModelInvocation) ModelInvocation {
@@ -251,7 +266,6 @@ func cloneModelInvocation(value ModelInvocation) ModelInvocation {
 	value.SamplingPlan = cloneSamplingPlan(value.SamplingPlan)
 	value.Request = model.CloneRequest(value.Request)
 	value.CatalogFingerprints = append([]string(nil), value.CatalogFingerprints...)
-	value.Response = model.CloneResponse(value.Response)
 	if value.RetryAfter != nil {
 		retryAfter := value.RetryAfter.UTC()
 		value.RetryAfter = &retryAfter
@@ -300,11 +314,11 @@ func validModelInvocations(values []ModelInvocation) bool {
 					(invocation.RetryAfter.IsZero() || invocation.DispatchAttempt != 0 || invocation.ExecutionAttempt == 0) {
 					return false
 				}
-			} else if invocation.RetryAfter != nil || invocation.CompletedAt == nil || !validModelInvocationReceipt(invocation) {
+			} else if invocation.RetryAfter != nil || invocation.CompletedAt == nil || !validModelInvocationIdentity(invocation) {
 				return false
 			}
 		case ModelInvocationConsumed:
-			if len(invocation.CatalogFingerprints) != 0 || invocation.RetryAfter != nil || invocation.CompletedAt == nil || invocation.ConsumedAt == nil || !validModelInvocationReceipt(invocation) {
+			if len(invocation.CatalogFingerprints) != 0 || invocation.RetryAfter != nil || invocation.CompletedAt == nil || invocation.ConsumedAt == nil || !validModelInvocationIdentity(invocation) {
 				return false
 			}
 		default:
@@ -339,7 +353,7 @@ func validCatalogFingerprints(definitions []tools.Definition, fingerprints []str
 
 // Completion normalizes the same committed receipt for live and recovered
 // execution. The callers retain their distinct original authority checks.
-func completeModelInvocation(inv ModelInvocation, response model.Response, err error, rejected bool, now time.Time) ModelInvocation {
+func completeModelInvocation(inv *ModelInvocation, response model.Response, err error, rejected bool, now time.Time) model.Response {
 	if rejected {
 		response = model.BillingOnlyResponse(response)
 		inv.ErrorCode = model.ClassifiedErrorCode(err)
@@ -349,31 +363,30 @@ func completeModelInvocation(inv ModelInvocation, response model.Response, err e
 	}
 	inv.Status = ModelInvocationCompleted
 	inv.ProviderResponseID = strings.TrimSpace(response.ResponseID)
-	inv.Response = model.CloneResponse(response)
 	inv.RetryAfter = nil
 	if inv.CompletedAt == nil {
 		inv.CompletedAt = &now
 	}
-	return inv
+	return response
 }
 
-func validModelInvocationReceipt(invocation ModelInvocation) bool {
-	// Restarted Runs must not trust legacy completed/consumed named Provider
-	// receipts whose original physical identity was never established. Agent
-	// normalizes ProviderResponseID when writing it; insist that the stored
-	// ID still exactly matches the unmodified Provider response evidence.
-	if invocation.Provider != "" || invocation.BindingFingerprint != "" {
-		if invocation.Provider == "" || !validBindingFingerprint(invocation.BindingFingerprint) ||
-			invocation.ProviderResponseID == "" ||
-			strings.TrimSpace(invocation.ProviderResponseID) != invocation.ProviderResponseID ||
-			invocation.ProviderResponseID != invocation.Response.ResponseID {
-			return false
-		}
+func validModelInvocationIdentity(inv ModelInvocation) bool {
+	if strings.TrimSpace(inv.ProviderResponseID) != inv.ProviderResponseID {
+		return false
 	}
-	if invocation.ErrorCode != "" {
-		return invocation.Response.Usage != nil && model.ValidUsage(invocation.Response.Usage)
+	return (inv.Provider == "" && inv.BindingFingerprint == "") ||
+		(inv.Provider != "" && validBindingFingerprint(inv.BindingFingerprint) && inv.ProviderResponseID != "")
+}
+
+func validModelInvocationReceipt(inv ModelInvocation, response model.Response) bool {
+	if !validModelInvocationIdentity(inv) || inv.ProviderResponseID != strings.TrimSpace(response.ResponseID) ||
+		(inv.Provider != "" && inv.ProviderResponseID != response.ResponseID) {
+		return false
 	}
-	return model.ValidResponse(invocation.Response)
+	if inv.ErrorCode != "" {
+		return response.Usage != nil && model.ValidUsage(response.Usage)
+	}
+	return model.ValidResponse(response)
 }
 
 func validBindingFingerprint(value string) bool {
@@ -748,7 +761,7 @@ func (runner *Runner) executeModelInvocation(
 	invocation ModelInvocation,
 ) (kernel.Snapshot, runState, error) {
 	if invocation.Status == ModelInvocationCompleted {
-		return snapshot, state, runner.requireSettledModelQualification(ctx, invocation)
+		return snapshot, state, nil
 	}
 	if invocation.Status != ModelInvocationPending {
 		return kernel.Snapshot{}, runState{}, ErrInvalidRequest
@@ -930,8 +943,7 @@ func (runner *Runner) executeModelInvocation(
 	// including Hosted effects, before the common completion reducer
 	// strips an unusable response's execution payload.
 	invocation.CompletedAt = nil
-	invocation = completeModelInvocation(invocation, response, err, knownRejection, runner.clock.Now().UTC())
-	response = invocation.Response
+	response = completeModelInvocation(&invocation, response, err, knownRejection, runner.clock.Now().UTC())
 	if !replaceLastModelInvocation(&state, invocation) {
 		return kernel.Snapshot{}, runState{}, ErrInvalidRequest
 	}
@@ -946,7 +958,7 @@ func (runner *Runner) executeModelInvocation(
 			Type: "agent.model_invocation.completed", Message: invocation.ID, Wakeup: true,
 		}},
 	}
-	next, err := runner.commitNativeTransition(accounting, snapshot, mutation)
+	next, err := runner.recordModelReceipt(accounting, snapshot, mutation, invocation, response)
 	// A competing Run may advance the shared ledger without changing this
 	// Run's revision. Replan only the same already-returned physical receipt;
 	// never retry the Provider, or change the qualified receipt on a stale CAS.
@@ -965,7 +977,7 @@ func (runner *Runner) executeModelInvocation(
 			break
 		}
 		ledgerMutation, mutation.Ledger = replanned, replanned
-		next, err = runner.commitNativeTransition(accounting, snapshot, mutation)
+		next, err = runner.recordModelReceipt(accounting, snapshot, mutation, invocation, response)
 	}
 	if err != nil {
 		endedAt := runner.clock.Now().UTC()

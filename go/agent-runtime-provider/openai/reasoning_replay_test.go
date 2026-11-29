@@ -191,7 +191,8 @@ func TestStreamingReasoningToolReplayThroughAgent(t *testing.T) {
 		}
 	}
 	for _, inv := range view.ModelInvocations {
-		if inv.Response.ProviderReplay != nil {
+		response, receiptErr := agent.ReadModelResponse(t.Context(), runtime, inv)
+		if receiptErr != nil || response.ProviderReplay != nil {
 			t.Fatal("public receipt leaked private reasoning")
 		}
 		for _, m := range inv.Request.Messages {

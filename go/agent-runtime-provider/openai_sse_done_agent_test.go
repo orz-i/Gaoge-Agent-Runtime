@@ -129,11 +129,11 @@ func TestOpenAIContradictorySSEDoneNeverDispatchesLocalTool(t *testing.T) {
 			if view.Budget.Usage.ToolCalls != 0 || view.Budget.Usage.LLMCalls != 1 ||
 				view.Budget.Usage.InputTokens != 17 || view.Budget.Usage.OutputTokens != 5 ||
 				len(view.ModelInvocations) != 2 || view.ModelInvocations[1].Status != agent.ModelInvocationPending ||
-				view.ModelInvocations[1].ProviderResponseID != "" || view.ModelInvocations[1].Response.Usage != nil ||
-				len(view.ModelInvocations[1].Response.ToolCalls) != 0 || view.ModelInvocations[1].Response.ProviderReplay != nil {
+				view.ModelInvocations[1].ProviderResponseID != "" {
 				t.Fatalf("invalid physical done became committed Tool/billing receipt: usage=%+v invocations=%+v",
 					view.Budget.Usage, view.ModelInvocations)
 			}
+			assertPendingOriginalModelEffect(t, rt, view.ModelInvocations[1])
 		})
 	}
 }

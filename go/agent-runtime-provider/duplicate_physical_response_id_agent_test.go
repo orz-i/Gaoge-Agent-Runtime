@@ -23,6 +23,14 @@ import (
 // *different* Agent ModelInvocation, with either an executable new Tool
 // Call ID or a known-but-rejected paid completion. These Provider IDs are
 // physical request identities, not per-Tool tokens.
+func assertPendingOriginalModelEffect(t *testing.T, rt *kernel.Runtime, inv agent.ModelInvocation) {
+	t.Helper()
+	effect, err := rt.LoadEffect(t.Context(), inv.ID)
+	if err != nil || effect.RunID != inv.RunID || effect.Kind != "model" || effect.Phase != kernel.EffectPending || len(effect.Outcome) != 0 {
+		t.Fatalf("unknown Model outcome gained durable evidence: %+v %v", effect, err)
+	}
+}
+
 func TestDuplicatePhysicalProviderCompletionIDNeverAuthorizesNewTool(t *testing.T) {
 	for _, tc := range []struct{ kind, second string }{
 		{"openai", "tool"}, {"anthropic", "tool"},
@@ -120,13 +128,11 @@ func TestDuplicatePhysicalProviderCompletionIDNeverAuthorizesNewTool(t *testing.
 				len(view.ModelInvocations) != 2 ||
 				view.ModelInvocations[0].ProviderResponseID != "reused-provider-id" ||
 				view.ModelInvocations[1].Status != agent.ModelInvocationPending ||
-				view.ModelInvocations[1].ProviderResponseID != "" ||
-				view.ModelInvocations[1].Response.Usage != nil ||
-				len(view.ModelInvocations[1].Response.ToolCalls) != 0 ||
-				view.ModelInvocations[1].Response.ProviderReplay != nil {
+				view.ModelInvocations[1].ProviderResponseID != "" {
 				t.Fatalf("duplicate physical response reused billed authority: budget=%+v invocations=%+v",
 					view.Budget.Usage, view.ModelInvocations)
 			}
+			assertPendingOriginalModelEffect(t, rt, view.ModelInvocations[1])
 		})
 	}
 }
@@ -250,13 +256,11 @@ func TestLateDuplicatePhysicalProviderCompletionIDNeverAuthorizesNewTool(t *test
 				len(view.ModelInvocations) != 2 ||
 				view.ModelInvocations[0].ProviderResponseID != "reused-provider-id" ||
 				view.ModelInvocations[1].Status != agent.ModelInvocationPending ||
-				view.ModelInvocations[1].ProviderResponseID != "" ||
-				view.ModelInvocations[1].Response.Usage != nil ||
-				len(view.ModelInvocations[1].Response.ToolCalls) != 0 ||
-				view.ModelInvocations[1].Response.ProviderReplay != nil {
+				view.ModelInvocations[1].ProviderResponseID != "" {
 				t.Fatalf("duplicate physical response reused billed authority: budget=%+v invocations=%+v",
 					view.Budget.Usage, view.ModelInvocations)
 			}
+			assertPendingOriginalModelEffect(t, rt, view.ModelInvocations[1])
 		})
 	}
 }

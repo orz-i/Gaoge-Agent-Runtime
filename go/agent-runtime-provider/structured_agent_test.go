@@ -256,10 +256,11 @@ func TestIndependentPaidRequiredToolResponseMustHaveDurableAgentReceipt(t *testi
 				t.Fatalf("PAID PROVIDER COMPLETION NOT ACCOUNTED ONCE: vendor=%s httpCalls=%d runStatus=%s err=%v budget=%+v invocations=%+v", vendor, calls, run.Run.Status, callErr, view.Budget.Usage, view.ModelInvocations)
 			}
 			for index, invocation := range view.ModelInvocations {
-				if invocation.Status != agent.ModelInvocationConsumed || invocation.ExecutionAttempt != 1 ||
-					invocation.Response.Usage == nil || invocation.Response.Usage.InputTokens != 17 || invocation.Response.Usage.OutputTokens != 5 ||
+				response, receiptErr := agent.ReadModelResponse(t.Context(), rt, invocation)
+				effect, loadErr := rt.LoadEffect(t.Context(), invocation.ID)
+				if receiptErr != nil || loadErr != nil || effect.Phase != kernel.EffectConsumed || invocation.Status != agent.ModelInvocationConsumed || invocation.ExecutionAttempt != 1 ||
+					response.Usage == nil || response.Usage.InputTokens != 17 || response.Usage.OutputTokens != 5 ||
 					invocation.CompletedAt == nil || invocation.ConsumedAt == nil || invocation.ProviderResponseID == "" ||
-					invocation.ExecutionLeaseUntil != nil ||
 					(index == 1 && invocation.ErrorCode != "model.post_generation_failed") {
 					t.Fatalf("physical attempt %d not durably consumed: %+v", index, invocation)
 				}
@@ -348,12 +349,13 @@ func TestIndependentUnfinishedOpenAIToolCallCannotExecuteThroughAgent(t *testing
 				t.Fatalf("unfinished Tool response failed durable accounting: err=%v run=%s requests=%d budget=%+v invocations=%+v", callErr, run.Run.Status, modelRequests.Load(), view.Budget.Usage, view.ModelInvocations)
 			}
 			last := view.ModelInvocations[1]
-			if last.Status != agent.ModelInvocationConsumed || last.ExecutionAttempt != 1 ||
+			response, receiptErr := agent.ReadModelResponse(t.Context(), rt, last)
+			effect, loadErr := rt.LoadEffect(t.Context(), last.ID)
+			if receiptErr != nil || loadErr != nil || effect.Phase != kernel.EffectConsumed || last.Status != agent.ModelInvocationConsumed || last.ExecutionAttempt != 1 ||
 				last.ProviderResponseID != "response-2" || last.ErrorCode != "model.post_generation_failed" ||
-				last.CompletedAt == nil || last.ConsumedAt == nil || last.ExecutionLeaseUntil != nil ||
-				last.Response.Usage == nil || last.Response.Usage.InputTokens != 17 || last.Response.Usage.OutputTokens != 5 ||
-				last.Response.Content != "" || len(last.Response.ToolCalls) != 0 ||
-				last.Response.ProviderReplay != nil {
+				last.CompletedAt == nil || last.ConsumedAt == nil ||
+				response.Usage == nil || response.Usage.InputTokens != 17 || response.Usage.OutputTokens != 5 ||
+				response.Content != "" || len(response.ToolCalls) != 0 || response.ProviderReplay != nil {
 				t.Fatalf("unsafe/non-durable rejected Tool receipt: %+v", last)
 			}
 		})
