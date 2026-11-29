@@ -1,9 +1,11 @@
 # PR #164 local cutover
 
-The implementation candidate is `459e14cd30d2737b507722cdfd0d4515878e6233`.
+The original cutover candidate was `459e14cd30d2737b507722cdfd0d4515878e6233`.
 The counting and task baseline is `7c7e498d3f6e0c29edec2c0be523ea5ba23d8214`.
 This record follows the [architecture decision](../adr/0020-agent-centric-runtime-hard-cut.md)
 and the [consumer migration contract](../breaking-changes.md#pr-164-agent-centric-runtime).
+The [Tool Effect follow-up](#tool-effect-identity-follow-up) records the v18
+candidate and its focused reacceptance.
 
 ## Execution and reduction
 
@@ -18,11 +20,12 @@ remote shadow. An existing remote shadow still requires protocol evidence.
 The old executable Middleware, Managed recovery, whole-Agent callback,
 Grant, Transfer, Settlement and Retirement machinery was removed from active
 paths. The remaining references to old schema identities support refusing old
-data. SQLite uses Runtime v17 and Harness v5. PostgreSQL checks the v17 Effect
-shape. Full model responses live in the original Effect. A shared budget
-retains bounded settlement qualification, metering and original Hosted quota
-evidence. CAS, leases, unknown-effect quarantine and external verification
-still guard original execution. No in-place data conversion was executed.
+data. The original candidate used Runtime SQLite v17, Harness SQLite v5 and
+the PostgreSQL v17 Effect marker. Full model responses live in the original
+Effect. A shared budget retains settlement qualification, metering and
+original Hosted quota evidence. CAS, leases, unknown-effect quarantine and
+external verification still guard original execution. No in-place data
+conversion was executed.
 
 | Git-tracked Go production | Baseline | Candidate | Reduction |
 | --- | ---: | ---: | ---: |
@@ -162,3 +165,42 @@ uncreated remote child cancellation and 100 repeats of both late-receipt
 fixtures. This is a technical peer result. The adapted downstream now has
 commit-bound local evidence. Formal member acceptance and merge authorization
 remain open. PR #164 remains a draft.
+
+## Tool Effect identity follow-up
+
+The follow-up implementation is `902f446c470cad5d61f7567fd5f0ba40e574991f`.
+Initial Tool Effects and logical Tool budget reservations now use a common
+134-character key built from separate Run and Call ID digests. PostgreSQL's
+Effect and Run frontier columns remain bounded at 160 characters. The original
+Run and Call IDs remain in the request and receipt. A proven no-send keeps the
+logical reservation and assigns a distinct bounded key to the next attempt.
+Runtime SQLite v18 and the PostgreSQL v18 profile marker reject draft v17
+without rewriting original evidence. The Harness SQLite profile remains v5.
+
+The new conformance case passed under race on Memory, native SQLite and real
+PostgreSQL. It exercises two Run/Call pairs that previously shared a key, an
+original Call ID above 200 bytes, and durable receipt recovery after a lost
+acknowledgement. Recovery reconstructs the runner on the reopened store,
+preserves the original request and receipt, and consumes the recorded result
+without another Model or Tool call. A budget regression also admits both
+originally colliding calls against the same ledger and rejects a foreign Run's
+key. The core count is 41,144 lines, 30.535% below the original baseline.
+
+The follow-up also passed the Agent, budget, Memory, SQLite, PostgreSQL and
+Harness race runs, focused real PostgreSQL Harness delegation and cancellation
+checks, and the real PostgreSQL continuation subprocess matrix. Workspace lint
+passed. The earlier full cutover matrix above remains bound to v17.
+
+Gaoge was revalidated in an isolated copy of `0ab87d3b1e7749c0aa5d3813a721e11cd8c10566`
+with ten Agent Server Go modules verified at the v18 Runtime commit. Its
+scratch changes update the SDK pin, the Cloud schema marker and identity and
+schema assertions. The Windows Local and Embedded matrix passed all 65 cases
+across the original run and a focused retry after updating the remaining
+SQLite schema expectation. Two OS-specific or subprocess helper entrypoints
+skipped. An independent Embedded Go consumer compiled and ran.
+The full WSL Cloud command passed 134 cases with PostgreSQL and Redis AOF.
+Five subprocess helper entrypoints skipped as expected. WSL retried using a
+read-only module cache after a public proxy TLS timeout. The cache held the
+GitHub-origin modules verified at the candidate and Go checked the pinned
+module sums. The adaptation patch is against Gaoge PR #110's source. The
+verified pin and schema edits were applied in the isolated copy.
