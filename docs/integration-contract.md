@@ -93,7 +93,7 @@ they do not introduce a separate public TypeScript DTO.
 2. Stop admitting work to the previous profile. Drain or quarantine original
    obligations with the previous writer, then quiesce its workers and projection
    consumers. Preserve the original data and external operation identities.
-3. Provision a separate profile. Create fresh Runtime v16 and Harness v5 SQLite
+3. Provision a separate profile. Create fresh Runtime v17 and Harness v5 SQLite
    files using their `CreateNew` entry points. For PostgreSQL call
    `postgres.Migrate(db)` and, if using Harness, `harnesspostgres.Migrate(db)` on
    fresh storage. The Runtime verifier refuses earlier layouts, including drafts

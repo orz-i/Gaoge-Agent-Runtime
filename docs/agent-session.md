@@ -155,7 +155,7 @@ remain the execution and recovery authority.
 All standard Session Invocations are native Agents. The original
 `AgentInvocationID(turn, parent, request)` uses a fixed internal hash namespace,
 not selectable Capability metadata. Start admission fingerprints, Host Actor,
-Attempt and Tool permissions remain immutable. Runtime SQLite uses profile v16 and Harness SQLite uses profile v5.
+Attempt and Tool permissions remain immutable. Runtime SQLite uses profile v17 and Harness SQLite uses profile v5.
 PostgreSQL verifies the original Effect schema and rejects retired profiles.
 See [breaking changes](breaking-changes.md) for the profile cutover.
 

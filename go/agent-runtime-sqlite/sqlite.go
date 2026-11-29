@@ -14,8 +14,8 @@ import (
 	sqlite3 "modernc.org/sqlite"
 )
 
-// Schema v16 binds operation evidence and Agent Run state to this cohort.
-const schemaVersion = 16
+// Schema v17 binds operation evidence and Agent Run state to this cohort.
+const schemaVersion = 17
 
 var (
 	ErrUnsupportedSchema = profile.ErrUnsupportedSchema

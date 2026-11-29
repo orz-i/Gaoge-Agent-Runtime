@@ -74,7 +74,8 @@ func verifyRetiredKernelProfiles(t *testing.T, db *gorm.DB) {
 	// An early draft had the same columns and stored receipts without evidence envelopes.
 	if err := db.Exec(`CREATE TABLE agent_kernel_effects (
 		id varchar(160) PRIMARY KEY, run_id varchar(64) NOT NULL, kind varchar(32) NOT NULL,
-		phase varchar(32) NOT NULL, input_json text NOT NULL, outcome_json text NOT NULL DEFAULT ''
+		phase varchar(32) NOT NULL, input_json text NOT NULL, outcome_json text NOT NULL DEFAULT '',
+		CONSTRAINT agent_kernel_effects_v16_phase CHECK (phase IN ('pending','recorded','consumed'))
 	)`).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -88,7 +89,7 @@ func verifyRetiredKernelProfiles(t *testing.T, db *gorm.DB) {
 		t.Fatalf("early operation evidence was accepted: %v", err)
 	}
 	if err := db.First(&observed, "id=?", row.ID).Error; err != nil || observed != row ||
-		db.Migrator().HasConstraint(&models.KernelEffectRecord{}, "agent_kernel_effects_v16_phase") {
+		db.Migrator().HasConstraint(&models.KernelEffectRecord{}, "agent_kernel_effects_v17_phase") {
 		t.Fatalf("rejected profile changed the old Effect or schema: %+v %v", observed, err)
 	}
 

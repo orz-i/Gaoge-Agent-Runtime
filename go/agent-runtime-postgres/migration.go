@@ -38,7 +38,7 @@ func Migrate(db *gorm.DB) error {
 		// The named constraint distinguishes this wire format even when an
 		// earlier draft has the same columns and contains no outstanding Effects.
 		if (migrator.HasTable(runs) || migrator.HasTable(effects)) &&
-			(!migrator.HasConstraint(effects, "agent_kernel_effects_v16_phase") || !migrator.HasColumn(effects, "InputJSON") ||
+			(!migrator.HasConstraint(effects, "agent_kernel_effects_v17_phase") || !migrator.HasColumn(effects, "InputJSON") ||
 				!migrator.HasColumn(runs, "Frontier") || !migrator.HasTable(&models.KernelStateHistoryRecord{})) {
 			return ErrUnsupportedSchema
 		}

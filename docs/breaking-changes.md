@@ -23,6 +23,10 @@
   Session and cannot qualify dispatch or cancellation. The old Harness
   dispatch settlement, cancellation election and interaction claim ports
   are retired.
+- Read completed or consumed model results with `agent.ReadModelResponse`.
+  SharedBudget retains settlement qualification and usage. The original
+  Effect is the complete response source. A selected Model can implement
+  `agent.ModelOutcomeVerifier` to verify an outstanding provider outcome.
 - Generic Interaction IDs bind the original Run. Retry keeps the historical
   response and gives the replacement Run a fresh Interaction identity.
 - Local `handoff.Config.Local` accepts a native `*agent.Runner`.
@@ -34,7 +38,7 @@
   creation and execution. Host steering and working-state summary are
   root-scoped. The Agent's old `ParentRunID`, `DisableInputs` and Start or
   approval preflight hooks are retired.
-- Runtime SQLite uses profile v16 and Harness SQLite uses profile v5.
+- Runtime SQLite uses profile v17 and Harness SQLite uses profile v5.
   PostgreSQL verifies the current native Effect schema before writing. Earlier
   draft profiles contain a different Run state and operation evidence format,
   even where SQL columns match. Initialize a fresh profile and preserve

@@ -63,7 +63,7 @@ func TestEarlyOperationEvidenceProfileRefusedWithoutWrites(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if _, err := raw.Exec(`PRAGMA user_version=15;
+	if _, err := raw.Exec(`PRAGMA user_version=16;
 		INSERT INTO runtime_runs(run_id,scope_id,kind,status,revision,run_json,state_json)
 		VALUES('root','scope','agent','running',1,'{}','{}');
 		INSERT INTO runtime_effects(effect_id,run_id,kind,phase,input_json,outcome_json)
