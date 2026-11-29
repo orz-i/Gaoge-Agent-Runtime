@@ -282,6 +282,20 @@ func runOriginalToolRecovery(t *testing.T, factory nativeEffectStoreFactory) {
 }
 
 func runNativeExternalInputRetainsUnknownUntilOriginalEvidence(t *testing.T, factory nativeEffectStoreFactory) {
+	const marker = ` { "\u0064isposition" : "not_\u0073ent" } `
+	t.Run("unknown-dispatch", func(t *testing.T) {
+		runNativeExternalInput(t, factory, marker, nil, errors.New("original response unavailable"))
+	})
+	t.Run("reserved-outcome", func(t *testing.T) {
+		runNativeExternalInput(t, factory, marker, json.RawMessage(marker), nil)
+	})
+}
+
+func runNativeExternalInput(t *testing.T, factory nativeEffectStoreFactory, marker string, outcome json.RawMessage, applyErr error) {
+	const responseID = "original"
+	const inputJSON = ` { "selected": "<confirmed>", "literal": "\u003cunchanged>" } `
+	const receiptJSON = ` { "disposition": "not_sent", "confirmation": "<original_adapter>" } `
+	ctx := t.Context()
 	base, reopen := factory(t)
 	newRunner := func(store kernel.Store) (*kernel.Runtime, *agent.Runner) {
 		rt, err := kernel.New(kernel.Dependencies{Store: store})
@@ -298,46 +312,90 @@ func runNativeExternalInputRetainsUnknownUntilOriginalEvidence(t *testing.T, fac
 		return rt, runner
 	}
 	_, runner := newRunner(base)
-	source, err := runner.PrepareRun(t.Context(), nativeRequest("external-input"))
+	source, err := runner.PrepareRun(ctx, nativeRequest("external-input"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	input := json.RawMessage(`{"selected":"confirmed"}`)
+	runID := source.Run.ID
+	input := json.RawMessage(inputJSON)
+	first, err := runner.LoadExternalInput(ctx, runID, responseID, input)
+	if !errors.Is(err, kernel.ErrNotFound) || first.ID == "" {
+		t.Fatalf("initial external input lookup: %+v err=%v", first, err)
+	}
+	noSendErr := errors.New("adapter certified no request was sent")
+	noSendCalls := 0
+	unsent, settled, err := runner.ResolveExternalInput(ctx, runID, responseID, input, func(context.Context) (json.RawMessage, bool, error) {
+		noSendCalls++
+		return nil, true, noSendErr
+	})
+	if !errors.Is(err, noSendErr) || settled || noSendCalls != 1 || unsent.Run.Frontier != "" {
+		t.Fatalf("certified no-send: frontier=%q settled=%t calls=%d err=%v", unsent.Run.Frontier, settled, noSendCalls, err)
+	}
+	input[0] = '['
+	input = json.RawMessage(inputJSON)
+	closed, err := base.LoadEffect(ctx, first.ID)
+	if err != nil || closed.Phase != kernel.EffectConsumed || string(closed.Input) != inputJSON || string(closed.Outcome) != `{"disposition":"not_sent"}` {
+		t.Fatalf("missing immutable no-send fact: %+v err=%v", closed, err)
+	}
+	attempt, err := runner.LoadExternalInput(ctx, runID, responseID, input)
+	if !errors.Is(err, kernel.ErrNotFound) || attempt.ID == "" || attempt.ID == first.ID {
+		t.Fatalf("certified no-send did not enable a fresh attempt: %+v err=%v", attempt, err)
+	}
+
 	calls := 0
 	apply := func(context.Context) (json.RawMessage, bool, error) {
 		calls++
-		return nil, false, errors.New("original response unavailable")
+		return outcome, false, applyErr
 	}
-	_, settled, err := runner.ResolveExternalInput(t.Context(), source.Run.ID, "original", input, apply)
+	_, settled, err = runner.ResolveExternalInput(ctx, runID, responseID, input, apply)
 	if !errors.Is(err, kernel.ErrEffectPending) || settled || calls != 1 {
-		t.Fatalf("unknown response: settled=%t calls=%d err=%v", settled, calls, err)
+		t.Fatalf("unsettled response: settled=%t calls=%d err=%v", settled, calls, err)
 	}
 	base = reopen()
 	rt, runner := newRunner(base)
-	observed, err := rt.Load(t.Context(), source.Run.ID)
-	if err != nil {
-		t.Fatal(err)
+	observed, err := rt.Load(ctx, runID)
+	if err != nil || observed.Run.Frontier != attempt.ID {
+		t.Fatalf("second attempt did not survive reopen: %+v err=%v", observed.Run, err)
 	}
-	if _, err = runner.Resume(t.Context(), observed.Run.ID, observed.Run.Revision); !errors.Is(err, kernel.ErrEffectPending) {
+	if _, err = runner.Resume(ctx, observed.Run.ID, observed.Run.Revision); !errors.Is(err, kernel.ErrEffectPending) {
 		t.Fatalf("Resume crossed unresolved external work: %v", err)
 	}
-	if _, err = rt.Cancel(t.Context(), observed.Run.ID, observed.Run.Revision, "stop"); !errors.Is(err, kernel.ErrEffectPending) {
+	if _, err = rt.Cancel(ctx, observed.Run.ID, observed.Run.Revision, "stop"); !errors.Is(err, kernel.ErrEffectPending) {
 		t.Fatalf("Cancel erased unresolved external work: %v", err)
 	}
-	if _, _, err = runner.ResolveExternalInput(t.Context(), source.Run.ID, "original", input, apply); !errors.Is(err, kernel.ErrEffectPending) || calls != 1 {
+	if _, _, err = runner.ResolveExternalInput(ctx, runID, responseID, input, apply); !errors.Is(err, kernel.ErrEffectPending) || calls != 1 {
 		t.Fatalf("resubmission dispatched again: calls=%d err=%v", calls, err)
 	}
-	receipt := json.RawMessage(`{"confirmation":"recorded_by_original_adapter"}`)
-	resolved, settled, err := runner.ReconcileExternalInput(t.Context(), source.Run.ID, "original", input,
+	unchanged, settled, err := runner.ReconcileExternalInput(ctx, runID, responseID, input,
+		func(context.Context) (json.RawMessage, error) { return json.RawMessage(marker), nil })
+	if !errors.Is(err, kernel.ErrEffectPending) || settled || unchanged.Run.Revision != observed.Run.Revision {
+		t.Fatalf("reserved verifier outcome settled the attempt: %+v settled=%t err=%v", unchanged.Run, settled, err)
+	}
+	receipt := json.RawMessage(receiptJSON)
+	cut := &nativeCommitFault{Store: base, kind: "interaction", phase: kernel.EffectConsumed, after: true}
+	_, runner = newRunner(cut)
+	resolved, settled, err := runner.ReconcileExternalInput(ctx, runID, responseID, input,
 		func(context.Context) (json.RawMessage, error) { return receipt, nil })
-	if err != nil || !settled {
-		t.Fatalf("original reconciliation: %+v %v", resolved.Run, err)
+	if err != nil || !settled || !cut.fired {
+		t.Fatalf("original reconciliation at lost ACK: %+v settled=%t fired=%t err=%v", resolved.Run, settled, cut.fired, err)
 	}
-	fact, err := base.LoadEffect(t.Context(), observed.Run.Frontier)
-	if err != nil || fact.Phase != kernel.EffectConsumed || string(fact.Outcome) != string(receipt) {
-		t.Fatalf("authoritative original result did not persist: %+v %v", fact, err)
+	receipt[0] = '['
+	base = reopen()
+	rt, runner = newRunner(base)
+	fact, err := base.LoadEffect(ctx, observed.Run.Frontier)
+	if err != nil || fact.Phase != kernel.EffectConsumed || string(fact.Input) != inputJSON || string(fact.Outcome) != receiptJSON {
+		t.Fatalf("authoritative original result did not persist unchanged: %+v err=%v", fact, err)
 	}
-	cancelled, err := rt.Cancel(t.Context(), resolved.Run.ID, resolved.Run.Revision, "stop")
+	fact.Input[0], fact.Outcome[0] = '[', '['
+	again, settled, err := runner.ResolveExternalInput(ctx, runID, responseID, input, apply)
+	if err != nil || settled || calls != 1 || again.Run.Revision != resolved.Run.Revision {
+		t.Fatalf("committed retry changed state or dispatched: %+v settled=%t calls=%d err=%v", again.Run, settled, calls, err)
+	}
+	fact, err = base.LoadEffect(ctx, observed.Run.Frontier)
+	if err != nil || string(fact.Input) != inputJSON || string(fact.Outcome) != receiptJSON {
+		t.Fatalf("reading an effect exposed mutable evidence: %+v err=%v", fact, err)
+	}
+	cancelled, err := rt.Cancel(ctx, resolved.Run.ID, resolved.Run.Revision, "stop")
 	if err != nil || cancelled.Run.Status != kernel.RunStatusCancelled {
 		t.Fatalf("stop after settlement: %+v %v", cancelled.Run, err)
 	}

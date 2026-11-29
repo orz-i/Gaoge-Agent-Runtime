@@ -13,7 +13,17 @@ import (
 
 const externalInputKind = "interaction"
 
-var unsentExternalInput = json.RawMessage(`{"disposition":"not_sent"}`)
+const unsentExternalInput = `{"disposition":"not_sent"}`
+
+// A successful adapter outcome cannot impersonate the Runtime's no-send marker.
+func isReservedExternalInputOutcome(outcome json.RawMessage) bool {
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(outcome, &fields) != nil || len(fields) != 1 {
+		return false
+	}
+	var disposition string
+	return json.Unmarshal(fields["disposition"], &disposition) == nil && disposition == "not_sent"
+}
 
 // LoadExternalInput returns the current attempt for an immutable Host response.
 // Only a committed no-send disposition permits moving to a new attempt.
@@ -33,7 +43,8 @@ func (r *Runner) LoadExternalInput(ctx context.Context, runID, responseID string
 		if effect.RunID != runID || effect.Kind != externalInputKind || !bytes.Equal(effect.Input, input) {
 			return kernel.Effect{}, kernel.ErrConflict
 		}
-		if effect.Phase != kernel.EffectConsumed || !bytes.Equal(effect.Outcome, unsentExternalInput) {
+		// Only the exact bytes emitted by Runtime certify a new attempt.
+		if effect.Phase != kernel.EffectConsumed || string(effect.Outcome) != unsentExternalInput {
 			return effect, nil
 		}
 		id = externalInputKind + ":" + kernel.Digest(id)
@@ -73,12 +84,12 @@ func (r *Runner) ResolveExternalInput(ctx context.Context, runID, responseID str
 			if err != nil && !noSend {
 				return admitted, errors.Join(kernel.ErrEffectPending, err)
 			}
-			if err == nil && bytes.Equal(outcome, unsentExternalInput) {
+			if err == nil && isReservedExternalInputOutcome(outcome) {
 				return admitted, kernel.ErrEffectPending
 			}
 		}
 		if err != nil {
-			outcome = unsentExternalInput
+			outcome = json.RawMessage(unsentExternalInput)
 		}
 		next, commitErr := owner.finishExternalInput(ctx, admitted, effect, outcome)
 		return next, errors.Join(err, commitErr)
@@ -104,7 +115,7 @@ func (r *Runner) ReconcileExternalInput(ctx context.Context, runID, responseID s
 		return source, false, kernel.ErrEffectPending
 	}
 	outcome, err := verify(ctx)
-	if err != nil || bytes.Equal(outcome, unsentExternalInput) {
+	if err != nil || isReservedExternalInputOutcome(outcome) {
 		return source, false, errors.Join(kernel.ErrEffectPending, err)
 	}
 	next, err := r.finishExternalInput(ctx, source, effect, outcome)

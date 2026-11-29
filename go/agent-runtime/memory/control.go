@@ -2,7 +2,6 @@ package memory
 
 import (
 	"context"
-	"encoding/json"
 	"math"
 
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
@@ -113,10 +112,7 @@ func (s *Store) Commit(ctx context.Context, id string, rev uint64, m kernel.Stor
 		return kernel.Snapshot{}, false, e
 	}
 	for key, v := range changes {
-		raw, _ := json.Marshal(v)
-		var copied kernel.Effect
-		_ = json.Unmarshal(raw, &copied)
-		s.effects[key] = copied
+		s.effects[key] = cloneEffect(v)
 	}
 	revoked := a.Control != nil && native.epoch > 0
 	if revoked {
@@ -141,10 +137,12 @@ func (s *Store) LoadEffect(ctx context.Context, id string) (kernel.Effect, error
 	if !ok {
 		return kernel.Effect{}, kernel.ErrNotFound
 	}
-	raw, _ := json.Marshal(v)
-	var copy kernel.Effect
-	e := json.Unmarshal(raw, &copy)
-	return copy, e
+	return cloneEffect(v), nil
+}
+
+func cloneEffect(v kernel.Effect) kernel.Effect {
+	v.Input, v.Outcome = cloneJSON(v.Input), cloneJSON(v.Outcome)
+	return v
 }
 
 func (s *Store) ListChildren(ctx context.Context, id string) ([]kernel.Snapshot, error) {
