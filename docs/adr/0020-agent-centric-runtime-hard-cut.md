@@ -83,6 +83,60 @@ Actual consumer: Gaoge-Agent-Server `512d3bf3b71c18bcd83052257dcd1da7d6dcc8b8`,
 AC-09 pins the candidate and validates it in an isolated consumer worktree.
 Do not require a downstream facade just to preserve retired SDK internals.
 
+## AC-08 remaining hard-cut boundary (user-directed re-freeze)
+
+Execution checkpoint: `070c138799f0f7d6b18134c6a5f7ddb5ed09bbcd`.
+This is not a new counting baseline: the fixed `7c7e498d` baseline and
+41,461-line gate remain. The checkpoint has 33,815 Runtime and 21,896
+Harness production Go lines (55,711 total; 97,512 whole-Go); a further
+14,250 net core lines must be deleted. GAR-22 owns the following ordered
+cuts. Do not reopen earlier cards or substitute incremental API cleanup.
+
+1. **Delete the Harness first-party execution state machine.** Harness
+   authorizes immutable choices/Attempts, forwards commands and projects
+   Session/Turn/Invocation/Item and transcript facts. It cannot grant or
+   recover first-party execution, elect dispatch/cancel/interaction
+   continuation or independently settle usage/retry budgets. Remove
+   `AgentStarter`/`agentResumer` first-party routing, duplicate Host dispatch
+   and cancellation machinery, and alternate root execution facades.
+   Real remote/opaque effects keep their original external authorization
+   and receipts through explicit Effect adapters, not a second native loop.
+2. **Delete the Managed recovery mode.** Remove the persisted Agent mode,
+   dedicated Host/Kernel recovery authorities, Managed safe point/transfer/
+   authorization and `managed_resume` successor/closure path. Native
+   Resume/Cancel use the original Run/Effect facts and exact context,
+   summary, input, approval and usage obligations. Remove Managed-specific
+   history/authority tables and Memory maps from the new Profile; refuse old
+   profiles without rewriting them. Preserve and resolve/quarantine original
+   obligations with the old writer before initializing a fresh Profile.
+3. **Delete duplicate Kernel/Agent execution-authority representations.**
+   Keep the existing permanent Effect identity, mandatory Kernel Store and
+   native Commit transaction. Consolidate overlapping Grant/Settlement,
+   Admission/Callback and Retirement authority lifecycles into the original
+   operation's necessary pending, recorded and consumed facts; Run has one
+   current frontier. CAS/lease/epoch/receipt are internal supporting facts.
+   Root/named/child, Model/Tool/Summary/Approval/Wait use the same native
+   protocol, not parallel state machines or renamed authority DTOs.
+4. **Pass the original reduction gate.** All three cuts must actually be
+   complete AND the frozen count must be at most 41,461. Count actual
+   production, tests/contracts and docs separately, inspect removed
+   execution branches, public ports, schema and Host consumer cost. Do not
+   relocate production code, delete behavior tests, disable functionality
+   or invent a replacement framework to hit the number. No exception is
+   granted for this re-freeze.
+5. **Only then perform concentrated acceptance.** Implementation stages
+   use necessary compilation and focused behavior checks, not individual
+   completion decisions or repeated full suites. Freeze one integrated
+   candidate, validate local Fast gates and actual affected backends and
+   consumers; update schema/cutover documentation and push Draft PR #164.
+   Independent OpenCode/GPT-6.1 Sol acceptance checks that exact SHA and
+   all criteria. GAR-23/24 retain the full local/downstream and final
+   independent merge-admission gates. No early merge or card closure.
+
+All original safety and behavior invariants in this ADR remain binding.
+If a cut would weaken a necessary invariant, change the design within the
+same scope; report a blocker rather than accept a partial cut.
+
 ## Local acceptance (2026-11-28 user decision)
 
 GAR-I-1 uses local verification and Qual strict acceptance instead of waiting
