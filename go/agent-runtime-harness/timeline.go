@@ -191,6 +191,9 @@ func (runner *Runner) recordModelTimelineItems(ctx context.Context, turn Turn, i
 		if receipt.RunID != snapshot.Run.ID {
 			return ErrConflict
 		}
+		if !receipt.HasOutputItems {
+			continue
+		}
 		response, err := agent.ReadModelResponse(ctx, runner.runtime, receipt)
 		if err != nil {
 			return err

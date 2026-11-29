@@ -61,6 +61,7 @@ type ModelInvocation struct {
 	Request            model.Request         `json:"request,omitzero"`
 	SamplingPlan       *SamplingPlan         `json:"samplingPlan,omitempty"`
 	ProviderResponseID string                `json:"providerResponseID,omitempty"`
+	HasOutputItems     bool                  `json:"hasOutputItems,omitempty"` // The original response contains an artifact or Hosted Tool call.
 
 	ErrorCode          string `json:"errorCode,omitempty"`
 	OutcomeErrorCode   string `json:"outcomeErrorCode,omitempty"`
@@ -311,7 +312,7 @@ func validModelInvocations(values []ModelInvocation) bool {
 			}
 			if invocation.Status == ModelInvocationPending {
 				awaitRetry := invocation.ExecutionAttempt != 0 && invocation.DispatchAttempt == 0
-				if invocation.ErrorCode != "" || awaitRetry != (invocation.RetryAfter != nil) ||
+				if invocation.ErrorCode != "" || invocation.HasOutputItems || awaitRetry != (invocation.RetryAfter != nil) ||
 					(invocation.RetryAfter != nil && invocation.RetryAfter.IsZero()) {
 					return false
 				}
@@ -364,6 +365,7 @@ func completeModelInvocation(inv *ModelInvocation, response model.Response, err 
 	}
 	inv.Status = ModelInvocationCompleted
 	inv.ProviderResponseID = strings.TrimSpace(response.ResponseID)
+	inv.HasOutputItems = hasModelOutputItems(response)
 	inv.RetryAfter = nil
 	if inv.CompletedAt == nil {
 		inv.CompletedAt = &now
@@ -381,13 +383,17 @@ func validModelInvocationIdentity(inv ModelInvocation) bool {
 
 func validModelInvocationReceipt(inv ModelInvocation, response model.Response) bool {
 	if !validModelInvocationIdentity(inv) || inv.ProviderResponseID != strings.TrimSpace(response.ResponseID) ||
-		(inv.Provider != "" && inv.ProviderResponseID != response.ResponseID) {
+		(inv.Provider != "" && inv.ProviderResponseID != response.ResponseID) || inv.HasOutputItems != hasModelOutputItems(response) {
 		return false
 	}
 	if inv.ErrorCode != "" {
 		return response.Usage != nil && model.ValidUsage(response.Usage)
 	}
 	return model.ValidResponse(response)
+}
+
+func hasModelOutputItems(response model.Response) bool {
+	return len(response.Artifacts) != 0 || len(response.HostedToolCalls) != 0
 }
 
 func validBindingFingerprint(value string) bool {
@@ -927,7 +933,8 @@ func (runner *Runner) executeModelInvocation(
 	if late {
 		physicalErr = nil
 	}
-	accounting := context.WithoutCancel(ctx)
+	accounting, cancelAccounting := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+	defer cancelAccounting()
 	if atomicBudget != nil {
 		var receiptErr, planErr error
 		ledgerMutation, response, receiptErr, planErr = atomicBudget.planModelReceipt(accounting, invocation, physicalResponse, physicalErr)
@@ -1008,7 +1015,7 @@ func (runner *Runner) executeModelInvocation(
 		runner.publishHostedToolReceipts(ctx, next, response.HostedToolCalls)
 	}
 	if ledgerMutation != nil {
-		if projectErr := atomicBudget.ports.Project(context.WithoutCancel(ctx), ledgerMutation.Next()); projectErr != nil {
+		if projectErr := atomicBudget.ports.Project(accounting, ledgerMutation.Next()); projectErr != nil {
 			// The original receipt and charge have already committed. The projection
 			// cannot replace their result or grant another provider dispatch.
 			return next, state, errors.Join(ErrModelOutcomeUnknown, projectErr)

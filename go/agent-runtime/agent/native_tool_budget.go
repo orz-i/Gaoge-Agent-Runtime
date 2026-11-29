@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"time"
 
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/budget"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/jsoncontract"
@@ -96,7 +97,8 @@ func (r *Runner) executeNativeTool(ctx context.Context, source kernel.Snapshot, 
 		snapshot = next
 		return next, nil
 	})
-	accounting := context.WithoutCancel(ctx)
+	accounting, cancelAccounting := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+	defer cancelAccounting()
 	if !entered {
 		if !stageAttempted {
 			return source, true, callErr
