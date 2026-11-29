@@ -2,7 +2,6 @@ package harness
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"testing"
 	"time"
@@ -15,9 +14,12 @@ import (
 // reference Store's global indexes model the exact persisted corruption that
 // SQL can also contain. All public decision paths must agree that the original
 // physical Resume is unresolved, independent of the child's bogus Turn.
-func addForeignGlobalDispatchSibling(t *testing.T, fx frozenAgentEffectFixture, kind ItemKind, differentOwner bool) {
+func addForeignGlobalDispatchSibling(t *testing.T, fx frozenAgentEffectFixture, kind ItemKind, differentOwner bool, grantIDs ...string) {
 	t.Helper()
-	const grantID = "hdispatch_original_agent_resume"
+	grantID := "grant-for-child"
+	if len(grantIDs) != 0 {
+		grantID = grantIDs[0]
+	}
 	existing, err := fx.store.ListItemChildren(t.Context(), grantID, ItemChildProofAll)
 	if err != nil || len(existing) != 1 {
 		t.Fatalf("expected original canonical physical receipt: count=%d err=%v", len(existing), err)
@@ -81,17 +83,13 @@ func TestGlobalOriginalDispatchEvidenceFencesEveryMemoryAdmission(t *testing.T) 
 					}
 				})
 				t.Run("new-physical-Resume-grant", func(t *testing.T) {
+					// Name retained: the physical candidate is now external Handoff.
 					fx := newFrozenAgentEffectFixture(t)
 					next := fx.retryRoot(t)
-					addForeignGlobalDispatchSibling(t, fx, kind, differentOwner)
-					grant := Item{
-						ID: "new_grant_after_global_contradiction", TurnID: fx.root.TurnID,
-						Kind: ItemDiagnostic, Status: ItemStarted,
-						InvocationID: next.ID, RunID: next.ExecutionRefID,
-						ParentItemID: ExecutionDispatchParentItemID,
-						Payload:      json.RawMessage(`{"phase":"resume","physicalRunID":"new-agent-run"}`),
-						CreatedAt:    fx.now, UpdatedAt: fx.now,
-					}
+					grant := fx.nextExternalGrant(t, next)
+					fx.settleExternalRejection(t, grant)
+					addForeignGlobalDispatchSibling(t, fx, kind, differentOwner, grant.ID)
+					grant.ID += "-retry"
 					_, created, err := fx.store.AppendItem(t.Context(), grant)
 					if !errors.Is(err, ErrConflict) || created {
 						t.Fatalf("globally contradictory grant authorized new execution: created=%v err=%v", created, err)
@@ -100,7 +98,15 @@ func TestGlobalOriginalDispatchEvidenceFencesEveryMemoryAdmission(t *testing.T) 
 				t.Run("terminal-Invocation-CAS", func(t *testing.T) {
 					fx := newFrozenAgentEffectFixture(t)
 					next := fx.retryRoot(t)
-					addForeignGlobalDispatchSibling(t, fx, kind, differentOwner)
+					grant := fx.nextExternalGrant(t, next)
+					fx.settleExternalRejection(t, grant)
+					// Pure Store contract: the private witness cannot hide the
+					// selected owner's contradictory external physical evidence.
+					next, err := fx.store.GetInvocation(t.Context(), grant.InvocationID)
+					if err != nil {
+						t.Fatal(err)
+					}
+					addForeignGlobalDispatchSibling(t, fx, kind, differentOwner, grant.ID)
 					ctx, err := withOriginalKernelTerminalWitness(t.Context(), next, kernel.Snapshot{
 						Run: kernel.Run{ID: next.ExecutionRefID, Status: kernel.RunStatusFailed},
 					})
@@ -179,11 +185,11 @@ func TestGlobalDispatchReceiptReaderRejectsSplitBrainAndPreservesCanonicalEviden
 		t.Fatal(err)
 	}
 	seen := executionDispatchReceiptIndex(got)
-	grant, err := fx.store.GetItem(t.Context(), "hdispatch_original_agent_resume")
+	grant, err := fx.store.GetItem(t.Context(), "grant-for-child")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if boundary, valid := VerifiedExecutionDispatchReceipt(grant, seen[grant.ID]); !valid || boundary != "physical_dispatch_returned" {
+	if boundary, valid := VerifiedExecutionDispatchReceipt(grant, seen[grant.ID]); !valid || boundary != "handoff_start_returned" {
 		t.Fatalf("valid original grant unexpectedly became unknown: boundary=%s valid=%v", boundary, valid)
 	}
 	// A Store returning different immutable Seq for one globally indexed
@@ -232,10 +238,18 @@ func FuzzGlobalOriginalDispatchAdmission(f *testing.F) {
 			return
 		}
 		var root Invocation
+		var grant Item
+		originalGrantID := "grant-for-child"
 		if mask&3 != 1 {
 			root = fx.retryRoot(t)
+			if mask&3 == 2 {
+				grant = fx.nextExternalGrant(t, root)
+				fx.settleExternalRejection(t, grant)
+				originalGrantID = grant.ID
+				grant.ID += "-retry"
+			}
 		}
-		addForeignGlobalDispatchSibling(t, fx, kind, mask&8 != 0)
+		addForeignGlobalDispatchSibling(t, fx, kind, mask&8 != 0, originalGrantID)
 		switch mask & 3 {
 		case 1:
 			_, err := retryOriginalRootWithWitness(t.Context(), fx, "fuzz_new_run")
@@ -243,15 +257,7 @@ func FuzzGlobalOriginalDispatchAdmission(f *testing.F) {
 				t.Fatalf("wrong global proof authorized Retry (mask=%d): %v", mask, err)
 			}
 		case 2:
-			value := Item{
-				ID: "fuzz_second_physical_grant", TurnID: fx.root.TurnID,
-				ParentItemID: ExecutionDispatchParentItemID,
-				Kind:         ItemDiagnostic, Status: ItemStarted,
-				InvocationID: root.ID, RunID: root.ExecutionRefID,
-				Payload:   json.RawMessage(`{"phase":"resume","physicalRunID":"new-agent-run"}`),
-				CreatedAt: fx.now, UpdatedAt: fx.now,
-			}
-			_, created, err := fx.store.AppendItem(t.Context(), value)
+			_, created, err := fx.store.AppendItem(t.Context(), grant)
 			if created || !errors.Is(err, ErrConflict) {
 				t.Fatalf("wrong global proof authorized new physical Grant (mask=%d): created=%v err=%v", mask, created, err)
 			}

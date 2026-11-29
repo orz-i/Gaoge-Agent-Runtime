@@ -100,7 +100,7 @@ func TestNativeBudgetCutoverAndCreateRollback(t *testing.T) {
 	}
 	defer func() { _ = raw.Close() }()
 	var got string
-	if e = raw.QueryRow("SELECT payload_json FROM agent_harness_budgets WHERE id='scope'").Scan(&got); e != nil {
+	if e = raw.QueryRow("SELECT payload_json FROM agent_runtime_budgets WHERE id='scope'").Scan(&got); e != nil {
 		t.Fatal(e)
 	}
 	var actual budget.Ledger

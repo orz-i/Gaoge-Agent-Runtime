@@ -89,7 +89,7 @@ func TestRealPostgresExecutionBudgetExpiryDuringLedgerLock(t *testing.T) {
 		t.Fatal(err)
 	}
 	var id string
-	if err = tx.Raw("SELECT id FROM agent_harness_budgets WHERE id = ? FOR UPDATE", "scope").Scan(&id).Error; err != nil || id != "scope" {
+	if err = tx.Raw("SELECT id FROM agent_runtime_budgets WHERE id = ? FOR UPDATE", "scope").Scan(&id).Error; err != nil || id != "scope" {
 		t.Fatalf("ledger lock: %v", err)
 	}
 	lease, err := s.AcquireExecution(ctx, kernel.ExecutionAcquireRequest{RunID: "run", OwnerID: "owner", LeaseDuration: time.Second})

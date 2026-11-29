@@ -9,7 +9,50 @@ import (
 	"time"
 
 	harness "github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-harness"
+	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/handoff"
 )
+
+// ExternalHandoffInvocation seeds an exact frozen external child through the
+// public Store contract. It does not issue terminal or native execution proof.
+func ExternalHandoffInvocation(t *testing.T, store harness.Store, root harness.Invocation, id string) harness.Invocation {
+	t.Helper()
+	d := handoff.Delegation{ID: id, MemberID: "external-specialist", ChildRunID: "external-" + id, Goal: "inspect", Status: handoff.StatusQueued, Remote: true}
+	digestParent := sha256.Sum256([]byte(root.TurnID + "\x00" + id + "\x00" + string(harness.ItemStarted) + "\x00"))
+	parentID := "hid_" + hex.EncodeToString(digestParent[:12])
+	input, err := json.Marshal(struct {
+		handoff.Delegation
+		HarnessRoot struct {
+			InvocationID   string `json:"invocationID"`
+			ExecutionRefID string `json:"executionRefID"`
+			Attempt        int    `json:"attempt"`
+		} `json:"harnessRoot"`
+	}{d, struct {
+		InvocationID   string `json:"invocationID"`
+		ExecutionRefID string `json:"executionRefID"`
+		Attempt        int    `json:"attempt"`
+	}{root.ID, root.ExecutionRefID, root.Attempt}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest := sha256.Sum256(input)
+	childID, err := harness.AgentInvocationID(root.TurnID, parentID, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload, err := json.Marshal(map[string]any{"delegationID": d.ID, "memberID": d.MemberID, "childRunID": d.ChildRunID, "parentRunID": root.ExecutionRefID, "goal": d.Goal, "status": d.Status, "execution": d})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, fresh, err := store.AppendItem(t.Context(), harness.Item{ID: parentID, TurnID: root.TurnID, InvocationID: root.ID, RunID: d.ChildRunID, Kind: harness.ItemDelegation, Status: harness.ItemStarted, Payload: payload, CreatedAt: root.CreatedAt, UpdatedAt: root.UpdatedAt}); err != nil || !fresh {
+		t.Fatalf("external parent: fresh=%v err=%v", fresh, err)
+	}
+	child := harness.Invocation{ID: childID, TurnID: root.TurnID, ParentItemID: parentID, ExecutionRefID: d.ChildRunID, Input: input, InputHash: hex.EncodeToString(digest[:]), Status: harness.InvocationAccepted, Attempt: 1, Revision: 1, CreatedAt: root.CreatedAt, UpdatedAt: root.UpdatedAt}
+	child, fresh, err := store.CreateInvocation(t.Context(), child)
+	if err != nil || !fresh {
+		t.Fatalf("external child: fresh=%v err=%v", fresh, err)
+	}
+	return child
+}
 
 // DispatchSettlement checks original receipt ownership, replay and conflicting outcomes.
 func DispatchSettlement(t *testing.T, store harness.Store, prefix string) {
@@ -38,11 +81,12 @@ func DispatchSettlement(t *testing.T, store harness.Store, prefix string) {
 	if _, _, err := store.CreateInvocation(ctx, root); err != nil {
 		t.Fatal(err)
 	}
+	root = ExternalHandoffInvocation(t, store, root, "dispatch-"+prefix)
 	grant := harness.Item{
 		ID: "grant-" + turnID, TurnID: turnID, InvocationID: root.ID, RunID: root.ExecutionRefID,
 		Kind: harness.ItemDiagnostic, Status: harness.ItemStarted,
 		ParentItemID: harness.ExecutionDispatchParentItemID,
-		Payload:      json.RawMessage(`{"phase":"start","physicalRunID":"` + root.ExecutionRefID + `"}`),
+		Payload:      json.RawMessage(`{"phase":"handoff-start","physicalRunID":"` + root.ExecutionRefID + `"}`),
 		CreatedAt:    now, UpdatedAt: now,
 	}
 	if _, _, err := store.AppendItem(ctx, grant); err != nil {
@@ -51,7 +95,7 @@ func DispatchSettlement(t *testing.T, store harness.Store, prefix string) {
 	receipt := harness.Item{
 		ID: proofFactID("hdispatchdone", grant.ID), TurnID: turnID, InvocationID: root.ID, RunID: root.ExecutionRefID,
 		Kind: harness.ItemDiagnostic, Status: harness.ItemCompleted,
-		ParentItemID: grant.ID, Payload: json.RawMessage(`{"boundary":"physical_dispatch_returned"}`),
+		ParentItemID: grant.ID, Payload: json.RawMessage(`{"boundary":"handoff_start_returned"}`),
 		CreatedAt: now, UpdatedAt: now,
 	}
 	for _, tc := range []struct {
@@ -89,7 +133,7 @@ func DispatchSettlement(t *testing.T, store harness.Store, prefix string) {
 		boundary string
 	}{
 		{"contradictory-rejected", "physical_dispatch_rejected"},
-		{"duplicate-returned", "physical_dispatch_returned"},
+		{"duplicate-returned", "handoff_start_returned"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			conflicting := receipt

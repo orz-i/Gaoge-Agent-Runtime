@@ -41,30 +41,12 @@ func TestRealPostgresTerminalInvocationFenceAcrossConnections(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	root := rootInvocationFixture("real-terminal-child", "real-terminal-turn", "parent-item")
-	turn := harness.Turn{
-		ID: root.TurnID, SessionID: "real-terminal-session",
-		HostTurn:         harness.HostRef{Kind: "conversation_turn", ID: "terminal-turn"},
-		ConfigSnapshotID: "real-terminal-config", Status: harness.TurnRunning,
-		Revision: 1, CreatedAt: root.CreatedAt, UpdatedAt: root.UpdatedAt,
-	}
-	if _, _, err = first.CreateTurn(t.Context(), turn); err != nil {
-		t.Fatal(err)
-	}
-	created, _, err := first.CreateInvocation(t.Context(), root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// Commit an authentic first-party physical no-effect receipt rather
-	// than creating a terminal state from a bare Store status update.
-	// A second PostgreSQL connection must then preserve this original
-	// Failed outcome for the full lifetime of its Attempt.
-	recordTestOriginalNoEffect(t, first, created, created.CreatedAt)
-	created.Status = harness.InvocationFailed
-	created.UpdatedAt = created.UpdatedAt.Add(time.Second)
-	settled, err := first.UpdateInvocation(t.Context(), created, created.Revision)
-	if err != nil {
-		t.Fatal(err)
+	// Original native rejection is projected only by the public Runner.
+	r, _, _, _, req := newGenerationHarnessBackend(t, "memory", &generationModel{failFirst: true}, func(generationStore) generationStore { return first })
+	failed, startErr := r.StartAgentTurn(t.Context(), req)
+	settled, ok := harness.TopLevelInvocation(failed)
+	if !ok || startErr == nil || settled.Status != harness.InvocationFailed || failed.Turn.Status != harness.TurnFailed {
+		t.Fatalf("native original failure: %+v %v", failed.Turn, startErr)
 	}
 
 	for _, staleStatus := range []harness.InvocationStatus{

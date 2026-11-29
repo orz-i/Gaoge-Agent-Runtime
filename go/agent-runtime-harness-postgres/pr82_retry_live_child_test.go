@@ -12,6 +12,7 @@ import (
 
 	harness "github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-harness"
 	harnesspostgres "github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-harness-postgres"
+	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-harness/conformance"
 )
 
 // A settled physical Start receipt must never be mistaken for child terminal
@@ -89,13 +90,16 @@ func assertRetryChildExecutionFenceScenarios(t *testing.T, store harness.Store, 
 				Status: scenario.status, Attempt: 1, Revision: 1,
 				OutputRefs: []harness.HostRef{}, CreatedAt: now, UpdatedAt: now,
 			}
-			if _, _, err := store.CreateInvocation(ctx, child); err != nil {
+			external := strings.HasPrefix(scenario.name, "accepted-") && scenario.name != "accepted-native-start"
+			if external {
+				child = conformance.ExternalHandoffInvocation(t, store, root, turnID)
+			} else if _, _, err := store.CreateInvocation(ctx, child); err != nil {
 				t.Fatal(err)
 			}
 			if scenario.receipt != "" {
 				grantID := "grant-" + turnID
 				phase := "start"
-				if scenario.receipt == "handoff_start_returned" {
+				if external {
 					// A remote Handoff grant has its own original physical
 					// phase; it cannot be closed by a generic Start receipt.
 					phase = "handoff-start"
@@ -107,10 +111,15 @@ func assertRetryChildExecutionFenceScenarios(t *testing.T, store harness.Store, 
 					Payload:      json.RawMessage(`{"phase":"` + phase + `","physicalRunID":"` + child.ExecutionRefID + `"}`),
 					CreatedAt:    now, UpdatedAt: now,
 				}
-				if _, _, err := store.AppendItem(ctx, grant); err != nil {
-					t.Fatal(err)
+				_, fresh, err := store.AppendItem(ctx, grant)
+				if !external {
+					if !errors.Is(err, harness.ErrConflict) || fresh {
+						t.Fatalf("retired native child grant: fresh=%v err=%v", fresh, err)
+					}
+				} else if err != nil || !fresh {
+					t.Fatalf("external child grant: fresh=%v err=%v", fresh, err)
 				}
-				if scenario.receipt != "none" {
+				if external && scenario.receipt != "none" {
 					receipt, err := json.Marshal(map[string]string{"boundary": scenario.receipt})
 					if err != nil {
 						t.Fatal(err)
@@ -124,14 +133,11 @@ func assertRetryChildExecutionFenceScenarios(t *testing.T, store harness.Store, 
 					}
 				}
 			}
-			// A root failure must be backed by its own original
-			// definite no-effect receipt; the child's returned Start
-			// does not grant terminal authority to the parent.
-			recordTestOriginalNoEffect(t, store, root, now)
+			// Retired root no-effect authority is gone. Positive native child
+			// cleanup/retry is TestRetriedRootCancellationCleansItsDeferredChildren.
 			root.Status = harness.InvocationFailed
-			failed, err := store.UpdateInvocation(ctx, root, root.Revision)
-			if err != nil {
-				t.Fatalf("root failed after exact original no-effect proof: %v", err)
+			if _, err := store.UpdateInvocation(ctx, root, root.Revision); !errors.Is(err, harness.ErrConflict) {
+				t.Fatalf("child dispatch fact granted parent terminal authority: %v", err)
 			}
 			turn.Status = harness.TurnFailed
 			// All cases here deliberately retain a nonterminal child:
@@ -142,13 +148,13 @@ func assertRetryChildExecutionFenceScenarios(t *testing.T, store harness.Store, 
 				t.Fatalf("live child was hidden by no-effect root: child=%s outcome=%s err=%v",
 					scenario.status, scenario.receipt, err)
 			}
-			_, err = store.RetryInvocation(ctx, root.ID, failed.Revision, "r2-"+turnID, now.Add(time.Second))
+			_, err := store.RetryInvocation(ctx, root.ID, root.Revision, "r2-"+turnID, now.Add(time.Second))
 			if !errors.Is(err, harness.ErrConflict) {
 				t.Fatalf("nonterminal native/remote child permitted Retry: %v", err)
 			}
 			unchanged, loadErr := store.GetInvocation(ctx, root.ID)
-			if loadErr != nil || unchanged.Attempt != failed.Attempt ||
-				unchanged.ExecutionRefID != failed.ExecutionRefID {
+			if loadErr != nil || unchanged.Attempt != root.Attempt ||
+				unchanged.ExecutionRefID != root.ExecutionRefID || unchanged.Status != harness.InvocationRunning {
 				t.Fatalf("rejected retry mutated original Attempt: %+v err=%v", unchanged, loadErr)
 			}
 		})

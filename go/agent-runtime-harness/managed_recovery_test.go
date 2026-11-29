@@ -31,7 +31,7 @@ func TestManagedHostMemoryRejectsUnissuedProofs(t *testing.T) {
 // Neither a syntactically exact retired Managed receipt nor a malformed
 // variant can authorize settlement after the native-only cutover.
 func TestRetiredManagedDispatchReceiptRejected(t *testing.T) {
-	grant := Item{ID: "original", TurnID: "turn", InvocationID: "invocation", RunID: "run", Kind: ItemDiagnostic, Status: ItemStarted, ParentItemID: ExecutionDispatchParentItemID, Seq: 1, Payload: json.RawMessage(`{"phase":"start","physicalRunID":"run"}`)}
+	grant := Item{ID: "original", TurnID: "turn", InvocationID: "invocation", RunID: "run", Kind: ItemDiagnostic, Status: ItemStarted, ParentItemID: ExecutionDispatchParentItemID, Seq: 1, Payload: json.RawMessage(`{"phase":"handoff-start","physicalRunID":"run"}`)}
 	for _, mode := range []kernel.ManagedRecoveryMode{kernel.ManagedResume, kernel.ManagedCancel} {
 		t.Run(string(mode), func(t *testing.T) {
 			boundary := "managed_dispatch_transferred"
@@ -47,11 +47,11 @@ func TestRetiredManagedDispatchReceiptRejected(t *testing.T) {
 			if _, _, err := NewMemoryStore().AppendItem(t.Context(), receipt); !errors.Is(err, ErrConflict) {
 				t.Fatalf("forged closure accepted: %v", err)
 			}
-			receipt.Payload = json.RawMessage(`{"boundary":"physical_dispatch_returned"}`)
+			receipt.Payload = json.RawMessage(`{"boundary":"handoff_start_returned"}`)
 			if _, ok := VerifiedExecutionDispatchReceipt(grant, []Item{receipt}); !ok {
 				t.Fatal("ordinary exact receipt changed")
 			}
-			receipt.Payload = json.RawMessage(`{"boundary":"physical_dispatch_returned","extra":"no"}`)
+			receipt.Payload = json.RawMessage(`{"boundary":"handoff_start_returned","extra":"no"}`)
 			if _, ok := VerifiedExecutionDispatchReceipt(grant, []Item{receipt}); ok {
 				t.Fatal("ordinary schema widened")
 			}

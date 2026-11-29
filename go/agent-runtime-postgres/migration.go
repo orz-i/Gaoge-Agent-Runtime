@@ -34,7 +34,7 @@ func Migrate(db *gorm.DB) error {
 	return db.Transaction(func(tx *gorm.DB) error {
 		// A stopped-writer hard cut, never an implicit upgrade of a live
 		// original execution or its permanent identity.
-		for _, old := range []string{"agent_kernel_child_effect_grants", "agent_kernel_grant_identities", "agent_kernel_owned_retirements", "agent_kernel_managed_transfers"} {
+		for _, old := range []string{"agent_harness_budgets", "agent_kernel_child_effect_grants", "agent_kernel_grant_identities", "agent_kernel_owned_retirements", "agent_kernel_managed_transfers"} {
 			if tx.Migrator().HasTable(old) {
 				return ErrUnsupportedSchema
 			}
@@ -79,10 +79,10 @@ func Migrate(db *gorm.DB) error {
 // and pre-Create registrations without a local Run are retained unchanged.
 func validateNativeBudgetBindings(db *gorm.DB) error {
 	members := `SELECT b.id AS scope, x.key AS run_id, COALESCE(x.value->>'parentRunID','') AS parent
-		FROM agent_harness_budgets b CROSS JOIN LATERAL jsonb_each(COALESCE(NULLIF(b.payload_json::jsonb->'runs','null'::jsonb),'{}'::jsonb)) x`
+		FROM agent_runtime_budgets b CROSS JOIN LATERAL jsonb_each(COALESCE(NULLIF(b.payload_json::jsonb->'runs','null'::jsonb),'{}'::jsonb)) x`
 	if db.Name() == "sqlite" {
 		members = `SELECT b.id AS scope, x.key AS run_id, COALESCE(json_extract(x.value,'$.parentRunID'),'') AS parent
-			FROM agent_harness_budgets b, json_each(b.payload_json,'$.runs') x`
+			FROM agent_runtime_budgets b, json_each(b.payload_json,'$.runs') x`
 	}
 	var invalid int64
 	err := db.Raw(`WITH members AS (` + members + `)

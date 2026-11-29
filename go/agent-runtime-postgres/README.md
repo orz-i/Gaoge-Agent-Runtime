@@ -15,6 +15,8 @@ removed in beta.24. Legacy tables can be retired only after explicitly
 reconciling obsolete executions and following
 [`docs/migrations/retire-obsolete-orchestration.sql`](../../docs/migrations/retire-obsolete-orchestration.sql).
 
+The native transaction owns the sole ledger table `agent_runtime_budgets`.
+The retired `agent_harness_budgets` table is rejected by Migrate before writes.
 Managed recovery derives current state from the unique latest history revision.
 Resolved transfers retain only the result digest; the exact result is read from
 the original Run and native retirement evidence. Profiles containing the retired

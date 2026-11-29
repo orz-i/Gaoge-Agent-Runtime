@@ -127,7 +127,7 @@ func validateChildEffects(invocations []Invocation, items []Item, root Invocatio
 func acceptedChildPhysicalEffectPossible(items []Item, child Invocation) bool {
 	if isHandoffDelegationInvocation(child) {
 		d, _ := decodeFrozenHandoffDelegation(child.Input)
-		_, returned, valid := handoffDispatchHistory(items, child)
+		returned, valid := handoffDispatchHistory(items, child)
 		return d.NativeLocal || !valid || returned != 0
 	}
 	receipts := executionDispatchReceiptIndex(items)
@@ -145,7 +145,7 @@ func acceptedChildPhysicalEffectPossible(items []Item, child Invocation) bool {
 // Opaque Handoff's one immutable dispatch history governs refusal replay,
 // terminal result and cancellation. A foreign or contradictory grant
 // prevents all three from claiming that the original external effect is known.
-func handoffDispatchHistory(items []Item, child Invocation) (nativeRejected bool, returned int, valid bool) {
+func handoffDispatchHistory(items []Item, child Invocation) (returned int, valid bool) {
 	receipts := executionDispatchReceiptIndex(items)
 	for _, g := range items {
 		if g.ParentItemID != ExecutionDispatchParentItemID || g.InvocationID != child.ID {
@@ -154,22 +154,15 @@ func handoffDispatchHistory(items []Item, child Invocation) (nativeRejected bool
 		phase, ok := VerifiedExecutionDispatchGrant(g)
 		boundary, settled := VerifiedExecutionDispatchReceipt(g, receipts[g.ID])
 		if !ok || !settled || phase != "handoff-start" || g.RunID != child.ExecutionRefID || g.TurnID != child.TurnID {
-			return false, 0, false
+			return 0, false
 		}
 		switch boundary {
-		case "native_agent_start_no_effect":
-			nativeRejected = true
 		case "physical_dispatch_rejected":
 		case "handoff_start_returned":
 			returned++
 		default:
-			return false, 0, false
+			return 0, false
 		}
 	}
-	return nativeRejected, returned, true
-}
-
-func verifiedRejectedHandoffStarts(items []Item, child Invocation) bool {
-	rejected, returned, valid := handoffDispatchHistory(items, child)
-	return child.Status == InvocationAccepted && isHandoffDelegationInvocation(child) && valid && rejected && returned == 0
+	return returned, true
 }

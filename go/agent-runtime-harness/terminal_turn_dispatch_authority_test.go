@@ -34,8 +34,8 @@ func TestMemoryTerminalTurnCASRequiresOriginalPhysicalGrantSettlement(t *testing
 				ParentItemID: ExecutionDispatchParentItemID,
 				Payload:      json.RawMessage(`{"phase":"start","physicalRunID":"run-direct"}`),
 			}
-			if _, fresh, err := store.AppendItem(t.Context(), grant); err != nil || !fresh {
-				t.Fatalf("admit physical grant: fresh=%t err=%v", fresh, err)
+			if _, fresh, err := store.AppendItem(t.Context(), grant); !errors.Is(err, ErrConflict) || fresh {
+				t.Fatalf("retired root grant: fresh=%t err=%v", fresh, err)
 			}
 			target := turn
 			target.Status = status
@@ -49,8 +49,8 @@ func TestMemoryTerminalTurnCASRequiresOriginalPhysicalGrantSettlement(t *testing
 				ParentItemID: grant.ID,
 				Payload:      json.RawMessage(`{"boundary":"physical_dispatch_rejected"}`),
 			}
-			if _, fresh, err := store.AppendItem(t.Context(), receipt); err != nil || !fresh {
-				t.Fatalf("settle physical no-effect: fresh=%t err=%v", fresh, err)
+			if _, fresh, err := store.AppendItem(t.Context(), receipt); !errors.Is(err, ErrConflict) || fresh {
+				t.Fatalf("retired root receipt: fresh=%t err=%v", fresh, err)
 			}
 			if _, err := store.UpdateTurn(t.Context(), target, turn.Revision); !errors.Is(err, ErrConflict) {
 				t.Fatalf("dispatch no-effect receipt alone minted a new terminal Turn: %v", err)

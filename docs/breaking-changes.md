@@ -1,5 +1,20 @@
 # Breaking changes (pre-stable Beta)
 
+## AC-08 R1: native execution and external effects
+
+- The native Runtime owns first-party admission, approval, terminal projection
+  evidence, and retry accounting. Harness dispatch accepts only a frozen
+  external Handoff Start and its original rejected-before-send or returned
+  receipt. Root and native child dispatch grants and Host approval settlement
+  are retired. Product Invocation/Turn terminal projection requires the
+  original Runtime observation or an exact original external effect result.
+- The only SQL budget ledger is `agent_runtime_budgets`, owned by Kernel
+  transactions. Earlier profiles used `agent_harness_budgets` for the
+  shared table; both initializers now reject that retired table without
+  rewriting it. Resolve or retain the original obligations using the
+  stopped previous writer, then initialize a fresh profile. No parallel
+  ledger, dual write, or migration of live data is provided.
+
 ## Agent-centric first-party execution (AC-01)
 
 - Replace `harness.NewToolTimelineMiddleware` with `harness.NewBoundedToolTimelineAdapter`.

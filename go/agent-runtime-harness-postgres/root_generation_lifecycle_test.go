@@ -30,6 +30,7 @@ type generationModel struct {
 	calls             int
 	failFirst         bool
 	delegateEveryRoot bool
+	continueFirst     bool
 }
 
 var generationBackends = []string{"memory", "sql", "native-sqlite"}
@@ -51,6 +52,10 @@ func (*generationModel) PlanTokenAdmission(context.Context, model.Request) (mode
 func (m *generationModel) Generate(_ context.Context, req model.Request) (model.Response, error) {
 	m.calls++
 	response := model.Response{Usage: &model.Usage{InputTokens: 20, OutputTokens: 10}}
+	if m.continueFirst && m.calls == 1 {
+		response.Content, response.Continue = "original continuation", true
+		return response, nil
+	}
 	if m.failFirst && m.calls == 1 {
 		return response, model.NewResponseRejectedError(model.NewClassifiedError(errors.New("known refusal"), "model.upstream_request_invalid"))
 	}

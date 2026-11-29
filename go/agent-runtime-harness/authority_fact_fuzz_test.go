@@ -73,12 +73,12 @@ func FuzzDispatchReceiptOriginalOwner(f *testing.F) {
 			ID: "physical-grant", TurnID: "turn-A", RunID: "run-A", InvocationID: "owner-A",
 			Kind: ItemDiagnostic, Status: ItemStarted, Seq: 4,
 			ParentItemID: ExecutionDispatchParentItemID,
-			Payload:      json.RawMessage(`{"phase":"resume","physicalRunID":"run-A"}`),
+			Payload:      json.RawMessage(`{"phase":"handoff-start","physicalRunID":"run-A"}`),
 		}
 		done := Item{
 			ID: stableID("hdispatchdone", grant.ID), TurnID: grant.TurnID, RunID: grant.RunID, InvocationID: grant.InvocationID,
 			Kind: ItemDiagnostic, Status: ItemCompleted, Seq: 5, ParentItemID: grant.ID,
-			Payload: json.RawMessage(`{"boundary":"physical_dispatch_returned"}`),
+			Payload: json.RawMessage(`{"boundary":"handoff_start_returned"}`),
 		}
 		proofs := []Item{done}
 		if mask&1 != 0 {

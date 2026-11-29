@@ -307,6 +307,9 @@ and the [implementation contract](../../docs/minimal-agent-runtime-implementatio
 
 ### Native Profile layout (v14)
 
+The native transaction owns the sole ledger table `agent_runtime_budgets`.
+The retired `agent_harness_budgets` layout is rejected during profile validation.
+
 Managed history no longer embeds a second terminal Run snapshot. The current
 writer rejects any profile containing the retired `Terminal` field, including
 JSON null, before opening it for writes. Drain or retain the previous profile.

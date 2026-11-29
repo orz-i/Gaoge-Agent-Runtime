@@ -96,7 +96,13 @@ func TestRootRetryRequestIDUsesFrozenAttemptDerivation(t *testing.T) {
 				t.Fatal(err)
 			}
 			secondRef := invocationExecutionRefID(first.ID, first.Attempt+1)
-			second, err := store.RetryInvocation(t.Context(), first.ID, first.Revision, secondRef, time.Now().UTC())
+			// Pure Store contract: seed the exact native terminal witness,
+			// never a retired Host grant. Public Retry is covered by conformance.
+			retryCtx, err := withOriginalKernelRetryWitness(t.Context(), first, kernel.Snapshot{Run: kernel.Run{ID: first.ExecutionRefID, Status: kernel.RunStatusFailed}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			second, err := store.RetryInvocation(retryCtx, first.ID, first.Revision, secondRef, time.Now().UTC())
 			if err != nil || second.Attempt != 2 {
 				t.Fatalf("retry rotation failed: attempt=%d err=%v", second.Attempt, err)
 			}

@@ -7,13 +7,15 @@ import (
 	"time"
 
 	harness "github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-harness"
+	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-harness/conformance"
 )
 
 func TestSQLPhysicalDispatchGrantCompetesWithCancellation(t *testing.T) {
 	store := newStore(t)
 	turn, invocation, _ := createWaitingInteractionFixture(t, store, "execution_grant")
+	invocation = conformance.ExternalHandoffInvocation(t, store, invocation, "execution-grant")
 	now := time.Now().UTC()
-	start := harness.Item{ID: "sql_exec_grant", TurnID: turn.ID, Kind: harness.ItemDiagnostic, Status: harness.ItemStarted, InvocationID: invocation.ID, RunID: invocation.ExecutionRefID, ParentItemID: harness.ExecutionDispatchParentItemID, Payload: json.RawMessage(`{"phase":"resume","physicalRunID":"` + invocation.ExecutionRefID + `"}`), CreatedAt: now, UpdatedAt: now}
+	start := harness.Item{ID: "sql_exec_grant", TurnID: turn.ID, Kind: harness.ItemDiagnostic, Status: harness.ItemStarted, InvocationID: invocation.ID, RunID: invocation.ExecutionRefID, ParentItemID: harness.ExecutionDispatchParentItemID, Payload: json.RawMessage(`{"phase":"handoff-start","physicalRunID":"` + invocation.ExecutionRefID + `"}`), CreatedAt: now, UpdatedAt: now}
 	if _, created, err := store.AppendItem(t.Context(), start); err != nil || !created {
 		t.Fatalf("physical grant: created=%v err=%v", created, err)
 	}
@@ -29,7 +31,7 @@ func TestSQLPhysicalDispatchGrantCompetesWithCancellation(t *testing.T) {
 	if _, _, err := store.AppendItem(t.Context(), second); !errors.Is(err, harness.ErrConflict) {
 		t.Fatalf("new physical grant bypassed cancellation intent: %v", err)
 	}
-	for _, receipt := range []harness.Item{{ID: sqlProofFactID("hdispatchdone", start.ID), TurnID: turn.ID, InvocationID: start.InvocationID, RunID: start.RunID, Kind: harness.ItemDiagnostic, Status: harness.ItemCompleted, ParentItemID: start.ID, Payload: json.RawMessage("{\"boundary\":\"physical_dispatch_returned\"}"), CreatedAt: now, UpdatedAt: now}, {ID: sqlProofFactID("hcancelclosed", cancel.ID), TurnID: turn.ID, RunID: cancel.RunID, Kind: harness.ItemDiagnostic, Status: harness.ItemCompleted, ParentItemID: cancel.ID, Payload: json.RawMessage("{\"boundary\":\"cancel_scope_settled\"}"), CreatedAt: now, UpdatedAt: now}} {
+	for _, receipt := range []harness.Item{{ID: sqlProofFactID("hdispatchdone", start.ID), TurnID: turn.ID, InvocationID: start.InvocationID, RunID: start.RunID, Kind: harness.ItemDiagnostic, Status: harness.ItemCompleted, ParentItemID: start.ID, Payload: json.RawMessage("{\"boundary\":\"physical_dispatch_rejected\"}"), CreatedAt: now, UpdatedAt: now}, {ID: sqlProofFactID("hcancelclosed", cancel.ID), TurnID: turn.ID, RunID: cancel.RunID, Kind: harness.ItemDiagnostic, Status: harness.ItemCompleted, ParentItemID: cancel.ID, Payload: json.RawMessage("{\"boundary\":\"cancel_scope_settled\"}"), CreatedAt: now, UpdatedAt: now}} {
 		if _, _, err := store.AppendItem(t.Context(), receipt); err != nil {
 			t.Fatal(err)
 		}
@@ -56,13 +58,18 @@ func TestSQLApprovalAndAllowanceDispatchClaimsCompeteWithCancellation(t *testing
 			if _, _, err := store.AppendItem(t.Context(), harness.Item{ID: sqlProofFactID("hcancelclosed", cancel.ID), TurnID: turn.ID, RunID: cancel.RunID, Kind: harness.ItemDiagnostic, Status: harness.ItemCompleted, ParentItemID: cancel.ID, Payload: json.RawMessage("{\"boundary\":\"cancel_scope_settled\"}"), CreatedAt: now, UpdatedAt: now}); err != nil {
 				t.Fatal(err)
 			}
-			if _, fresh, err := store.AppendItem(t.Context(), grant); err != nil || !fresh {
-				t.Fatalf("settled cancel should grant %s: fresh=%v err=%v", phase, fresh, err)
+			if _, fresh, err := store.AppendItem(t.Context(), grant); !errors.Is(err, harness.ErrConflict) || fresh {
+				t.Fatalf("retired control after settled cancel %s: fresh=%v err=%v", phase, fresh, err)
 			}
 			other := grant
 			other.ID = "sql_control_second_grant"
 			if _, _, err := store.AppendItem(t.Context(), other); !errors.Is(err, harness.ErrConflict) {
 				t.Fatalf("control %s concurrently admitted twice: %v", phase, err)
+			}
+			failed := owner
+			failed.Status = harness.InvocationFailed
+			if _, err := store.UpdateInvocation(t.Context(), failed, owner.Revision); !errors.Is(err, harness.ErrConflict) {
+				t.Fatalf("retired control granted terminal authority: %v", err)
 			}
 		})
 	}

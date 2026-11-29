@@ -140,9 +140,7 @@ func (store *MemoryStore) UpdateInvocation(ctx context.Context, value Invocation
 		return Invocation{}, ErrConflict
 	}
 	if terminalInvocationStatus(value.Status) && current.Status != value.Status &&
-		!ValidInvocationTerminalTransitionWithEvidence(
-			ctx, current, value, VerifiedOriginalStartNoEffect(physicalItems, current),
-		) {
+		!ValidInvocationTerminalTransition(ctx, current, value) {
 		return Invocation{}, ErrConflict
 	}
 	// This proof is observed and consumed under the SAME Store mutex as
@@ -160,9 +158,7 @@ func (store *MemoryStore) UpdateInvocation(ctx context.Context, value Invocation
 	// A verified no-effect Start can finish its grant just before another
 	// worker takes the next physical grant. Marking Failed must compete with
 	// that admission under the same mutex, not terminalize the new owner.
-	if (value.Status == InvocationFailed || value.Status == InvocationCompleted ||
-		value.Status == InvocationCancelled) &&
-		PendingExecutionDispatch(physicalItems, value.ID) {
+	if terminalInvocationStatus(value.Status) && PendingExecutionDispatch(physicalItems, value.ID) {
 		// Terminal projection of physical execution requires its original
 		// receipt. The sole exception is an InvocationCancelled CAS while
 		// an admitted Turn cancellation intent protects the real physical
@@ -816,9 +812,7 @@ func (store *MemoryStore) UpdateTurn(ctx context.Context, value Turn, expectedRe
 			}
 		}
 		if roots != 1 || !ValidTurnTerminalDescendants(root, owners, physicalItems) ||
-			!ValidTurnTerminalTransitionWithEvidence(
-				ctx, current, value, root, VerifiedOriginalStartNoEffect(physicalItems, root),
-			) {
+			!ValidTurnTerminalTransition(ctx, current, value, root) {
 			return Turn{}, ErrConflict
 		}
 	}
@@ -934,28 +928,12 @@ func (store *MemoryStore) AppendItem(ctx context.Context, value Item) (Item, boo
 				executionDispatchAdmissionBlocked(physicalItems, value.InvocationID, phase) {
 				return Item{}, false, ErrConflict
 			}
-			if err := ValidateHostExecutionDispatchOwner(value, owner, turn.Status, func(id string) (Invocation, error) {
-				if target, ok := store.invocations[store.invocationExecutionRefs[id]]; ok {
-					return target, nil
-				}
-				return Invocation{}, ErrNotFound
-			}); err != nil {
+			if err := ValidateHostExecutionDispatchOwner(value, owner, turn.Status); err != nil {
 				return Item{}, false, err
 			}
 		}
 	}
 	value.Seq = uint64(len(store.items[value.TurnID]) + 1)
-	if value.ParentItemID == ExecutionDispatchParentItemID {
-		if parent, ok := OriginalApprovalRequestID(value); ok {
-			decision, err := PlanOriginalApprovalAdmission(value, store.itemIDs[parent], store.itemChildren[parent])
-			if err != nil {
-				return Item{}, false, err
-			}
-			if _, exists := store.itemIDs[decision.ID]; exists {
-				return Item{}, false, ErrConflict
-			}
-		}
-	}
 	if value.Kind == ItemSubtask {
 		facts, err := store.globalPhysicalEvidenceLocked(value.TurnID)
 		if err != nil {
@@ -1006,8 +984,6 @@ func (store *MemoryStore) AppendItem(ctx context.Context, value Item) (Item, boo
 			return Item{}, false, ErrConflict
 		}
 	}
-	var approval Item
-	var appendApproval bool
 	if grant, found := store.itemIDs[value.ParentItemID]; found &&
 		grant.Kind == ItemDiagnostic && grant.Status == ItemStarted &&
 		grant.ParentItemID == ExecutionDispatchParentItemID {
@@ -1023,19 +999,6 @@ func (store *MemoryStore) AppendItem(ctx context.Context, value Item) (Item, boo
 		if len(store.itemChildren[grant.ID]) != 0 {
 			return Item{}, false, ErrConflict
 		}
-		if !ValidOriginalApprovalSettlement(ctx, grant, value) {
-			return Item{}, false, ErrConflict
-		}
-		var err error
-		approval, appendApproval, err = store.planOriginalApprovalLocked(grant, value)
-		if err != nil {
-			return Item{}, false, err
-		}
-	}
-	if appendApproval {
-		approval.Seq = value.Seq
-		store.appendSettlementItemLocked(approval)
-		value.Seq++
 	}
 	store.appendSettlementItemLocked(value)
 	return cloneItem(value), true, nil

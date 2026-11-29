@@ -1,100 +1,43 @@
 package harnesspostgres_test
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
-	"encoding/json"
 	"testing"
-	"time"
 
 	harness "github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-harness"
+	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
 )
 
-// The reverse, positive half of the terminal protocol: after both original
-// parent and child physical Starts have first-party definite no-effect
-// receipts, each Invocation may safely project Failed; the Turn may become
-// Failed only AFTER its child is terminal, then the parent's retry rotates
-// exactly one Attempt. Exercise the same contract on Memory and SQLite.
+// Name retained: Host no-effect receipts no longer authorize terminal/retry.
+// The positive parent/child lifecycle now uses original native cancellation.
 func TestOriginalNoEffectParentAndChildAllowLegitimateRetryAcrossStores(t *testing.T) {
-	for name, create := range rootInvocationStores() {
-		t.Run(name, func(t *testing.T) {
-			store := create(t)
-			now := time.Date(2026, 11, 10, 0, 0, 0, 0, time.UTC)
-			turn := harness.Turn{
-				ID: "turn-no-effect-" + name, SessionID: "session-no-effect-" + name,
-				HostTurn:         harness.HostRef{Kind: "conversation_turn", ID: "host-no-effect-" + name},
-				ConfigSnapshotID: "frozen", Status: harness.TurnRunning,
-				Revision: 1, CreatedAt: now, UpdatedAt: now,
+	for _, backend := range generationBackends {
+		t.Run(backend, func(t *testing.T) {
+			r, store, rt, _, req := newGenerationHarnessBackend(t, backend, &generationModel{delegateEveryRoot: true})
+			first, err := r.StartAgentTurn(t.Context(), req)
+			if err != nil || first.Turn.Status != harness.TurnRunning || len(first.Subtasks) != 1 {
+				t.Fatalf("native parent/child: %+v %v", first.Turn, err)
 			}
-			if _, fresh, err := store.CreateTurn(t.Context(), turn); err != nil || !fresh {
-				t.Fatalf("create Turn: fresh=%v err=%v", fresh, err)
+			root, ok := harness.TopLevelInvocation(first)
+			if !ok {
+				t.Fatal("missing root")
 			}
-			input := json.RawMessage(`{"goal":"retry only after exact no effect"}`)
-			hash := sha256.Sum256(input)
-			root := harness.Invocation{
-				ID: "root-no-effect-" + name, TurnID: turn.ID,
-				ExecutionRefID: "original-root-run-" + name,
-				Input:          input, InputHash: hex.EncodeToString(hash[:]),
-				Status: harness.InvocationRunning, Attempt: 1, Revision: 1,
-				CreatedAt: now, UpdatedAt: now, OutputRefs: []harness.HostRef{},
+			if _, err := store.RetryInvocation(t.Context(), root.ID, root.Revision, "unproven-next-run", root.UpdatedAt); err == nil {
+				t.Fatal("live original root allowed retry")
 			}
-			if _, fresh, err := store.CreateInvocation(t.Context(), root); err != nil || !fresh {
-				t.Fatalf("create root: fresh=%v err=%v", fresh, err)
+			stopped, err := r.Cancel(t.Context(), first.Turn.ID, "close original parent and child")
+			if err != nil || stopped.Turn.Status != harness.TurnCancelled {
+				t.Fatalf("native terminal projection: %+v %v", stopped.Turn, err)
 			}
-			child := root
-			child.ID = "child-no-effect-" + name
-			child.ParentItemID = "original-parent-item"
-
-			child.ExecutionRefID = "original-child-run-" + name
-			child.Status = harness.InvocationAccepted
-			// Preserve the native child Agent's original frozen root Attempt.
-			childInput, bindErr := json.Marshal(struct {
-				Goal        string `json:"goal"`
-				HarnessRoot struct {
-					InvocationID   string `json:"invocationID"`
-					ExecutionRefID string `json:"executionRefID"`
-					Attempt        int    `json:"attempt"`
-				} `json:"harnessRoot"`
-			}{Goal: "retry only after exact no effect", HarnessRoot: struct {
-				InvocationID   string `json:"invocationID"`
-				ExecutionRefID string `json:"executionRefID"`
-				Attempt        int    `json:"attempt"`
-			}{root.ID, root.ExecutionRefID, root.Attempt}})
-			if bindErr != nil {
-				t.Fatal(bindErr)
+			for _, id := range []string{root.ExecutionRefID, first.Subtasks[0].RunID} {
+				original, err := rt.Load(t.Context(), id)
+				if err != nil || original.Run.Status != kernel.RunStatusCancelled {
+					t.Fatalf("original native terminal %s: %+v %v", id, original.Run, err)
+				}
 			}
-			child.Input = childInput
-			childHash := sha256.Sum256(child.Input)
-			child.InputHash = hex.EncodeToString(childHash[:])
-			if _, fresh, err := store.CreateInvocation(t.Context(), child); err != nil || !fresh {
-				t.Fatalf("create child: fresh=%v err=%v", fresh, err)
-			}
-			recordTestOriginalNoEffect(t, store, root, now)
-			recordTestOriginalNoEffect(t, store, child, now)
-			failedRoot := root
-			failedRoot.Status = harness.InvocationFailed
-			updatedRoot, err := store.UpdateInvocation(t.Context(), failedRoot, root.Revision)
-			if err != nil {
-				t.Fatalf("root original no-effect did not allow failed status: %v", err)
-			}
-			terminalTurn := turn
-			terminalTurn.Status = harness.TurnFailed
-			if _, err := store.UpdateTurn(t.Context(), terminalTurn, turn.Revision); err == nil {
-				t.Fatal("nonterminal child was ignored during parent terminalization")
-			}
-			failedChild := child
-			failedChild.Status = harness.InvocationFailed
-			if _, err := store.UpdateInvocation(t.Context(), failedChild, child.Revision); err != nil {
-				t.Fatalf("child original no-effect did not allow failed status: %v", err)
-			}
-			if _, err := store.UpdateTurn(t.Context(), terminalTurn, turn.Revision); err != nil {
-				t.Fatalf("all original no-effect receipts did not allow terminal Turn: %v", err)
-			}
-			nextRun := "next-run-" + name
-			next, err := store.RetryInvocation(t.Context(), root.ID, updatedRoot.Revision, nextRun, now.Add(time.Second))
-			if err != nil || next.ExecutionRefID != nextRun || next.Attempt != 2 ||
-				next.Status != harness.InvocationAccepted {
-				t.Fatalf("verified parent/child no-effect proof did not allow legitimate Attempt rotation: %+v err=%v", next, err)
+			next, err := r.RetryInvocation(t.Context(), root.ID)
+			retried, ok := harness.TopLevelInvocation(next)
+			if err != nil || !ok || retried.Attempt != 2 || retried.ExecutionRefID == root.ExecutionRefID || next.Turn.Status != harness.TurnRunning || len(next.Subtasks) != 2 {
+				t.Fatalf("verified native retry: %+v %v", next.Turn, err)
 			}
 		})
 	}

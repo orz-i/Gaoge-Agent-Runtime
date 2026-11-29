@@ -25,7 +25,6 @@ type preparationKernelPorts interface {
 type preparationHostPorts interface {
 	harness.Store
 	kernel.ManagedRecoveryHostStore
-	budget.LedgerStore
 }
 
 type preparationInterrupted struct{}

@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	harness "github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-harness"
+	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-harness/conformance"
 )
 
 func TestSQLCorruptedOriginalAuthorityCannotDisappearOnRestart(t *testing.T) {
@@ -24,6 +25,9 @@ func TestSQLCorruptedOriginalAuthorityCannotDisappearOnRestart(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			store, db := newStoreWithDB(t)
 			turn, owner, _ := createWaitingInteractionFixture(t, store, tc.name)
+			if tc.parent == harness.ExecutionDispatchParentItemID {
+				owner = conformance.ExternalHandoffInvocation(t, store, owner, tc.name)
+			}
 			value := tc.source
 			value.TurnID = turn.ID
 			value.ParentItemID = tc.parent
@@ -32,7 +36,7 @@ func TestSQLCorruptedOriginalAuthorityCannotDisappearOnRestart(t *testing.T) {
 				value.Payload = json.RawMessage(`{"boundary":"cancel_scope_pending","runID":"` + owner.ExecutionRefID + `"}`)
 			} else {
 				value.InvocationID = owner.ID
-				value.Payload = json.RawMessage(`{"phase":"start","physicalRunID":"` + owner.ExecutionRefID + `"}`)
+				value.Payload = json.RawMessage(`{"phase":"handoff-start","physicalRunID":"` + owner.ExecutionRefID + `"}`)
 			}
 			if _, fresh, err := store.AppendItem(t.Context(), value); err != nil || !fresh {
 				t.Fatalf("original grant failed: fresh=%v err=%v", fresh, err)

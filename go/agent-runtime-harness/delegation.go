@@ -432,7 +432,7 @@ func (runner *Runner) prepareDelegation(
 // rejection. The Store's original dispatch fence still elects the next
 // caller, including a concurrent cancellation or an already returned Start.
 func (runner *Runner) retryNativeDelegation(ctx context.Context, turn Turn, d handoff.Delegation, startedID string) (bool, error) {
-	if !d.NativeLocal && runner.nativeLocalDelegation(d) == nil {
+	if !d.NativeLocal {
 		return false, nil
 	}
 	owner, e := verifiedRunInvocation(ctx, runner.store, d.ChildRunID)
@@ -481,8 +481,6 @@ func (runner *Runner) retryNativeDelegation(ctx context.Context, turn Turn, d ha
 			}
 			return false, e
 		}
-	} else if !verifiedRejectedHandoffStarts(items, owner) {
-		return false, nil
 	}
 	_, e = runner.runtime.Load(ctx, d.ChildRunID)
 	if errors.Is(e, kernel.ErrNotFound) {
@@ -578,7 +576,7 @@ func (runner *Runner) dispatchHandoff(
 	// Unlike a native Feature Start, Handoff may route to an independent
 	// child Runner. Its own observed outcome, not a fabricated local Kernel
 	// snapshot, is the only evidence that its StartOrLoad finished.
-	grant, err := runner.beginPhysicalInvocationDispatch(ctx, child, "handoff-start", delegation.ChildRunID)
+	grant, err := runner.beginExternalHandoff(ctx, child)
 	if err != nil {
 		return handoff.Delegation{}, err
 	}

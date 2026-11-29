@@ -14,12 +14,13 @@ import (
 
 func TestNoEntryCancellationGORM(t *testing.T) {
 	conformance.NoEntryCancellation(t, func(t *testing.T) (kernel.Store, harness.Store, func() (kernel.Store, harness.Store)) {
-		host, db := newStoreWithDB(t)
+		host, hostDB := newStoreWithDB(t)
+		_, db := newStoreWithDB(t)
 		if e := kernelpostgres.Migrate(db); e != nil {
 			t.Fatal(e)
 		}
 		return kernelpostgres.NewKernelStore(db), host, func() (kernel.Store, harness.Store) {
-			fresh, e := harnesspostgres.New(db)
+			fresh, e := harnesspostgres.New(hostDB)
 			if e != nil {
 				t.Fatal(e)
 			}
@@ -79,20 +80,23 @@ func TestRealPostgresManagedPhysicalDispatch(t *testing.T) {
 
 func newReopenPostgresKernelHost(t *testing.T, dsn string) (kernel.Store, harness.Store, func() (kernel.Store, harness.Store)) {
 	db, isolated := openIsolatedHarnessPostgres(t, dsn)
+	hostDB, hostIsolated := openIsolatedHarnessPostgres(t, dsn)
 	if e := kernelpostgres.Migrate(db); e != nil {
 		t.Fatal(e)
 	}
-	if e := harnesspostgres.Migrate(db); e != nil {
+	if e := harnesspostgres.Migrate(hostDB); e != nil {
 		t.Fatal(e)
 	}
-	host, e := harnesspostgres.New(db)
+	host, e := harnesspostgres.New(hostDB)
 	if e != nil {
 		t.Fatal(e)
 	}
 	return kernelpostgres.NewKernelStore(db), host, func() (kernel.Store, harness.Store) {
 		closeToolRecoveryDB(t, db)
+		closeToolRecoveryDB(t, hostDB)
 		fresh := reopenToolRecoveryDB(t, isolated)
-		h, e := harnesspostgres.New(fresh)
+		hostFresh := reopenToolRecoveryDB(t, hostIsolated)
+		h, e := harnesspostgres.New(hostFresh)
 		if e != nil {
 			t.Fatal(e)
 		}

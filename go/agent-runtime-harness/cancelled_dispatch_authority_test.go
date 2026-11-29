@@ -23,8 +23,8 @@ func TestMemoryCancelledInvocationRequiresSettledPhysicalDispatch(t *testing.T) 
 		Kind: ItemDiagnostic, Status: ItemStarted,
 		ParentItemID: ExecutionDispatchParentItemID,
 		Payload:      json.RawMessage(`{"phase":"start","physicalRunID":"run-A"}`)}
-	if _, fresh, err := store.AppendItem(t.Context(), grant); err != nil || !fresh {
-		t.Fatalf("failed to grant physical Start: fresh=%v err=%v", fresh, err)
+	if _, fresh, err := store.AppendItem(t.Context(), grant); !errors.Is(err, ErrConflict) || fresh {
+		t.Fatalf("retired root Start: fresh=%v err=%v", fresh, err)
 	}
 	cancelled := owner
 	cancelled.Status = InvocationCancelled
@@ -35,10 +35,10 @@ func TestMemoryCancelledInvocationRequiresSettledPhysicalDispatch(t *testing.T) 
 		TurnID: grant.TurnID, InvocationID: grant.InvocationID, RunID: grant.RunID,
 		Kind: ItemDiagnostic, Status: ItemCompleted, ParentItemID: grant.ID,
 		Payload: json.RawMessage(`{"boundary":"physical_dispatch_rejected"}`)}
-	if _, fresh, err := store.AppendItem(t.Context(), receipt); err != nil || !fresh {
-		t.Fatalf("safe no-effect origin settlement failed: fresh=%v err=%v", fresh, err)
+	if _, fresh, err := store.AppendItem(t.Context(), receipt); !errors.Is(err, ErrConflict) || fresh {
+		t.Fatalf("retired root receipt: fresh=%v err=%v", fresh, err)
 	}
-	if _, err := store.UpdateInvocation(terminalFixtureContext(t.Context(), owner, TurnCancelled), cancelled, owner.Revision); err != nil {
-		t.Fatalf("settled no-effect Start could not be cancelled: %v", err)
+	if _, err := store.UpdateInvocation(t.Context(), cancelled, owner.Revision); !errors.Is(err, ErrConflict) {
+		t.Fatalf("retired root receipt authorized cancellation: %v", err)
 	}
 }

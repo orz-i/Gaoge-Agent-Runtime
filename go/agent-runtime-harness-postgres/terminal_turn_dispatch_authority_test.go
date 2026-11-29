@@ -22,8 +22,8 @@ func TestSQLTerminalTurnCASRequiresOriginalPhysicalGrantSettlement(t *testing.T)
 				ParentItemID: harness.ExecutionDispatchParentItemID,
 				Payload:      json.RawMessage(`{"phase":"start","physicalRunID":"` + owner.ExecutionRefID + `"}`),
 			}
-			if _, fresh, err := store.AppendItem(t.Context(), grant); err != nil || !fresh {
-				t.Fatalf("admit original physical grant: fresh=%v err=%v", fresh, err)
+			if _, fresh, err := store.AppendItem(t.Context(), grant); !errors.Is(err, harness.ErrConflict) || fresh {
+				t.Fatalf("retired root grant: fresh=%v err=%v", fresh, err)
 			}
 			target := turn
 			target.Status = status
@@ -36,8 +36,8 @@ func TestSQLTerminalTurnCASRequiresOriginalPhysicalGrantSettlement(t *testing.T)
 				Kind: harness.ItemDiagnostic, Status: harness.ItemCompleted,
 				ParentItemID: grant.ID, Payload: json.RawMessage(`{"boundary":"physical_dispatch_rejected"}`),
 			}
-			if _, fresh, err := store.AppendItem(t.Context(), receipt); err != nil || !fresh {
-				t.Fatalf("settle original physical no-effect grant: fresh=%v err=%v", fresh, err)
+			if _, fresh, err := store.AppendItem(t.Context(), receipt); !errors.Is(err, harness.ErrConflict) || fresh {
+				t.Fatalf("retired root receipt: fresh=%v err=%v", fresh, err)
 			}
 			if _, err := store.UpdateTurn(t.Context(), target, turn.Revision); !errors.Is(err, harness.ErrConflict) {
 				t.Fatalf("SQL accepted terminal Turn from dispatch no-effect receipt without original terminal source: %v", err)

@@ -27,8 +27,8 @@ func TestMemoryRetryRejectsHistoricalControlOnlyFailedWithoutOriginalStart(t *te
 		Payload:      json.RawMessage(`{"phase":"resolve-approval","physicalRunID":"` + original.ExecutionRefID + `"}`),
 		CreatedAt:    now, UpdatedAt: now,
 	}
-	if _, fresh, err := store.AppendItem(t.Context(), control); err != nil || !fresh {
-		t.Fatalf("control grant: fresh=%t err=%v", fresh, err)
+	if _, fresh, err := store.AppendItem(t.Context(), control); !errors.Is(err, ErrConflict) || fresh {
+		t.Fatalf("retired control grant: fresh=%t err=%v", fresh, err)
 	}
 	receipt := Item{
 		ID: stableID("hdispatchdone", control.ID), TurnID: turn.ID,
@@ -38,8 +38,8 @@ func TestMemoryRetryRejectsHistoricalControlOnlyFailedWithoutOriginalStart(t *te
 		Payload:      json.RawMessage(`{"boundary":"native_agent_control_no_effect"}`),
 		CreatedAt:    now, UpdatedAt: now,
 	}
-	if _, fresh, err := store.AppendItem(t.Context(), receipt); err != nil || !fresh {
-		t.Fatalf("original Control result: fresh=%t err=%v", fresh, err)
+	if _, fresh, err := store.AppendItem(t.Context(), receipt); !errors.Is(err, ErrConflict) || fresh {
+		t.Fatalf("retired Control result: fresh=%t err=%v", fresh, err)
 	}
 	if RetryOriginalOperationEvidenceValid(t.Context(), store.items[turn.ID], original) {
 		t.Fatal("historical Control result impersonated original Start evidence")
@@ -89,8 +89,8 @@ func TestMemoryRetryRejectsHistoricalEffectfulStartPlusHarmlessControl(t *testin
 		Kind: ItemDiagnostic, Status: ItemCompleted, ParentItemID: control.ID,
 		Payload: json.RawMessage(`{"boundary":"native_agent_control_no_effect"}`)}
 	for _, fact := range []Item{start, started, control, noEffect} {
-		if _, fresh, err := store.AppendItem(t.Context(), fact); err != nil || !fresh {
-			t.Fatalf("original physical history %s fresh=%t err=%v", fact.ID, fresh, err)
+		if _, fresh, err := store.AppendItem(t.Context(), fact); !errors.Is(err, ErrConflict) || fresh {
+			t.Fatalf("retired physical history %s fresh=%t err=%v", fact.ID, fresh, err)
 		}
 	}
 	// The old terminal predicate could misattribute Control no-effect to
@@ -132,8 +132,8 @@ func TestMemoryRetryEffectfulStartRequiresExactKernelTerminalWitness(t *testing.
 		Kind: ItemDiagnostic, Status: ItemCompleted, ParentItemID: grant.ID,
 		Payload: json.RawMessage(`{"boundary":"physical_dispatch_returned"}`)}
 	for _, fact := range []Item{grant, done} {
-		if _, fresh, err := store.AppendItem(t.Context(), fact); err != nil || !fresh {
-			t.Fatalf("original Started/Returned fact: fresh=%t err=%v", fresh, err)
+		if _, fresh, err := store.AppendItem(t.Context(), fact); !errors.Is(err, ErrConflict) || fresh {
+			t.Fatalf("retired Started/Returned fact: fresh=%t err=%v", fresh, err)
 		}
 	}
 	// Simulate the already-authorized private Kernel terminal projection,

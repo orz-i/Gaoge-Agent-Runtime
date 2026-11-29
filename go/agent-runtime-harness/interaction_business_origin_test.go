@@ -47,13 +47,13 @@ func TestPhysicalDispatchStartGrantCannotBorrowForeignPhysicalRun(t *testing.T) 
 		ID: "physical-original", TurnID: "turn-A", InvocationID: "owner-A", RunID: "run-A",
 		Seq: 5, Kind: ItemDiagnostic, Status: ItemStarted,
 		ParentItemID: ExecutionDispatchParentItemID,
-		Payload:      json.RawMessage(`{"phase":"start","physicalRunID":"foreign-run"}`),
+		Payload:      json.RawMessage(`{"phase":"handoff-start","physicalRunID":"foreign-run"}`),
 	}
 	result := Item{
 		ID: stableID("hdispatchdone", grant.ID), TurnID: grant.TurnID,
 		InvocationID: grant.InvocationID, RunID: grant.RunID, Seq: 6,
 		Kind: ItemDiagnostic, Status: ItemCompleted, ParentItemID: grant.ID,
-		Payload: json.RawMessage(`{"boundary":"physical_dispatch_returned"}`),
+		Payload: json.RawMessage(`{"boundary":"handoff_start_returned"}`),
 	}
 	if _, allowed := ValidExecutionDispatchGrantAdmission(grant); allowed {
 		t.Fatal("start grant authorized a foreign physical target")
@@ -61,7 +61,7 @@ func TestPhysicalDispatchStartGrantCannotBorrowForeignPhysicalRun(t *testing.T) 
 	if _, settled := VerifiedExecutionDispatchReceipt(grant, []Item{result}); settled {
 		t.Fatal("completion for a different physical target settled the original grant")
 	}
-	grant.Payload = json.RawMessage(`{"phase":"start","physicalRunID":"run-A"}`)
+	grant.Payload = json.RawMessage(`{"phase":"handoff-start","physicalRunID":"run-A"}`)
 	if _, allowed := ValidExecutionDispatchGrantAdmission(grant); !allowed {
 		t.Fatal("original physical Run was wrongly rejected")
 	}

@@ -17,14 +17,14 @@ func TestGlobalPhysicalCancellationKeepsOriginalTargetScope(t *testing.T) {
 		Kind: ItemDiagnostic, Status: ItemStarted,
 		InvocationID: "other-invocation", RunID: "other-physical-run",
 		ParentItemID: ExecutionDispatchParentItemID,
-		Payload:      json.RawMessage(`{"phase":"resume","physicalRunID":"other-physical-run"}`),
+		Payload:      json.RawMessage(`{"phase":"handoff-start","physicalRunID":"other-physical-run"}`),
 	}
 	canonical := Item{
 		ID: stableID("hdispatchdone", grant.ID), TurnID: turnID, Seq: 2,
 		Kind: ItemDiagnostic, Status: ItemCompleted,
 		InvocationID: grant.InvocationID, RunID: grant.RunID,
 		ParentItemID: grant.ID,
-		Payload:      json.RawMessage(`{"boundary":"physical_dispatch_returned"}`),
+		Payload:      json.RawMessage(`{"boundary":"handoff_start_returned"}`),
 	}
 	contradictory := canonical
 	contradictory.ID = "historical_other_turn_receipt"
@@ -70,7 +70,7 @@ func FuzzGlobalPhysicalCancellationScope(f *testing.F) {
 			Kind: ItemDiagnostic, Status: ItemStarted,
 			InvocationID: "owner-a", RunID: "run-a",
 			ParentItemID: ExecutionDispatchParentItemID,
-			Payload:      json.RawMessage(`{"phase":"resume","physicalRunID":"run-a"}`),
+			Payload:      json.RawMessage(`{"phase":"handoff-start","physicalRunID":"run-a"}`),
 		}
 		store.items[tid] = []Item{grant}
 		receipts := []Item{}
@@ -80,7 +80,7 @@ func FuzzGlobalPhysicalCancellationScope(f *testing.F) {
 				Kind: ItemDiagnostic, Status: ItemCompleted,
 				InvocationID: grant.InvocationID, RunID: grant.RunID,
 				ParentItemID: grant.ID,
-				Payload:      json.RawMessage(`{"boundary":"physical_dispatch_returned"}`),
+				Payload:      json.RawMessage(`{"boundary":"handoff_start_returned"}`),
 			}
 			store.items[tid] = append(store.items[tid], canonical)
 			receipts = append(receipts, canonical)

@@ -25,12 +25,12 @@ func TestRealPostgresControlNoEffectCannotGrantSecondPhysicalAttempt(t *testing.
 		t.Fatalf("Invocation: fresh=%t err=%v", fresh, err)
 	}
 	control := harness.Item{ID: "pg-original-control", TurnID: turn.ID, InvocationID: owner.ID, RunID: owner.ExecutionRefID, Kind: harness.ItemDiagnostic, Status: harness.ItemStarted, ParentItemID: harness.ExecutionDispatchParentItemID, Payload: json.RawMessage(`{"phase":"resolve-approval","physicalRunID":"` + owner.ExecutionRefID + `"}`), CreatedAt: now, UpdatedAt: now}
-	if _, fresh, err := first.AppendItem(t.Context(), control); err != nil || !fresh {
-		t.Fatalf("Control grant: fresh=%t err=%v", fresh, err)
+	if _, fresh, err := first.AppendItem(t.Context(), control); !errors.Is(err, harness.ErrConflict) || fresh {
+		t.Fatalf("retired Control grant: fresh=%t err=%v", fresh, err)
 	}
 	receipt := harness.Item{ID: sqlProofFactID("hdispatchdone", control.ID), TurnID: turn.ID, InvocationID: owner.ID, RunID: owner.ExecutionRefID, Kind: harness.ItemDiagnostic, Status: harness.ItemCompleted, ParentItemID: control.ID, Payload: json.RawMessage(`{"boundary":"native_agent_control_no_effect"}`), CreatedAt: now, UpdatedAt: now}
-	if _, fresh, err := first.AppendItem(t.Context(), receipt); err != nil || !fresh {
-		t.Fatalf("Control no-effect: fresh=%t err=%v", fresh, err)
+	if _, fresh, err := first.AppendItem(t.Context(), receipt); !errors.Is(err, harness.ErrConflict) || fresh {
+		t.Fatalf("retired Control no-effect: fresh=%t err=%v", fresh, err)
 	}
 	failed := owner
 	failed.Status = harness.InvocationFailed
@@ -76,12 +76,12 @@ func TestRealPostgresEffectfulOriginalStartAndControlNoEffectCannotGrantRetry(t 
 	}
 	for _, phase := range []struct{ id, operation, boundary string }{{"effectful-original-start", "start", "physical_dispatch_returned"}, {"later-harmless-control", "resolve-approval", "native_agent_control_no_effect"}} {
 		grant := harness.Item{ID: phase.id, TurnID: turn.ID, InvocationID: owner.ID, RunID: owner.ExecutionRefID, Kind: harness.ItemDiagnostic, Status: harness.ItemStarted, ParentItemID: harness.ExecutionDispatchParentItemID, Payload: json.RawMessage(`{"phase":"` + phase.operation + `","physicalRunID":"` + owner.ExecutionRefID + `"}`), CreatedAt: now, UpdatedAt: now}
-		if _, fresh, err := first.AppendItem(t.Context(), grant); err != nil || !fresh {
-			t.Fatalf("grant %s: fresh=%t err=%v", phase.operation, fresh, err)
+		if _, fresh, err := first.AppendItem(t.Context(), grant); !errors.Is(err, harness.ErrConflict) || fresh {
+			t.Fatalf("retired grant %s: fresh=%t err=%v", phase.operation, fresh, err)
 		}
 		receipt := harness.Item{ID: sqlProofFactID("hdispatchdone", grant.ID), TurnID: turn.ID, InvocationID: owner.ID, RunID: owner.ExecutionRefID, Kind: harness.ItemDiagnostic, Status: harness.ItemCompleted, ParentItemID: grant.ID, Payload: json.RawMessage(`{"boundary":"` + phase.boundary + `"}`), CreatedAt: now, UpdatedAt: now}
-		if _, fresh, err := first.AppendItem(t.Context(), receipt); err != nil || !fresh {
-			t.Fatalf("receipt %s: fresh=%t err=%v", phase.boundary, fresh, err)
+		if _, fresh, err := first.AppendItem(t.Context(), receipt); !errors.Is(err, harness.ErrConflict) || fresh {
+			t.Fatalf("retired receipt %s: fresh=%t err=%v", phase.boundary, fresh, err)
 		}
 	}
 	failed := owner

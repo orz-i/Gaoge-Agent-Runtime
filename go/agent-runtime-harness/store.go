@@ -119,19 +119,13 @@ type Store interface {
 	CommitContextCheckpoint(context.Context, ContextCheckpointCommit) (Turn, error)
 	PutContextArtifact(context.Context, runtimecontext.Artifact) (runtimecontext.Artifact, bool, error)
 	GetContextArtifact(context.Context, string) (runtimecontext.Artifact, error)
-	// AppendItem is an execution-authority boundary for diagnostic Items:
+	// AppendItem retains the external-effect boundary for diagnostic Items:
 	// a fresh ExecutionDispatchParentItemID grant MUST atomically reject
 	// active cancellation intents, terminal Turn/Invocation owners, and
 	// unfinished grants for the same Invocation. A cancellation-intent
 	// insertion MUST serialize against these grants on the same Turn lock.
 	// Runner-bound cancellation admission MUST also recheck its exact immutable
 	// Root/target Attempt in that same critical section (CancellationAttemptForStore).
-	// Captured native approval dispatches additionally require the exact
-	// original waiting request and no decision at fresh admission. On
-	// completion, the Store verifies ValidOriginalApprovalSettlement and
-	// uses PlanOriginalApprovalSettlement under the same Turn lock to
-	// atomically append the decision (unless already exact) and receipt.
-	// Managed closure uses the same reducer with its opaque closure proof.
 	// Custom Stores must implement the hard-cut semantics; a loose
 	// append-only implementation is no longer a safe execution Store.
 	AppendItem(context.Context, Item) (Item, bool, error)

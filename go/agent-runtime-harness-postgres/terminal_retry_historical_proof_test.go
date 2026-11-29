@@ -9,6 +9,7 @@ import (
 	"time"
 
 	harness "github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-harness"
+	harnesspostgres "github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-harness-postgres"
 )
 
 func TestSQLRetryRejectsHistoricalControlOnlyFailedWithoutOriginalStart(t *testing.T) {
@@ -43,8 +44,8 @@ func TestSQLRetryRejectsHistoricalControlOnlyFailedWithoutOriginalStart(t *testi
 		Payload:      json.RawMessage(`{"phase":"resolve-approval","physicalRunID":"` + owner.ExecutionRefID + `"}`),
 		CreatedAt:    now, UpdatedAt: now,
 	}
-	if _, fresh, err := store.AppendItem(t.Context(), grant); err != nil || !fresh {
-		t.Fatalf("grant: fresh=%t err=%v", fresh, err)
+	if _, fresh, err := store.AppendItem(t.Context(), grant); !errors.Is(err, harness.ErrConflict) || fresh {
+		t.Fatalf("retired grant: fresh=%t err=%v", fresh, err)
 	}
 	receipt := harness.Item{
 		ID: sqlProofFactID("hdispatchdone", grant.ID), TurnID: turn.ID,
@@ -54,8 +55,8 @@ func TestSQLRetryRejectsHistoricalControlOnlyFailedWithoutOriginalStart(t *testi
 		Payload:      json.RawMessage(`{"boundary":"native_agent_control_no_effect"}`),
 		CreatedAt:    now, UpdatedAt: now,
 	}
-	if _, fresh, err := store.AppendItem(t.Context(), receipt); err != nil || !fresh {
-		t.Fatalf("Control completion: fresh=%t err=%v", fresh, err)
+	if _, fresh, err := store.AppendItem(t.Context(), receipt); !errors.Is(err, harness.ErrConflict) || fresh {
+		t.Fatalf("retired Control completion: fresh=%t err=%v", fresh, err)
 	}
 	// A privileged fault injector mimics a historical row committed by
 	// a pre-hard-cut Store with an overbroad no-effect terminal predicate.
@@ -140,9 +141,28 @@ func TestSQLRetryRejectsHistoricalEffectfulStartPlusHarmlessControl(t *testing.T
 		CreatedAt:    now, UpdatedAt: now,
 	}
 	for _, fact := range []harness.Item{start, started, control, noEffect} {
-		if _, fresh, err := store.AppendItem(t.Context(), fact); err != nil || !fresh {
-			t.Fatalf("original fact %s: fresh=%t err=%v", fact.ID, fresh, err)
+		if _, fresh, err := store.AppendItem(t.Context(), fact); !errors.Is(err, harness.ErrConflict) || fresh {
+			t.Fatalf("retired fact %s: fresh=%t err=%v", fact.ID, fresh, err)
 		}
+	}
+	// Historical retired wire must also reject the entire SQL profile before
+	// migration or reopening, without deleting the original evidence.
+	for seq, fact := range []harness.Item{start, started, control, noEffect} {
+		if err := db.Exec(`INSERT INTO agent_harness_items
+			(id,turn_id,seq,kind,status,run_id,invocation_id,parent_item_id,payload_json,created_at,updated_at)
+			VALUES(?,?,?,?,?,?,?,?,?,?,?)`, fact.ID, fact.TurnID, seq+1, string(fact.Kind), string(fact.Status), fact.RunID, fact.InvocationID, fact.ParentItemID, string(fact.Payload), now, now).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := harnesspostgres.New(db); !errors.Is(err, harness.ErrConflict) {
+		t.Fatalf("retired native dispatch profile reopened: %v", err)
+	}
+	if err := harnesspostgres.Migrate(db); !errors.Is(err, harness.ErrConflict) {
+		t.Fatalf("retired native dispatch profile migrated: %v", err)
+	}
+	var count int64
+	if err := db.Table("agent_harness_items").Where("turn_id = ?", turn.ID).Count(&count).Error; err != nil || count != 4 {
+		t.Fatalf("retired profile evidence changed: %d %v", count, err)
 	}
 	// Historical fault injection bypasses the corrected terminal CAS.
 	if err := db.Exec("UPDATE agent_harness_invocations SET status = ?, revision = revision + 1 WHERE id = ?",

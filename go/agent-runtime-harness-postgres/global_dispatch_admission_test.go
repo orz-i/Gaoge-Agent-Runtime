@@ -10,158 +10,121 @@ import (
 
 	harness "github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-harness"
 	harnesspostgres "github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-harness-postgres"
+	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-harness/conformance"
+	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/runrelation"
 	"gorm.io/gorm"
 )
 
-// The same globally unique physical grant and malformed historical sibling
-// are exercised against real SQL Store admission, not only the Application
-// read-only recovery endpoint. No custom test Store implementation is used.
+type externalAdmissionFixture struct {
+	harness.Store
+	relations *runrelation.Registry
+}
+
+func (s *externalAdmissionFixture) setGenerationRelations(r *runrelation.Registry) { s.relations = r }
+
+// Original native observations authorize terminal/retry; the independent
+// external Handoff grant still fences every consumer on global corruption.
 func pr103SQLGlobalPhysicalAdmission(t *testing.T, db *gorm.DB, operation string, corrupted bool) {
 	t.Helper()
 	store := pr103SQLBacking(t, db)
-	runtime := pr103SQLRuntime(t)
-	turnID, _ := pr103SQLSeedRootAgent(t, store, runtime)
-	root, err := store.GetInvocation(t.Context(), nativeSQLRootID(t, store, turnID))
-	if err != nil {
+	fixture := &externalAdmissionFixture{Store: store}
+	r, _, _, _, req := newGenerationHarnessBackend(t, "memory", &generationModel{continueFirst: true}, func(generationStore) generationStore { return fixture })
+	req.Config.SharedBudget = nil
+	first, err := r.StartAgentTurn(t.Context(), req)
+	root, ok := harness.TopLevelInvocation(first)
+	if err != nil || !ok || first.Turn.Status != harness.TurnRunning {
+		t.Fatalf("original native root: %+v %v", first.Turn, err)
+	}
+	child := conformance.ExternalHandoffInvocation(t, store, root, "sql-global-external")
+	if _, err := fixture.relations.Ensure(t.Context(), runrelation.Draft{ParentRunID: root.ExecutionRefID, ChildRunID: child.ExecutionRefID, Kind: runrelation.KindDelegation, OwnerNodeID: "sql-global-external"}); err != nil {
 		t.Fatal(err)
 	}
 	now := time.Now().UTC()
-	phase, boundary := "start", "physical_dispatch_rejected"
-	if operation == "new-physical-grant" {
-		phase, boundary = "resume", "physical_dispatch_returned"
-	}
-	id := "hdispatch_original_store_global_admission"
-	payload, err := json.Marshal(struct {
-		Phase         string `json:"phase"`
-		PhysicalRunID string `json:"physicalRunID"`
-	}{phase, root.ExecutionRefID})
-	if err != nil {
-		t.Fatal(err)
-	}
 	grant, created, err := store.AppendItem(t.Context(), harness.Item{
-		ID: id, TurnID: turnID, Kind: harness.ItemDiagnostic,
-		Status: harness.ItemStarted, InvocationID: root.ID,
-		RunID: root.ExecutionRefID, ParentItemID: harness.ExecutionDispatchParentItemID,
-		Payload: payload, CreatedAt: now, UpdatedAt: now,
+		ID: "hdispatch_original_store_global_admission", TurnID: root.TurnID,
+		Kind: harness.ItemDiagnostic, Status: harness.ItemStarted,
+		InvocationID: child.ID, RunID: child.ExecutionRefID,
+		ParentItemID: harness.ExecutionDispatchParentItemID,
+		Payload:      json.RawMessage(`{"phase":"handoff-start","physicalRunID":"` + child.ExecutionRefID + `"}`), CreatedAt: now, UpdatedAt: now,
 	})
 	if err != nil || !created {
-		t.Fatalf("original physical grant: created=%v err=%v", created, err)
+		t.Fatalf("original external grant: created=%v err=%v", created, err)
 	}
 	_, created, err = store.AppendItem(t.Context(), harness.Item{
-		ID: sqlProofFactID("hdispatchdone", id), TurnID: turnID,
+		ID: sqlProofFactID("hdispatchdone", grant.ID), TurnID: root.TurnID,
 		Kind: harness.ItemDiagnostic, Status: harness.ItemCompleted,
-		InvocationID: root.ID, RunID: root.ExecutionRefID,
-		ParentItemID: grant.ID,
-		Payload:      json.RawMessage(`{"boundary":"` + boundary + `"}`),
-		CreatedAt:    now, UpdatedAt: now,
+		InvocationID: child.ID, RunID: child.ExecutionRefID, ParentItemID: grant.ID,
+		Payload: json.RawMessage(`{"boundary":"physical_dispatch_rejected"}`), CreatedAt: now, UpdatedAt: now,
 	})
 	if err != nil || !created {
-		t.Fatalf("original physical completion: created=%v err=%v", created, err)
+		t.Fatalf("external pre-send rejection: created=%v err=%v", created, err)
 	}
 	complete, err := store.ListItemChildren(t.Context(), grant.ID, harness.ItemChildProofAll)
-	if err != nil || len(complete) != 1 {
-		t.Fatalf("original complete dispatch receipt: count=%d err=%v", len(complete), err)
+	if boundary, valid := harness.VerifiedExecutionDispatchReceipt(grant, complete); err != nil || !valid || boundary != "physical_dispatch_rejected" {
+		t.Fatalf("canonical external receipt: %q %v %v", boundary, valid, err)
 	}
-	if got, ok := harness.VerifiedExecutionDispatchReceipt(grant, complete); !ok || got != boundary {
-		t.Fatalf("original valid physical receipt: boundary=%s ok=%v", got, ok)
-	}
-
-	// Ensure terminal preconditions were established while original evidence
-	// was still complete, so any later denial isolates the historical
-	// contradictory global child rather than an unrelated status error.
-	switch operation {
-	case "retry":
-		fallthrough
-	case "terminal-turn":
-		failed := root
-		failed.Status = harness.InvocationFailed
-		failed.UpdatedAt = now.Add(time.Second)
-		failed, err = store.UpdateInvocation(t.Context(), failed, failed.Revision)
-		if err != nil {
-			t.Fatalf("baseline original no-effect terminal Invocation: %v", err)
-		}
-		root = failed
-		if operation == "retry" {
-			turn, turnErr := store.GetTurn(t.Context(), turnID)
-			if turnErr != nil {
-				t.Fatal(turnErr)
-			}
-			turn.Status = harness.TurnFailed
-			turn.UpdatedAt = now.Add(time.Second)
-			if _, err = store.UpdateTurn(t.Context(), turn, turn.Revision); err != nil {
-				t.Fatalf("baseline terminal Turn before Retry: %v", err)
-			}
+	if operation == "retry" {
+		stopped, err := r.Cancel(t.Context(), root.TurnID, "close native original")
+		if err != nil || stopped.Turn.Status != harness.TurnCancelled {
+			t.Fatalf("baseline native terminal projection: %+v %v", stopped.Turn, err)
 		}
 	}
 	if corrupted {
-		// Direct DB insert simulates an older/malformed persisted row.
-		// Normal Store.AppendItem would correctly refuse its foreign Turn
-		// and mismatched owner; these are historical integrity tests.
-		if err = db.Exec(`INSERT INTO agent_harness_items
+		if err := db.Exec(`INSERT INTO agent_harness_items
 			(id,turn_id,seq,kind,status,run_id,invocation_id,parent_item_id,payload_json,created_at,updated_at)
 			VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
 			"legacy_other_turn_second_physical_receipt", "legacy-foreign-turn", 2,
-			string(harness.ItemArtifact), string(harness.ItemCompleted),
-			"other-run", "other-invocation", grant.ID, "{}", now, now,
-		).Error; err != nil {
-			t.Fatalf("insert historical conflicting physical receipt: %v", err)
+			string(harness.ItemArtifact), string(harness.ItemCompleted), "other-run", "other-invocation", grant.ID, "{}", now, now).Error; err != nil {
+			t.Fatal(err)
 		}
-		if two, readErr := store.ListItemChildren(t.Context(), grant.ID, harness.ItemChildProofAll); readErr != nil || len(two) != 2 {
-			t.Fatalf("global physical parent index hid historical sibling: count=%d err=%v", len(two), readErr)
+		complete, err := store.ListItemChildren(t.Context(), grant.ID, harness.ItemChildProofAll)
+		if err != nil || len(complete) != 2 {
+			t.Fatalf("global parent index hid foreign sibling: %d %v", len(complete), err)
+		}
+		if _, valid := harness.VerifiedExecutionDispatchReceipt(grant, complete); valid {
+			t.Fatal("foreign sibling settled the actual external grant")
 		}
 	}
-
-	expectDenied := corrupted
 	switch operation {
-	case "retry":
-		next, rotateErr := store.RetryInvocation(t.Context(), root.ID, root.Revision, "next-sql-attempt-run", now.Add(time.Minute))
-		if expectDenied {
-			if !errors.Is(rotateErr, harness.ErrConflict) || next.ID != "" {
-				t.Fatalf("SQL Retry accepted globally contradictory original receipt: next=%+v err=%v", next, rotateErr)
-			}
-		} else if rotateErr != nil || next.Attempt != root.Attempt+1 {
-			t.Fatalf("valid original receipt unexpectedly blocked SQL Retry: next=%+v err=%v", next, rotateErr)
-		}
 	case "new-physical-grant":
-		_, fresh, grantErr := store.AppendItem(t.Context(), harness.Item{
-			ID: "hdispatch_next_sql_parent_resume", TurnID: turnID,
-			Kind: harness.ItemDiagnostic, Status: harness.ItemStarted,
-			InvocationID: root.ID, RunID: root.ExecutionRefID,
-			ParentItemID: harness.ExecutionDispatchParentItemID,
-			Payload:      json.RawMessage(`{"phase":"resume","physicalRunID":"parent-agent-run"}`),
-			CreatedAt:    now, UpdatedAt: now,
-		})
-		if expectDenied {
-			if !errors.Is(grantErr, harness.ErrConflict) || fresh {
-				t.Fatalf("SQL admitted new grant with conflicting old physical receipt: fresh=%v err=%v", fresh, grantErr)
+		next := grant
+		next.ID = "hdispatch_next_external_start"
+		_, fresh, err := store.AppendItem(t.Context(), next)
+		if corrupted {
+			if !errors.Is(err, harness.ErrConflict) || fresh {
+				t.Fatalf("contradiction allowed external send: fresh=%v err=%v", fresh, err)
 			}
-		} else if grantErr != nil || !fresh {
-			t.Fatalf("SQL rejected valid second physical segment: fresh=%v err=%v", fresh, grantErr)
+		} else if err != nil || !fresh {
+			t.Fatalf("exact pre-send rejection did not reopen external admission: fresh=%v err=%v", fresh, err)
 		}
-	case "terminal-invocation":
-		next := root
-		next.Status = harness.InvocationFailed
-		next.UpdatedAt = now.Add(time.Second)
-		_, updateErr := store.UpdateInvocation(t.Context(), next, next.Revision)
-		if expectDenied && !errors.Is(updateErr, harness.ErrConflict) {
-			t.Fatalf("SQL terminal Invocation ignored conflicting original effect: %v", updateErr)
+	case "retry":
+		next, err := r.RetryInvocation(t.Context(), root.ID)
+		if corrupted {
+			if !errors.Is(err, harness.ErrConflict) {
+				t.Fatalf("Retry ignored global external contradiction: %v", err)
+			}
+			unchanged, e := store.GetInvocation(t.Context(), root.ID)
+			if e != nil || unchanged.Attempt != root.Attempt || unchanged.ExecutionRefID != root.ExecutionRefID {
+				t.Fatalf("rejected Retry rotated original: %+v %v", unchanged, e)
+			}
+		} else {
+			retried, ok := harness.TopLevelInvocation(next)
+			if err != nil || !ok || retried.Attempt != root.Attempt+1 || retried.ExecutionRefID == root.ExecutionRefID {
+				t.Fatalf("verified native Retry denied: %+v %v", retried, err)
+			}
 		}
-		if !expectDenied && updateErr != nil {
-			t.Fatalf("baseline SQL terminal Invocation refused valid original no-effect: %v", updateErr)
-		}
-	case "terminal-turn":
-		turn, turnErr := store.GetTurn(t.Context(), turnID)
-		if turnErr != nil {
-			t.Fatal(turnErr)
-		}
-		turn.Status = harness.TurnFailed
-		turn.UpdatedAt = now.Add(time.Second)
-		_, updateErr := store.UpdateTurn(t.Context(), turn, turn.Revision)
-		if expectDenied && !errors.Is(updateErr, harness.ErrConflict) {
-			t.Fatalf("SQL terminal Turn ignored conflicting original effect: %v", updateErr)
-		}
-		if !expectDenied && updateErr != nil {
-			t.Fatalf("baseline SQL terminal Turn refused valid original no-effect: %v", updateErr)
+	case "terminal-invocation", "terminal-turn":
+		next, err := r.Cancel(t.Context(), root.TurnID, "native terminal projection")
+		if corrupted {
+			if !errors.Is(err, harness.ErrConflict) {
+				t.Fatalf("native projection ignored global external contradiction: %v", err)
+			}
+			turn, e := store.GetTurn(t.Context(), root.TurnID)
+			if e != nil || turn.Status == harness.TurnCancelled {
+				t.Fatalf("contradictory external effect disappeared from terminal Turn: %+v %v", turn, e)
+			}
+		} else if err != nil || next.Turn.Status != harness.TurnCancelled {
+			t.Fatalf("verified native terminal projection denied: %+v %v", next.Turn, err)
 		}
 	default:
 		t.Fatalf("unknown physical admission operation %q", operation)

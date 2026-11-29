@@ -45,24 +45,6 @@ func (s *MemoryStore) VerifyManagedOriginalDispatch(ctx context.Context, b kerne
 	return s.readManagedOriginalLocked(b)
 }
 
-// planOriginalApprovalLocked reads all globally indexed children. An
-// occupied canonical decision ID under a different parent cannot be adopted.
-func (s *MemoryStore) planOriginalApprovalLocked(grant, receipt Item) (Item, bool, error) {
-	parent, ok := OriginalApprovalRequestID(grant)
-	if !ok {
-		return Item{}, false, nil
-	}
-	decision, insert, err := PlanOriginalApprovalSettlement(grant, receipt, s.itemIDs[parent], s.itemChildren[parent])
-	if err != nil {
-		return Item{}, false, err
-	}
-	if insert {
-		if _, exists := s.itemIDs[decision.ID]; exists {
-			return Item{}, false, ErrConflict
-		}
-	}
-	return decision, insert, nil
-}
 func (s *MemoryStore) appendSettlementItemLocked(item Item) {
 	item = cloneItem(item)
 	s.items[item.TurnID] = append(s.items[item.TurnID], item)

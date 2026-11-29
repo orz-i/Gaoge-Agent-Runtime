@@ -27,7 +27,7 @@ func isDispatchProvenNoEffect(err error) bool {
 	return ok
 }
 
-// ExecutionDispatchParentItemID marks a physical Feature Start/Resume grant.
+// ExecutionDispatchParentItemID marks only an external Handoff start grant.
 // New grants and cancellation intents serialize at the same existing Turn
 // Store boundary. An unfinished grant prevents a competing cancellation from
 // claiming it stopped the Feature; a cancelled Turn cannot admit a late grant.
@@ -58,90 +58,37 @@ func executionDispatchReceiptIndex(items []Item) map[string][]Item {
 	return byGrant
 }
 
-// The existing immutable physical grant carries the exact approval request.
-// Legacy two-field grants remain readable for ordinary return retirement.
-func executionDispatchFields(raw json.RawMessage) (map[string]string, bool) {
-	if fields, ok := authorityStringFields(raw, "phase", "physicalRunID"); ok {
-		return fields, true
-	}
-	fields, ok := authorityStringFields(raw, "phase", "physicalRunID", "checkpointID", "decision", "comment")
-	if !ok || (fields["phase"] != "resolve-approval" && fields["phase"] != "resolve-subtask-approval") {
-		return nil, false
-	}
-	a := kernel.ManagedApprovalDecision{CheckpointID: fields["checkpointID"], Decision: fields["decision"], Comment: fields["comment"]}
-	return fields, a.Valid()
-}
-func originalDispatchApproval(grant Item) (*kernel.ManagedApprovalDecision, bool) {
-	fields, ok := executionDispatchFields(grant.Payload)
-	if !ok || (fields["phase"] != "resolve-approval" && fields["phase"] != "resolve-subtask-approval") || fields["checkpointID"] == "" {
-		return nil, false
-	}
-	return &kernel.ManagedApprovalDecision{CheckpointID: fields["checkpointID"], Decision: fields["decision"], Comment: fields["comment"]}, true
-}
-
-// ValidExecutionDispatchGrantAdmission checks the exact original physical
-// phase before a Store has assigned its per-Turn Seq. Memory and SQL use this
-// same proof before committing a grant. A fabricated phase is not authority.
+// Only an original, explicitly external Handoff Start can create a Host
+// dispatch fact. First-party start/resume/approval/allowance use Runtime.
 func ValidExecutionDispatchGrantAdmission(grant Item) (string, bool) {
-	if grant.ID == "" || grant.Kind != ItemDiagnostic ||
-		grant.Status != ItemStarted || grant.ParentItemID != ExecutionDispatchParentItemID ||
+	if grant.ID == "" || grant.Kind != ItemDiagnostic || grant.Status != ItemStarted ||
+		grant.ParentItemID != ExecutionDispatchParentItemID ||
 		grant.TurnID == "" || grant.InvocationID == "" || grant.RunID == "" {
 		return "", false
 	}
-	original, ok := executionDispatchFields(grant.Payload)
-	if !ok || original["physicalRunID"] == "" {
+	fields, ok := authorityStringFields(grant.Payload, "phase", "physicalRunID")
+	if !ok || fields["phase"] != "handoff-start" || fields["physicalRunID"] != grant.RunID {
 		return "", false
 	}
-	phase := original["phase"]
-	switch phase {
-	case "start", "start-retry", "resume", "resolve-approval",
-		"grant-call-allowance", "handoff-start":
-		if original["physicalRunID"] == grant.RunID {
-			return phase, true
-		}
-	case "resolve-subtask-approval":
-		if original["checkpointID"] != "" && original["physicalRunID"] != grant.RunID {
-			return "", false
-		}
-		// These explicitly target a proven descendant Kernel Run, not
-		// necessarily the owning Harness Invocation's root Run. The
-		// final physical call separately checks the child association.
-		return phase, true
-	}
-	return "", false
+	return "handoff-start", true
 }
 
-// HostExecutionDispatchOwnerAllowed is evaluated under the original Turn
-// lock. Native Named Agent commands cannot elect Host execution authority.
+// A Host dispatch has no authority over a root or a native local child.
 func HostExecutionDispatchOwnerAllowed(owner Invocation) bool {
-	if !validInvocationStatus(owner.Status) || terminalInvocationStatus(owner.Status) {
+	if !validInvocationExecutionAuthority(owner) || terminalInvocationStatus(owner.Status) ||
+		!isHandoffDelegationInvocation(owner) {
 		return false
 	}
-	if owner.ParentItemID != "" && (isHandoffDelegationInvocation(owner) || strings.HasPrefix(owner.ParentItemID, "hid_")) {
-		d, err := decodeFrozenHandoffDelegation(owner.Input)
-		return err == nil && !d.NativeLocal
-	}
-	return true
+	d, err := decodeFrozenHandoffDelegation(owner.Input)
+	return err == nil && !d.NativeLocal && d.ChildRunID == owner.ExecutionRefID
 }
 
-// ValidateHostExecutionDispatchOwner checks both the elected owner and any
-// separately targeted subtask. The original Turn lock covers both reads.
-func ValidateHostExecutionDispatchOwner(grant Item, owner Invocation, status TurnStatus, lookup func(string) (Invocation, error)) error {
-	if !validTurnStatus(status) || terminalTurnStatus(status) || owner.ID != grant.InvocationID || owner.TurnID != grant.TurnID || owner.ExecutionRefID != grant.RunID || !HostExecutionDispatchOwnerAllowed(owner) {
+func ValidateHostExecutionDispatchOwner(grant Item, owner Invocation, status TurnStatus) error {
+	if _, valid := ValidExecutionDispatchGrantAdmission(grant); !valid ||
+		!validTurnStatus(status) || terminalTurnStatus(status) ||
+		owner.ID != grant.InvocationID || owner.TurnID != grant.TurnID ||
+		owner.ExecutionRefID != grant.RunID || !HostExecutionDispatchOwnerAllowed(owner) {
 		return ErrConflict
-	}
-	fields, valid := executionDispatchFields(grant.Payload)
-	if !valid {
-		return ErrConflict
-	}
-	if fields["phase"] == "resolve-subtask-approval" && fields["physicalRunID"] != grant.RunID {
-		target, err := lookup(fields["physicalRunID"])
-		if err != nil && !errors.Is(err, ErrNotFound) {
-			return err
-		}
-		if err == nil && !HostExecutionDispatchOwnerAllowed(target) {
-			return ErrConflict
-		}
 	}
 	return nil
 }
@@ -161,7 +108,7 @@ func VerifiedExecutionDispatchGrant(grant Item) (string, bool) {
 // committed later in the same Turn with the exact Invocation and Run owner.
 // A foreign/unknown/contradictory completion is NOT a settlement.
 func VerifiedExecutionDispatchReceipt(grant Item, receipts []Item) (string, bool) {
-	phase, validGrant := VerifiedExecutionDispatchGrant(grant)
+	_, validGrant := VerifiedExecutionDispatchGrant(grant)
 	if !validGrant {
 		return "", false
 	}
@@ -186,39 +133,8 @@ func VerifiedExecutionDispatchReceipt(grant Item, receipts []Item) (string, bool
 		return "", false
 	}
 	switch payload["boundary"] {
-	case "physical_dispatch_rejected":
+	case "physical_dispatch_rejected", "handoff_start_returned":
 		return payload["boundary"], true
-	case "physical_dispatch_returned":
-		// Handoff may dispatch to a separate child Runtime. Only the
-		// Handoff-specific observed return can settle that original grant;
-		// a local Kernel snapshot is not remote-execution evidence.
-		if phase != "handoff-start" {
-			return payload["boundary"], true
-		}
-	case "native_agent_start_no_effect":
-		if phase == "start" || phase == "start-retry" || phase == "handoff-start" {
-			return payload["boundary"], true
-		}
-	case "native_agent_callback_not_entered":
-		// Unlike pre-Create rejection, the native Run exists. Only an
-		// original Agent call with acknowledged no-entry may close this.
-		if phase == "start" || phase == "start-retry" || phase == "resume" ||
-			phase == "resolve-approval" || phase == "resolve-subtask-approval" {
-			return payload["boundary"], true
-		}
-	case approvalNotAppliedBoundary:
-		if _, ok := originalDispatchApproval(grant); ok {
-			return payload["boundary"], true
-		}
-	case "native_agent_control_no_effect":
-		if phase == "resolve-approval" || phase == "resolve-subtask-approval" ||
-			phase == "grant-call-allowance" {
-			return payload["boundary"], true
-		}
-	case "handoff_start_returned":
-		if phase == "handoff-start" {
-			return payload["boundary"], true
-		}
 	}
 	return "", false
 }
@@ -228,8 +144,7 @@ func VerifiedExecutionDispatchReceipt(grant Item, receipts []Item) (string, bool
 // may retry a definitive rejection, never an actually returned Start.
 func ExecutionDispatchBlocksAdmission(grant Item, receipts []Item, requestedPhase string) bool {
 	boundary, settled := VerifiedExecutionDispatchReceipt(grant, receipts)
-	phase, _ := VerifiedExecutionDispatchGrant(grant)
-	return !settled || requestedPhase == "handoff-start" && (phase != requestedPhase || boundary != "physical_dispatch_rejected" && boundary != "native_agent_start_no_effect")
+	return !settled || requestedPhase == "handoff-start" && boundary != "physical_dispatch_rejected"
 }
 func PendingExecutionDispatch(items []Item, invocationID string) bool {
 	return executionDispatchAdmissionBlocked(items, invocationID, "")
@@ -262,25 +177,12 @@ func (runner *Runner) pendingExecutionDispatch(
 		if _, done := VerifiedExecutionDispatchReceipt(item, receipts[item.ID]); done {
 			continue
 		}
-		var phase struct {
-			Phase         string `json:"phase"`
-			PhysicalRunID string `json:"physicalRunID"`
-		}
-		if json.Unmarshal(item.Payload, &phase) != nil {
-			return false, ErrConflict
-		}
 		if targets != nil {
 			_, matchedOwner := targets[item.InvocationID]
-			_, matchedRun := targetRuns[phase.PhysicalRunID]
-			if !matchedOwner && (phase.PhysicalRunID == "" || !matchedRun) {
+			_, matchedRun := targetRuns[item.RunID]
+			if !matchedOwner && !matchedRun {
 				continue
 			}
-		}
-		// A foreign Invocation's malformed receipt must not veto a
-		// disjoint targeted cancellation. After the original scope is
-		// established, a contradictory receipt blocks any settlement.
-		if len(receipts[item.ID]) != 0 {
-			return true, nil
 		}
 		return true, nil
 	}
@@ -328,19 +230,13 @@ func nativeDispatchOperation(phase string) plugin.RunOperation {
 // the Store; the frozen root/ancestor Attempt check happens after the grant,
 // before calling any physical executor. A failed pre-effect check settles the
 // grant as definitive no-effect, without ever invoking the executor.
-func (runner *Runner) beginPhysicalInvocationDispatch(
-	ctx context.Context, invocation Invocation, phase, physicalRunID string,
-) (Item, error) {
+func (runner *Runner) beginExternalHandoff(ctx context.Context, invocation Invocation) (Item, error) {
 	if runner == nil || runner.store == nil || runner.runtime == nil || runner.clock == nil ||
-		strings.TrimSpace(invocation.ID) == "" || invocation.TurnID == "" ||
-		invocation.ExecutionRefID == "" || strings.TrimSpace(physicalRunID) == "" {
+		!HostExecutionDispatchOwnerAllowed(invocation) {
 		return Item{}, ErrInvalidRequest
 	}
-	switch phase {
-	case "resume", "resolve-approval", "resolve-subtask-approval", "grant-call-allowance", "handoff-start":
-		if err := runner.requireInvocationRootModelOutputCeiling(ctx, invocation); err != nil {
-			return Item{}, err
-		}
+	if err := runner.requireInvocationRootModelOutputCeiling(ctx, invocation); err != nil {
+		return Item{}, err
 	}
 	identifier, err := runner.runtime.NewID("dispatch")
 	if err != nil {
@@ -349,7 +245,7 @@ func (runner *Runner) beginPhysicalInvocationDispatch(
 	payload, err := json.Marshal(struct {
 		Phase         string `json:"phase"`
 		PhysicalRunID string `json:"physicalRunID,omitempty"`
-	}{Phase: phase, PhysicalRunID: physicalRunID})
+	}{Phase: "handoff-start", PhysicalRunID: invocation.ExecutionRefID})
 	if err != nil {
 		return Item{}, err
 	}
@@ -406,10 +302,6 @@ func (runner *Runner) finishPhysicalDispatchGrant(ctx context.Context, grant Ite
 	// The caller may have disconnected while the physical Feature returned.
 	settlementCtx, stopSettlement := cancellationSettlementContext(ctx)
 	defer stopSettlement()
-	settlementCtx, boundary, err := runner.qualifyApprovalSettlement(settlementCtx, grant, boundary)
-	if err != nil {
-		return err
-	}
 	now := runner.clock.Now().UTC()
 	payload, err := json.Marshal(struct {
 		Boundary string `json:"boundary"`
@@ -417,18 +309,9 @@ func (runner *Runner) finishPhysicalDispatchGrant(ctx context.Context, grant Ite
 	if err != nil {
 		return err
 	}
-	_, fresh, err := runner.store.AppendItem(settlementCtx, Item{
+	_, _, err = runner.store.AppendItem(settlementCtx, Item{
 		ID: stableID("hdispatchdone", grant.ID), TurnID: grant.TurnID, InvocationID: grant.InvocationID, RunID: grant.RunID,
 		Kind: ItemDiagnostic, Status: ItemCompleted, ParentItemID: grant.ID, Payload: payload, CreatedAt: now, UpdatedAt: now,
 	})
-	if err == nil && fresh && boundary == "physical_dispatch_returned" && runner.turnFeed != nil {
-		if a, ok := originalDispatchApproval(grant); ok {
-			// Durable projection was part of the Store transaction. The
-			// feed is only a live notification, not a second write.
-			if item, e := runner.store.GetItem(settlementCtx, stableID("hia", grant.TurnID, a.CheckpointID, "decision")); e == nil {
-				publishItemFact(settlementCtx, runner.turnFeed, item)
-			}
-		}
-	}
 	return errors.Join(err, settlementCtx.Err())
 }

@@ -13,6 +13,7 @@ import (
 
 	harness "github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-harness"
 	harnesspostgres "github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-harness-postgres"
+	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-harness/conformance"
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 )
@@ -116,11 +117,12 @@ func TestRealPostgresCancellationFenceAcrossConnections(t *testing.T) {
 	if _, fresh, err := second.CreateInvocation(t.Context(), late); err != nil || !fresh {
 		t.Fatalf("remote admission remained blocked after terminal fence: fresh=%v err=%v", fresh, err)
 	}
+	late = conformance.ExternalHandoffInvocation(t, second, invocation, "real-cancel-external")
 	dispatch := harness.Item{
 		ID: "pg_real_dispatch_first", TurnID: turn.ID, InvocationID: late.ID, RunID: late.ExecutionRefID,
 		Kind: harness.ItemDiagnostic, Status: harness.ItemStarted,
 		ParentItemID: harness.ExecutionDispatchParentItemID,
-		Payload:      json.RawMessage(`{"phase":"start","physicalRunID":"` + late.ExecutionRefID + `"}`),
+		Payload:      json.RawMessage(`{"phase":"handoff-start","physicalRunID":"` + late.ExecutionRefID + `"}`),
 		CreatedAt:    now, UpdatedAt: now,
 	}
 	if _, fresh, err := first.AppendItem(t.Context(), dispatch); err != nil || !fresh {
@@ -135,7 +137,7 @@ func TestRealPostgresCancellationFenceAcrossConnections(t *testing.T) {
 		ID: sqlProofFactID("hdispatchdone", dispatch.ID), TurnID: turn.ID,
 		InvocationID: late.ID, RunID: late.ExecutionRefID,
 		Kind: harness.ItemDiagnostic, Status: harness.ItemCompleted,
-		ParentItemID: dispatch.ID, Payload: json.RawMessage(`{"boundary":"physical_dispatch_returned"}`),
+		ParentItemID: dispatch.ID, Payload: json.RawMessage(`{"boundary":"physical_dispatch_rejected"}`),
 		CreatedAt: now, UpdatedAt: now,
 	}); err != nil {
 		t.Fatal(err)

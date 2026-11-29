@@ -34,7 +34,7 @@ func validateNativeBudgetBindings(ctx context.Context, q schemaQuery) error {
 	err := q.QueryRowContext(ctx, `
 		WITH members AS (
 			SELECT b.id AS scope, x.key AS run_id, COALESCE(json_extract(x.value,'$.parentRunID'),'') AS parent
-			FROM agent_harness_budgets b, json_each(b.payload_json,'$.runs') x
+			FROM agent_runtime_budgets b, json_each(b.payload_json,'$.runs') x
 		), runs AS (
 			SELECT run_id, kind, status,
 				COALESCE(json_extract(CAST(run_json AS TEXT),'$.budgetScopeID'),'') AS scope,

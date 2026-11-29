@@ -110,6 +110,6 @@ func verifiedTerminalHandoffProjection(root, child Invocation, items []Item) (It
 		return expected, terminalInvocationStatus(child.Status) && string(child.Status) == string(terminalPayload.Status) &&
 			startPayload.Execution != nil && terminalPayload.Execution != nil && !PendingExecutionDispatch(items, child.ID)
 	}
-	_, returned, valid := handoffDispatchHistory(items, child)
+	returned, valid := handoffDispatchHistory(items, child)
 	return expected, valid && returned == 1
 }

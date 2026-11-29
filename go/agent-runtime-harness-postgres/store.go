@@ -208,11 +208,7 @@ func (store *Store) UpdateInvocation(ctx context.Context, value harness.Invocati
 					if conversionErr != nil {
 						return conversionErr
 					}
-					noEffect, proofErr := originalNoEffectTerminalTx(tx, original)
-					if proofErr != nil {
-						return proofErr
-					}
-					if !harness.ValidInvocationTerminalTransitionWithEvidence(ctx, original, value, noEffect) {
+					if !harness.ValidInvocationTerminalTransition(ctx, original, value) {
 						return harness.ErrConflict
 					}
 					if value.Status == harness.InvocationCompleted || value.Status == harness.InvocationFailed {
@@ -805,6 +801,19 @@ func rejectRetiredHostExecutionFacts(db *gorm.DB) error {
 		if n != 0 {
 			return fmt.Errorf("%w: retired Host continuation facts", harness.ErrConflict)
 		}
+		// Retain old Profiles untouched; only external Handoff grants
+		// survive the cut. Reject retired command facts before writes.
+		phase := "json_extract(payload_json, '$.phase')"
+		if db.Name() == "postgres" {
+			phase = "payload_json::jsonb->>'phase'"
+		}
+		if err := db.Model(&itemRecord{}).Where("parent_item_id = ? AND COALESCE("+phase+", '') <> ?",
+			harness.ExecutionDispatchParentItemID, "handoff-start").Count(&n).Error; err != nil {
+			return err
+		}
+		if n != 0 {
+			return fmt.Errorf("%w: retired first-party Host dispatch facts", harness.ErrConflict)
+		}
 	}
 	return nil
 }
@@ -966,13 +975,7 @@ func (store *Store) UpdateTurn(ctx context.Context, value harness.Turn, expected
 				if !harness.ValidTurnTerminalDescendants(root, owners, handoffFacts) {
 					return harness.ErrConflict
 				}
-				noEffect, proofErr := originalNoEffectTerminalTx(tx, root)
-				if proofErr != nil {
-					return proofErr
-				}
-				if !harness.ValidTurnTerminalTransitionWithEvidence(
-					ctx, turnFromRecord(current), value, root, noEffect,
-				) {
+				if !harness.ValidTurnTerminalTransition(ctx, turnFromRecord(current), value, root) {
 					return harness.ErrConflict
 				}
 				// Host callback completion is a separate authority from
@@ -1571,11 +1574,6 @@ func appendItemTx(tx *gorm.DB, value harness.Item, outcome *itemAppendOutcome) e
 		return err
 	}
 	value.Seq = seq
-	if value.ParentItemID == harness.ExecutionDispatchParentItemID {
-		if err := checkOriginalApprovalAdmissionTx(tx, value); err != nil {
-			return err
-		}
-	}
 	if value.Kind == harness.ItemSubtask {
 		facts, err := cancellationEffectFactsTx(tx, value.TurnID)
 		if err != nil {
@@ -1596,33 +1594,6 @@ func appendItemTx(tx *gorm.DB, value harness.Item, outcome *itemAppendOutcome) e
 	}
 	if err := checkInteractionAuthorityAppendTx(tx, value); err != nil {
 		return err
-	}
-	if harness.IsExecutionDispatchCompletionID(value.ID) {
-		grant, found, err := findItem(tx, value.ParentItemID)
-		if err != nil {
-			return err
-		}
-		if !found || !harness.ValidOriginalApprovalSettlement(tx.Statement.Context, grant, value) {
-			return harness.ErrConflict
-		}
-		decision, insert, err := planOriginalApprovalTx(tx, grant, value)
-		if err != nil {
-			return err
-		}
-		if insert {
-			decision.Seq = value.Seq
-			row, err := itemToRecord(decision)
-			if err != nil {
-				return err
-			}
-			if err = tx.Create(&row).Error; err != nil {
-				return err
-			}
-			value.Seq, err = nextItemSeq(tx, value.TurnID)
-			if err != nil {
-				return err
-			}
-		}
 	}
 	record, err := itemToRecord(value)
 	if err != nil {

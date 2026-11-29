@@ -55,8 +55,8 @@ func TestTerminalNoEffectMustBeOriginalStartNotControlOrResume(t *testing.T) {
 					Payload:      json.RawMessage(`{"phase":"` + tc.phase + `","physicalRunID":"` + owner.ExecutionRefID + `"}`),
 					CreatedAt:    now, UpdatedAt: now,
 				}
-				if _, fresh, err := store.AppendItem(t.Context(), grant); err != nil || !fresh {
-					t.Fatalf("control grant: fresh=%t err=%v", fresh, err)
+				if _, fresh, err := store.AppendItem(t.Context(), grant); !errors.Is(err, harness.ErrConflict) || fresh {
+					t.Fatalf("retired control grant: fresh=%t err=%v", fresh, err)
 				}
 				done := harness.Item{
 					ID: sqlProofFactID("hdispatchdone", grant.ID), TurnID: turn.ID,
@@ -66,15 +66,15 @@ func TestTerminalNoEffectMustBeOriginalStartNotControlOrResume(t *testing.T) {
 					Payload:      json.RawMessage(`{"boundary":"` + tc.boundary + `"}`),
 					CreatedAt:    now, UpdatedAt: now,
 				}
-				if _, fresh, err := store.AppendItem(t.Context(), done); err != nil || !fresh {
-					t.Fatalf("valid control no-effect: fresh=%t err=%v", fresh, err)
+				if _, fresh, err := store.AppendItem(t.Context(), done); !errors.Is(err, harness.ErrConflict) || fresh {
+					t.Fatalf("retired control receipt: fresh=%t err=%v", fresh, err)
 				}
 				items, err := store.ListItems(t.Context(), turn.ID, 0, 25)
 				if err != nil {
 					t.Fatal(err)
 				}
-				if harness.VerifiedOriginalStartNoEffect(items, owner) {
-					t.Fatal("control or resume no-effect was promoted into original Start no-effect")
+				if harness.RetryOriginalOperationEvidenceValid(t.Context(), items, owner) {
+					t.Fatal("retired control or resume receipt granted Retry authority")
 				}
 				failed := owner
 				failed.Status = harness.InvocationFailed
@@ -95,6 +95,9 @@ func TestTerminalNoEffectMustBeOriginalStartNotControlOrResume(t *testing.T) {
 }
 
 func TestTerminalNoEffectStartBoundariesRemainPositive(t *testing.T) {
+	// Name retained for migration: retired Start wires now reject. Native
+	// positive terminal/retry behavior is covered by TestRootGenerationLifecycle
+	// and the NativeTransitionCommit conformance suite.
 	for name, create := range rootInvocationStores() {
 		for _, tc := range []struct{ phase, boundary string }{
 			{"start", "physical_dispatch_rejected"},
@@ -127,8 +130,8 @@ func TestTerminalNoEffectStartBoundariesRemainPositive(t *testing.T) {
 					ParentItemID: harness.ExecutionDispatchParentItemID,
 					Payload:      json.RawMessage(`{"phase":"` + tc.phase + `","physicalRunID":"` + owner.ExecutionRefID + `"}`),
 					CreatedAt:    now, UpdatedAt: now}
-				if _, fresh, err := store.AppendItem(t.Context(), grant); err != nil || !fresh {
-					t.Fatalf("grant: fresh=%t err=%v", fresh, err)
+				if _, fresh, err := store.AppendItem(t.Context(), grant); !errors.Is(err, harness.ErrConflict) || fresh {
+					t.Fatalf("retired Start grant: fresh=%t err=%v", fresh, err)
 				}
 				done := harness.Item{ID: sqlProofFactID("hdispatchdone", grant.ID),
 					TurnID: turn.ID, InvocationID: owner.ID, RunID: owner.ExecutionRefID,
@@ -136,20 +139,28 @@ func TestTerminalNoEffectStartBoundariesRemainPositive(t *testing.T) {
 					ParentItemID: grant.ID,
 					Payload:      json.RawMessage(`{"boundary":"` + tc.boundary + `"}`),
 					CreatedAt:    now, UpdatedAt: now}
-				if _, fresh, err := store.AppendItem(t.Context(), done); err != nil || !fresh {
-					t.Fatalf("return: fresh=%t err=%v", fresh, err)
+				if _, fresh, err := store.AppendItem(t.Context(), done); !errors.Is(err, harness.ErrConflict) || fresh {
+					t.Fatalf("retired Start receipt: fresh=%t err=%v", fresh, err)
 				}
 				items, err := store.ListItems(t.Context(), turn.ID, 0, 25)
 				if err != nil {
 					t.Fatal(err)
 				}
-				if !harness.VerifiedOriginalStartNoEffect(items, owner) {
-					t.Fatal("original no-effect Start receipt was not recognized")
+				if harness.RetryOriginalOperationEvidenceValid(t.Context(), items, owner) {
+					t.Fatal("retired Start receipt granted Retry authority")
 				}
 				failed := owner
 				failed.Status = harness.InvocationFailed
-				if _, err := store.UpdateInvocation(t.Context(), failed, owner.Revision); err != nil {
-					t.Fatalf("original Start no-effect did not authorize Failed: %v", err)
+				if _, err := store.UpdateInvocation(t.Context(), failed, owner.Revision); !errors.Is(err, harness.ErrConflict) {
+					t.Fatalf("retired Start receipt authorized Failed: %v", err)
+				}
+				target := turn
+				target.Status = harness.TurnFailed
+				if _, err := store.UpdateTurn(t.Context(), target, turn.Revision); !errors.Is(err, harness.ErrConflict) {
+					t.Fatalf("retired Start receipt authorized TurnFailed: %v", err)
+				}
+				if _, err := store.RetryInvocation(t.Context(), owner.ID, owner.Revision, "another-physical-run", now.Add(time.Second)); !errors.Is(err, harness.ErrConflict) {
+					t.Fatalf("retired Start receipt authorized Retry: %v", err)
 				}
 			})
 		}

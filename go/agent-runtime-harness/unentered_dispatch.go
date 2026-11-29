@@ -15,8 +15,7 @@ func (runner *Runner) recoverReturnedChildDispatches(ctx context.Context, turn T
 	terminal := len(final) == 1 && final[0]
 	native := runner.agent
 	coordinator, bound := runner.handoffs.(*handoff.Coordinator)
-	nativeOwner := native != nil
-	if !bound || !nativeOwner && !terminal || terminal && !coordinator.ObservesLocalKernelRunner(runner.runtime) {
+	if !bound || native == nil || terminal && !coordinator.ObservesLocalKernelRunner(runner.runtime) {
 		return nil
 	}
 	owners, err := runner.store.ListInvocations(ctx, turn.ID)
@@ -38,14 +37,9 @@ func (runner *Runner) recoverReturnedChildDispatches(ctx context.Context, turn T
 	if ActiveCancellationFence(items) {
 		return ErrConflict
 	}
-	receipts := executionDispatchReceiptIndex(items)
-	latest := make(map[string]Item)
 	finished := make(map[string]bool)
 	proven := make(map[string]kernel.Snapshot)
 	for _, item := range items {
-		if item.ParentItemID == ExecutionDispatchParentItemID && item.Seq > latest[item.InvocationID].Seq {
-			latest[item.InvocationID] = item
-		}
 		if item.Kind == ItemDelegation && (item.Status == ItemCompleted || item.Status == ItemFailed || item.Status == ItemCancelled) {
 			finished[item.ParentItemID] = true
 		}
@@ -76,25 +70,14 @@ func (runner *Runner) recoverReturnedChildDispatches(ctx context.Context, turn T
 			}
 			continue
 		}
-		if !nativeOwner {
-			continue
-		}
-		dispatch := latest[owner.ID]
-		phase, valid := VerifiedExecutionDispatchGrant(dispatch)
-		if !frozen.NativeLocal && (!valid || phase != "handoff-start" && phase != "resolve-subtask-approval" || terminalInvocationStatus(owner.Status) && phase != "handoff-start") {
+		if !frozen.NativeLocal {
 			continue
 		}
 		if frozen.Remote || coordinator.LocalAgent(runner.runtime) != native {
-			if frozen.NativeLocal {
-				return ErrHandoffCancellationUnverified
-			}
-			continue
+			return ErrHandoffCancellationUnverified
 		}
 		child, err := runner.runtime.Load(ctx, owner.ExecutionRefID)
 		if errors.Is(err, kernel.ErrNotFound) {
-			if !frozen.NativeLocal {
-				continue
-			}
 			d, err := runner.nativeChildDecision(ctx, turn, owner)
 			if errors.Is(err, kernel.ErrNotFound) {
 				continue
@@ -110,17 +93,8 @@ func (runner *Runner) recoverReturnedChildDispatches(ctx context.Context, turn T
 		if err != nil {
 			return err
 		}
-		if !frozen.NativeLocal && phase == "handoff-start" {
-			if _, settled := VerifiedExecutionDispatchReceipt(dispatch, receipts[dispatch.ID]); !settled {
-				if len(receipts[dispatch.ID]) != 0 {
-					return ErrConflict
-				}
-				return ErrExecutionOutcomeUnknown
-			}
-			continue
-		}
 		if child.Run.Kind != agent.RunKind || (!terminalRuntimeStatus(child.Run.Status) &&
-			(child.Run.Status != kernel.RunStatusWaitingInput || !frozen.NativeLocal && !runner.nativeBudget())) {
+			child.Run.Status != kernel.RunStatusWaitingInput) {
 			continue
 		}
 		if _, err = verifyProtectiveInvocation(ctx, runner.store, owner); err != nil {
@@ -129,36 +103,11 @@ func (runner *Runner) recoverReturnedChildDispatches(ctx context.Context, turn T
 		if _, _, err = runner.localHandoffCancellationAuthority(ctx, owner, child); err != nil {
 			return err
 		}
-		if frozen.NativeLocal {
-			if err = runner.reconcileTerminalRootRetirement(ctx, child); err != nil {
-				return errors.Join(ErrExecutionOutcomeUnknown, err)
-			}
-			if !runner.observesLocalChild(ctx, turn.ID, coordinator, frozen, child) {
-				return ErrExecutionOutcomeUnknown
-			}
-		} else {
-			// Opaque approval must prove the original Host-bound return,
-			// never adopt an unrelated native receipt at the same RunID.
-			fields, valid := executionDispatchFields(dispatch.Payload)
-			if !valid || fields["physicalRunID"] != child.Run.ID || dispatch.RunID != child.Run.ID || dispatch.TurnID != turn.ID {
-				return ErrConflict
-			}
-			if _, err = verifyFrozenChildAttempts(ctx, runner.store, owner, root); err != nil {
-				return err
-			}
-			boundary, settled := VerifiedExecutionDispatchReceipt(dispatch, receipts[dispatch.ID])
-			if !settled {
-				if len(receipts[dispatch.ID]) != 0 {
-					return ErrConflict
-				}
-				return ErrExecutionOutcomeUnknown
-			} else if boundary != "physical_dispatch_returned" {
-				continue
-			}
-			current, err := runner.loadGlobalPhysicalEvidence(ctx, turn.ID)
-			if err != nil || PendingExecutionDispatch(current, owner.ID) {
-				return errors.Join(ErrExecutionOutcomeUnknown, err)
-			}
+		if err = runner.reconcileTerminalRootRetirement(ctx, child); err != nil {
+			return errors.Join(ErrExecutionOutcomeUnknown, err)
+		}
+		if !runner.observesLocalChild(ctx, turn.ID, coordinator, frozen, child) {
+			return ErrExecutionOutcomeUnknown
 		}
 		_, err = runner.syncChildInvocationSnapshot(ctx, turn, owner, child)
 		if err != nil {

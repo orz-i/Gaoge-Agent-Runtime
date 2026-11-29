@@ -13,6 +13,7 @@ import (
 
 	harness "github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-harness"
 	harnesspostgres "github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-harness-postgres"
+	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-harness/conformance"
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 )
@@ -40,15 +41,17 @@ func TestPR72RetryCASPreservesPendingPhysicalExecutionInMemoryAndSQL(t *testing.
 				Status: harness.InvocationAccepted, Attempt: 1, Revision: 1,
 				OutputRefs: []harness.HostRef{}, CreatedAt: now, UpdatedAt: now,
 			}
+			child.ParentItemID = ""
 			child, created, err := store.CreateInvocation(t.Context(), child)
 			if err != nil || !created {
 				t.Fatalf("create child=%t err=%v", created, err)
 			}
+			child = conformance.ExternalHandoffInvocation(t, store, child, "retry-unsettled")
 			grant := harness.Item{
 				ID: "in-doubt-physical-grant", TurnID: turn.ID, InvocationID: child.ID, RunID: child.ExecutionRefID,
 				Kind: harness.ItemDiagnostic, Status: harness.ItemStarted,
 				ParentItemID: harness.ExecutionDispatchParentItemID,
-				Payload:      json.RawMessage(`{"phase":"start","physicalRunID":"old-in-doubt-run"}`),
+				Payload:      json.RawMessage(`{"phase":"handoff-start","physicalRunID":"` + child.ExecutionRefID + `"}`),
 				CreatedAt:    now, UpdatedAt: now,
 			}
 			if _, fresh, err := store.AppendItem(t.Context(), grant); err != nil || !fresh {
@@ -74,11 +77,9 @@ func TestPR72RetryCASPreservesPendingPhysicalExecutionInMemoryAndSQL(t *testing.
 			if _, fresh, err := store.AppendItem(t.Context(), settled); err != nil || !fresh {
 				t.Fatalf("settle: %t %v", fresh, err)
 			}
-			// A settled grant may project the original Child failure, but
-			// after the Native Child hard cut it cannot create a second Run.
-			child, err = store.UpdateInvocation(t.Context(), child, child.Revision)
-			if err != nil {
-				t.Fatalf("settled failure projection: %v", err)
+			// A rejected external send is not native terminal authority.
+			if _, err = store.UpdateInvocation(t.Context(), child, child.Revision); !errors.Is(err, harness.ErrConflict) {
+				t.Fatalf("external receipt forged terminal failure: %v", err)
 			}
 			retried, err := store.RetryInvocation(t.Context(), child.ID, child.Revision, "forbidden-new-child-run", now.Add(time.Second))
 			if !errors.Is(err, harness.ErrConflict) || retried.ID != "" {
@@ -138,13 +139,15 @@ func TestRealPostgresPR72PendingGrantPreventsFailureAndRetryAcrossConnections(t 
 		ExecutionRefID: "pr72-original-effect", Status: harness.InvocationAccepted,
 		Attempt: 1, Revision: 1, OutputRefs: []harness.HostRef{}, CreatedAt: now, UpdatedAt: now,
 	}
+	inv.ParentItemID = ""
 	if _, created, e := first.CreateInvocation(t.Context(), inv); e != nil || !created {
 		t.Fatalf("inv=%t %v", created, e)
 	}
+	inv = conformance.ExternalHandoffInvocation(t, first, inv, "pr72-real-fence")
 	grant := harness.Item{
 		ID: "pr72-original-dispatch-grant", TurnID: turn.ID, InvocationID: inv.ID, RunID: inv.ExecutionRefID,
 		Kind: harness.ItemDiagnostic, Status: harness.ItemStarted, ParentItemID: harness.ExecutionDispatchParentItemID,
-		Payload: json.RawMessage(`{"phase":"start","physicalRunID":"` + inv.ExecutionRefID + `"}`), CreatedAt: now, UpdatedAt: now,
+		Payload: json.RawMessage(`{"phase":"handoff-start","physicalRunID":"` + inv.ExecutionRefID + `"}`), CreatedAt: now, UpdatedAt: now,
 	}
 	if _, created, e := first.AppendItem(t.Context(), grant); e != nil || !created {
 		t.Fatalf("grant=%t %v", created, e)
@@ -168,20 +171,19 @@ func TestRealPostgresPR72PendingGrantPreventsFailureAndRetryAcrossConnections(t 
 	if _, created, e := first.AppendItem(t.Context(), settled); e != nil || !created {
 		t.Fatalf("settle=%t %v", created, e)
 	}
-	failed, e = second.UpdateInvocation(t.Context(), failed, inv.Revision)
-	if e != nil {
-		t.Fatalf("settled no-effect cannot fail: %v", e)
+	if _, e = second.UpdateInvocation(t.Context(), failed, inv.Revision); !errors.Is(e, harness.ErrConflict) {
+		t.Fatalf("external receipt forged terminal failure: %v", e)
 	}
 	// A settled no-effect grant permits terminal projection, but a retired
 	// native Child must never rotate its original Run identity.
-	retried, e := second.RetryInvocation(t.Context(), inv.ID, failed.Revision, "pr72-forbidden-child-retry", now.Add(time.Second))
+	retried, e := second.RetryInvocation(t.Context(), inv.ID, inv.Revision, "pr72-forbidden-child-retry", now.Add(time.Second))
 	if !errors.Is(e, harness.ErrConflict) || retried.ID != "" {
 		t.Fatalf("retired child acquired new physical authority: %+v err=%v", retried, e)
 	}
 	unchanged, e := first.GetInvocation(t.Context(), inv.ID)
-	if e != nil || unchanged.Status != harness.InvocationFailed ||
+	if e != nil || unchanged.Status != harness.InvocationAccepted ||
 		unchanged.ExecutionRefID != inv.ExecutionRefID || unchanged.Attempt != 1 ||
-		unchanged.Revision != failed.Revision {
+		unchanged.Revision != inv.Revision {
 		t.Fatalf("rejected cross-connection child retry changed original identity: %+v err=%v", unchanged, e)
 	}
 }

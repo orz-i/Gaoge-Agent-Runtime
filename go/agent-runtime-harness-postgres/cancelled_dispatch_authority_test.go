@@ -16,8 +16,8 @@ func TestSQLCancelledInvocationRequiresSettledPhysicalDispatch(t *testing.T) {
 		Kind: harness.ItemDiagnostic, Status: harness.ItemStarted,
 		ParentItemID: harness.ExecutionDispatchParentItemID,
 		Payload:      json.RawMessage(`{"phase":"start","physicalRunID":"` + owner.ExecutionRefID + `"}`)}
-	if _, fresh, err := store.AppendItem(t.Context(), grant); err != nil || !fresh {
-		t.Fatalf("failed to grant physical Start: fresh=%v err=%v", fresh, err)
+	if _, fresh, err := store.AppendItem(t.Context(), grant); !errors.Is(err, harness.ErrConflict) || fresh {
+		t.Fatalf("retired root Start: fresh=%v err=%v", fresh, err)
 	}
 	cancelled := owner
 	cancelled.Status = harness.InvocationCancelled
@@ -28,8 +28,8 @@ func TestSQLCancelledInvocationRequiresSettledPhysicalDispatch(t *testing.T) {
 		InvocationID: grant.InvocationID, RunID: grant.RunID, Kind: harness.ItemDiagnostic,
 		Status: harness.ItemCompleted, ParentItemID: grant.ID,
 		Payload: json.RawMessage(`{"boundary":"physical_dispatch_rejected"}`)}
-	if _, fresh, err := store.AppendItem(t.Context(), receipt); err != nil || !fresh {
-		t.Fatalf("no-effect settlement rejected: fresh=%v err=%v", fresh, err)
+	if _, fresh, err := store.AppendItem(t.Context(), receipt); !errors.Is(err, harness.ErrConflict) || fresh {
+		t.Fatalf("retired root receipt: fresh=%v err=%v", fresh, err)
 	}
 	// A rejected Start proves no physical execution, but does not prove
 	// that a Host cancellation operation was ever elected. It can support

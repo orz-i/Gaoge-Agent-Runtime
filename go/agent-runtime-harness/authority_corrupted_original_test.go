@@ -24,12 +24,12 @@ func TestCorruptedOriginalAuthorityCannotDisappearFromRecovery(t *testing.T) {
 		ID: "physical-start", TurnID: "turn-A", InvocationID: "owner-A", RunID: "run-A",
 		Kind: ItemDiagnostic, Status: ItemStarted, Seq: 4,
 		ParentItemID: ExecutionDispatchParentItemID,
-		Payload:      json.RawMessage(`{"phase":"start","physicalRunID":"run-A"}`),
+		Payload:      json.RawMessage(`{"phase":"handoff-start","physicalRunID":"run-A"}`),
 	}
 	completed := Item{
 		ID: stableID("hdispatchdone", grant.ID), TurnID: grant.TurnID, InvocationID: grant.InvocationID,
 		RunID: grant.RunID, Kind: ItemDiagnostic, Status: ItemCompleted, Seq: 5,
-		ParentItemID: grant.ID, Payload: json.RawMessage(`{"boundary":"physical_dispatch_returned"}`),
+		ParentItemID: grant.ID, Payload: json.RawMessage(`{"boundary":"handoff_start_returned"}`),
 	}
 	if PendingExecutionDispatch([]Item{grant, completed}, "owner-A") {
 		t.Fatal("valid physical grant did not settle")

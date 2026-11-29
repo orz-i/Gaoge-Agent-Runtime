@@ -18,7 +18,7 @@ func seedGloballyContradictoryCancellation(t *testing.T, fx frozenAgentEffectFix
 		ID: intentID, TurnID: fx.root.TurnID,
 		RunID: fx.root.ExecutionRefID, Kind: ItemDiagnostic, Status: ItemStarted,
 		ParentItemID: CancellationFenceParentItemID,
-		Payload:      json.RawMessage(`{"boundary":"cancel_scope_pending","runID":"original-agent-run"}`),
+		Payload:      json.RawMessage(`{"boundary":"cancel_scope_pending","runID":"` + fx.root.ExecutionRefID + `"}`),
 		CreatedAt:    fx.now, UpdatedAt: fx.now,
 	})
 	if err != nil || !fresh {
@@ -64,17 +64,10 @@ func TestGlobalOriginalCancellationEvidenceFencesMemoryAdmission(t *testing.T) {
 	t.Run("new-Dispatch-and-Child-after-corrupt-completion", func(t *testing.T) {
 		fx := newFrozenAgentEffectFixture(t)
 		next := fx.retryRoot(t)
+		grant := fx.nextExternalGrant(t, next)
 		seedGloballyContradictoryCancellation(t, fx)
 		// The contradictory cancellation completion must retain the Turn
 		// fence against both a fresh physical grant and a new child effect.
-		grant := Item{
-			ID:     "new-physical-grant-after-cancel-contradiction",
-			TurnID: fx.root.TurnID, Kind: ItemDiagnostic, Status: ItemStarted,
-			InvocationID: next.ID, RunID: next.ExecutionRefID,
-			ParentItemID: ExecutionDispatchParentItemID,
-			Payload:      json.RawMessage(`{"phase":"resume","physicalRunID":"new-agent-run"}`),
-			CreatedAt:    fx.now, UpdatedAt: fx.now,
-		}
 		_, created, err := fx.store.AppendItem(t.Context(), grant)
 		if !errors.Is(err, ErrConflict) || created {
 			t.Fatalf("new physical grant bypassed global cancellation fence: fresh=%v err=%v", created, err)
