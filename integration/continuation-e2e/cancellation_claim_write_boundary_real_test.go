@@ -39,7 +39,7 @@ func TestRealPostgresCancellationClaimCommittedLostReplyStaysFenced(t *testing.T
 	if dsn == "" {
 		t.Skip("TEST_POSTGRES_DSN required")
 	}
-	db, isolated := managedRecoveryDatabase(t, dsn)
+	db, isolated := isolatedPostgresDatabase(t, dsn)
 	if err := postgresadapter.Migrate(db); err != nil {
 		t.Fatal(err)
 	}
@@ -104,7 +104,7 @@ func TestRealPostgresCancellationClaimCommittedLostReplyStaysFenced(t *testing.T
 	if !errors.Is(firstErr, errPGCancellationClaimLostACK) || wrapped.persistedCAS.Load() != 1 {
 		t.Fatalf("fault did not commit Host Invocation cancellation CAS before losing ACK: err=%v CAS=%d", firstErr, wrapped.persistedCAS.Load())
 	}
-	db2 := openManagedRecoveryDB(t, isolated)
+	db2 := openPostgresDatabase(t, isolated)
 	_, store2, rt2 := newRealControlHost(t, db2, nil)
 	changed, err := store2.GetInvocation(t.Context(), owner.ID)
 	if err != nil || changed.Status != harness.InvocationCancelled {

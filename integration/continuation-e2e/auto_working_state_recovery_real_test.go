@@ -44,7 +44,7 @@ func TestRealPostgresAutoWorkingStateAcrossProcessCrash(t *testing.T) {
 	}
 	for _, mode := range []string{autoSummaryContextACK, autoSummaryConsumeACK, autoSummaryUnknown} {
 		t.Run(mode, func(t *testing.T) {
-			db, isolatedDSN := managedRecoveryDatabase(t, dsn)
+			db, isolatedDSN := isolatedPostgresDatabase(t, dsn)
 			if err := postgresadapter.Migrate(db); err != nil {
 				t.Fatal(err)
 			}
@@ -135,7 +135,7 @@ func TestRealPostgresAutoWorkingStateAfterReturnedACKLoss(t *testing.T) {
 	}
 	for _, mode := range []string{autoSummaryContextACK, autoSummaryConsumeACK} {
 		t.Run(mode, func(t *testing.T) {
-			db, isolatedDSN := managedRecoveryDatabase(t, dsn)
+			db, isolatedDSN := isolatedPostgresDatabase(t, dsn)
 			if err := postgresadapter.Migrate(db); err != nil {
 				t.Fatal(err)
 			}
@@ -185,7 +185,7 @@ func TestRealPostgresAutoWorkingStateCannotAddRecoveryProofAfterHardCrash(t *tes
 	if dsn == "" {
 		t.Skip("TEST_POSTGRES_DSN is not configured")
 	}
-	db, isolatedDSN := managedRecoveryDatabase(t, dsn)
+	db, isolatedDSN := isolatedPostgresDatabase(t, dsn)
 	if err := postgresadapter.Migrate(db); err != nil {
 		t.Fatal(err)
 	}
@@ -220,7 +220,7 @@ func TestRealPostgresAutoWorkingStatePairedProfiles(t *testing.T) {
 	var sourceHash string
 	for _, phase := range []string{"paired-disabled", "paired-success", "paired-invalid"} {
 		t.Run(phase, func(t *testing.T) {
-			db, _ := managedRecoveryDatabase(t, dsn)
+			db, _ := isolatedPostgresDatabase(t, dsn)
 			if err := postgresadapter.Migrate(db); err != nil {
 				t.Fatal(err)
 			}
@@ -276,7 +276,7 @@ func TestAutoWorkingStateRecoveryProcess(t *testing.T) {
 	if mode != autoSummaryContextACK && mode != autoSummaryConsumeACK && mode != autoSummaryUnknown {
 		t.Fatalf("invalid fault %q", mode)
 	}
-	db := openManagedRecoveryDB(t, os.Getenv("TEST_POSTGRES_DSN"))
+	db := openPostgresDatabase(t, os.Getenv("TEST_POSTGRES_DSN"))
 	files := os.Getenv("GAOGE_TEST_AUTO_SUMMARY_FILES")
 	nativeRecovery, err := strconv.ParseBool(os.Getenv("GAOGE_TEST_AUTO_SUMMARY_NATIVE_RECOVERY"))
 	if err != nil {

@@ -35,7 +35,7 @@ func TestRealPostgresNativeNoEffectCancelAcrossConnections(t *testing.T) {
 		{"kernel-apply-control-third-read/separate-connection", 3, true},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
-			db, isolated := managedRecoveryDatabase(t, dsn)
+			db, isolated := isolatedPostgresDatabase(t, dsn)
 			if err := postgresadapter.Migrate(db); err != nil {
 				t.Fatal(err)
 			}
@@ -81,7 +81,7 @@ func TestRealPostgresNativeNoEffectCancelAcrossConnections(t *testing.T) {
 			secondStore := firstStore
 			secondRuntime := firstRuntime
 			if scenario.separateConnection {
-				secondDB := openManagedRecoveryDB(t, isolated)
+				secondDB := openPostgresDatabase(t, isolated)
 				second, secondStore, secondRuntime = newRealControlHost(t, secondDB, nil)
 			}
 			items, err := secondStore.ListItems(t.Context(), paused.Turn.ID, 0, 500)

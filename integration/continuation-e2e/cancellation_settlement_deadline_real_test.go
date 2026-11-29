@@ -61,7 +61,7 @@ func TestRealPostgresCancellationSettlementReceiptHasBoundedRowLockWait(t *testi
 			name = "held-past-deadline"
 		}
 		t.Run(name, func(t *testing.T) {
-			db, isolated := managedRecoveryDatabase(t, dsn)
+			db, isolated := isolatedPostgresDatabase(t, dsn)
 			if err := postgresadapter.Migrate(db); err != nil {
 				t.Fatal(err)
 			}
@@ -85,7 +85,7 @@ func TestRealPostgresCancellationSettlementReceiptHasBoundedRowLockWait(t *testi
 			if !ok {
 				t.Fatal("missing root Invocation")
 			}
-			secondDB := openManagedRecoveryDB(t, isolated)
+			secondDB := openPostgresDatabase(t, isolated)
 			lockedTransaction := secondDB.Begin()
 			if lockedTransaction.Error != nil {
 				t.Fatal(lockedTransaction.Error)
@@ -167,7 +167,7 @@ func TestRealPostgresCancellationSettlementReceiptHasBoundedRowLockWait(t *testi
 					t.Fatal("unblocked completion did not finish before deadline")
 				}
 			}
-			checkDB := openManagedRecoveryDB(t, isolated)
+			checkDB := openPostgresDatabase(t, isolated)
 			_, checkStore, checkRuntime := newRealControlHost(t, checkDB, nil)
 			items, err := checkStore.ListItems(t.Context(), started.Turn.ID, 0, 500)
 			if err != nil {

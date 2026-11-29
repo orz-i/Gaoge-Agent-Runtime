@@ -23,7 +23,7 @@ func TestRealPostgresNativeCancellationPreflightReadRecoveryAcrossConnections(t 
 	}
 	for _, recovery := range []string{"same-connection", "new-connection"} {
 		t.Run(recovery, func(t *testing.T) {
-			db, isolated := managedRecoveryDatabase(t, dsn)
+			db, isolated := isolatedPostgresDatabase(t, dsn)
 			if err := postgresadapter.Migrate(db); err != nil {
 				t.Fatal(err)
 			}
@@ -85,7 +85,7 @@ func TestRealPostgresNativeCancellationPreflightReadRecoveryAcrossConnections(t 
 			secondStore := hostStore
 			secondRuntime := runtime
 			if recovery == "new-connection" {
-				db2 := openManagedRecoveryDB(t, isolated)
+				db2 := openPostgresDatabase(t, isolated)
 				second, secondStore, secondRuntime = newRealControlHost(t, db2, nil)
 			}
 			items, err := secondStore.ListItems(t.Context(), paused.Turn.ID, 0, 500)

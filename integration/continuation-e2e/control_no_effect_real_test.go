@@ -102,7 +102,7 @@ func TestRealPostgresNativeControlNoEffectRecoveryAcrossConnections(t *testing.T
 	}
 	for _, recovery := range []string{"retry", "cancel"} {
 		t.Run(recovery, func(t *testing.T) {
-			db, isolated := managedRecoveryDatabase(t, dsn)
+			db, isolated := isolatedPostgresDatabase(t, dsn)
 			if err := postgresadapter.Migrate(db); err != nil {
 				t.Fatal(err)
 			}
@@ -136,7 +136,7 @@ func TestRealPostgresNativeControlNoEffectRecoveryAcrossConnections(t *testing.T
 			}
 
 			// A new connection/Store/Runtime/Agent sees only committed SQL.
-			secondDB := openManagedRecoveryDB(t, isolated)
+			secondDB := openPostgresDatabase(t, isolated)
 			second, secondStore, secondRuntime := newRealControlHost(t, secondDB, nil)
 			items, err := secondStore.ListItems(t.Context(), paused.Turn.ID, 0, 500)
 			if err != nil {
@@ -184,7 +184,7 @@ func TestRealPostgresNativeControlNoEffectProcess(t *testing.T) {
 	if dsn == "" || turnID == "" {
 		t.Fatal("missing subprocess recovery input")
 	}
-	db := openManagedRecoveryDB(t, dsn)
+	db := openPostgresDatabase(t, dsn)
 	fault := &realControlReadFault{KernelStore: postgresadapter.NewKernelStore(db)}
 	if requested := os.Getenv("GAOGE_TEST_NATIVE_CONTROL_FAIL_AT"); requested != "" {
 		failAt, err := strconv.Atoi(requested)
@@ -241,7 +241,7 @@ func testRealPostgresNativeControlNoEffectSurvivesProcessCrash(t *testing.T, fai
 	if dsn == "" {
 		t.Skip("TEST_POSTGRES_DSN is not configured")
 	}
-	db, isolated := managedRecoveryDatabase(t, dsn)
+	db, isolated := isolatedPostgresDatabase(t, dsn)
 	if err := postgresadapter.Migrate(db); err != nil {
 		t.Fatal(err)
 	}
@@ -279,7 +279,7 @@ func testRealPostgresNativeControlNoEffectSurvivesProcessCrash(t *testing.T, fai
 	}
 	// The new process has no access to the former Harness, Agent or Kernel
 	// objects. Its only recovery authority is the committed SQL history.
-	db2 := openManagedRecoveryDB(t, isolated)
+	db2 := openPostgresDatabase(t, isolated)
 	second, store2, runtime2 := newRealControlHost(t, db2, nil)
 	items, err := store2.ListItems(t.Context(), paused.Turn.ID, 0, 500)
 	if err != nil {

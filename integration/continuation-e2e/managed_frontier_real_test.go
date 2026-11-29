@@ -149,7 +149,7 @@ func TestManagedFrontierProcess(t *testing.T) {
 	if phase == "" {
 		t.Skip("subprocess helper")
 	}
-	db := openManagedRecoveryDB(t, os.Getenv("TEST_POSTGRES_DSN"))
+	db := openPostgresDatabase(t, os.Getenv("TEST_POSTGRES_DSN"))
 	session := openManagedFrontierProcess(t, db, os.Getenv("GAOGE_TEST_MANAGED_FRONTIER_FILES"), phase)
 	var err error
 	if strings.HasPrefix(phase, "resume_") {
@@ -169,7 +169,7 @@ func TestRealPostgresManagedOriginalFrontierMatrix(t *testing.T) {
 		t.Run(phase, func(t *testing.T) {
 			t.Parallel()
 			ctx := t.Context()
-			db, isolated := managedRecoveryDatabase(t, dsn)
+			db, isolated := isolatedPostgresDatabase(t, dsn)
 			if err := postgresadapter.Migrate(db); err != nil {
 				t.Fatal(err)
 			}

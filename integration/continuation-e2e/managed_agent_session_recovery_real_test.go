@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -17,7 +16,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/google/uuid"
 	harness "github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-harness"
 	harnesspostgres "github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-harness-postgres"
 	postgresadapter "github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-postgres"
@@ -28,9 +26,7 @@ import (
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/model"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/tools"
-	gormpostgres "gorm.io/driver/postgres"
 	"gorm.io/gorm"
-	"gorm.io/gorm/logger"
 )
 
 const (
@@ -79,7 +75,7 @@ func TestRealPostgresManagedClosureRetirementAcrossProcessCrash(t *testing.T) {
 	}
 	for _, cut := range []string{"finish-before", "finish-after"} {
 		t.Run(cut, func(t *testing.T) {
-			db, isolated := managedRecoveryDatabase(t, dsn)
+			db, isolated := isolatedPostgresDatabase(t, dsn)
 			if err := postgresadapter.Migrate(db); err != nil {
 				t.Fatal(err)
 			}
@@ -164,7 +160,7 @@ func TestRealPostgresManagedOriginalObligationsAcrossProcessCrash(t *testing.T) 
 
 func testManagedAgentSessionRecoveryAcrossProcessCrash(t *testing.T, dsn string, facade, workingState bool, obligations ...bool) {
 	t.Helper()
-	db, isolatedDSN := managedRecoveryDatabase(t, dsn)
+	db, isolatedDSN := isolatedPostgresDatabase(t, dsn)
 	if err := postgresadapter.Migrate(db); err != nil {
 		t.Fatal(err)
 	}
@@ -268,7 +264,7 @@ func testManagedAgentSessionRecoveryAcrossProcessCrash(t *testing.T, dsn string,
 	}
 	runManagedRecoveryProcess(t, isolatedDSN, files, "resume", 0, facade)
 
-	reopened := openManagedRecoveryDB(t, isolatedDSN)
+	reopened := openPostgresDatabase(t, isolatedDSN)
 	reopenedStore, err := harnesspostgres.New(reopened)
 	if err != nil {
 		t.Fatal(err)
@@ -410,7 +406,7 @@ func TestManagedAgentSessionRecoveryProcess(t *testing.T) {
 	default:
 		t.Fatalf("unknown helper phase %q", phase)
 	}
-	db := openManagedRecoveryDB(t, os.Getenv("TEST_POSTGRES_DSN"))
+	db := openPostgresDatabase(t, os.Getenv("TEST_POSTGRES_DSN"))
 	files := os.Getenv("GAOGE_TEST_MANAGED_RECOVERY_FILES")
 	facade, err := strconv.ParseBool(os.Getenv("GAOGE_TEST_MANAGED_RECOVERY_FACADE"))
 	if err != nil {
@@ -927,43 +923,6 @@ func runManagedRecoveryProcess(t *testing.T, dsn, files, phase string, wantExit 
 		return
 	}
 	t.Fatalf("%s child exit: want=%d err=%v\n%s", phase, wantExit, err, output)
-}
-
-func openManagedRecoveryDB(t *testing.T, dsn string) *gorm.DB {
-	t.Helper()
-	db, err := gorm.Open(gormpostgres.Open(dsn), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
-	if err != nil {
-		t.Fatal(err)
-	}
-	sqlDB, err := db.DB()
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = sqlDB.Close() })
-	return db
-}
-
-func managedRecoveryDatabase(t *testing.T, dsn string) (*gorm.DB, string) {
-	t.Helper()
-	parsed, err := url.Parse(dsn)
-	if err != nil || (parsed.Scheme != "postgres" && parsed.Scheme != "postgresql") {
-		t.Fatalf("TEST_POSTGRES_DSN must be a PostgreSQL URL: %v", err)
-	}
-	admin := openManagedRecoveryDB(t, dsn)
-	schema := "managed_agent_" + strings.ReplaceAll(uuid.NewString(), "-", "")
-	if err = admin.Exec(`CREATE SCHEMA "` + schema + `"`).Error; err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		if err := admin.Exec(`DROP SCHEMA IF EXISTS "` + schema + `" CASCADE`).Error; err != nil {
-			t.Errorf("drop isolated schema: %v", err)
-		}
-	})
-	query := parsed.Query()
-	query.Set("search_path", schema)
-	parsed.RawQuery = query.Encode()
-	isolatedDSN := parsed.String()
-	return openManagedRecoveryDB(t, isolatedDSN), isolatedDSN
 }
 
 // Test-only append-only durable input source, independently reopened in the

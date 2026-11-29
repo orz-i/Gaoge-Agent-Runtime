@@ -43,7 +43,7 @@ func TestRealPostgresManagedNativeElectionAfterProcessCrash(t *testing.T) {
 	}
 	for _, mode := range []kernel.ManagedRecoveryMode{kernel.ManagedResume, kernel.ManagedCancel} {
 		t.Run(string(mode), func(t *testing.T) {
-			db, isolated := managedRecoveryDatabase(t, dsn)
+			db, isolated := isolatedPostgresDatabase(t, dsn)
 			if e := postgresadapter.Migrate(db); e != nil {
 				t.Fatal(e)
 			}
@@ -115,7 +115,7 @@ func TestRealPostgresManagedNativeElectionAfterProcessCrash(t *testing.T) {
 				t.Fatalf("read cut not hit: %v", e)
 			}
 			assertOriginal()
-			secondDB := openManagedRecoveryDB(t, isolated)
+			secondDB := openPostgresDatabase(t, isolated)
 			peer, e := harnesspostgres.New(secondDB)
 			if e != nil {
 				t.Fatal(e)
@@ -231,7 +231,7 @@ func TestRealPostgresUnreturnedNativeProcessCrashRemainsUnknown(t *testing.T) {
 	if dsn == "" {
 		t.Skip("TEST_POSTGRES_DSN is not configured")
 	}
-	db, isolated := managedRecoveryDatabase(t, dsn)
+	db, isolated := isolatedPostgresDatabase(t, dsn)
 	if e := postgresadapter.Migrate(db); e != nil {
 		t.Fatal(e)
 	}

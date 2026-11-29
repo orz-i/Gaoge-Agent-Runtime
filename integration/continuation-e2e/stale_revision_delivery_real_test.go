@@ -46,7 +46,7 @@ func TestRealPostgresRedisStaleRevisionSelfWakeupNeverACKsWithoutProof(t *testin
 	// A Redis prefix isolates delivery keys, but Project claims from the whole
 	// PostgreSQL outbox. Keep both reconstructed DB clients in one fixture schema
 	// so another test's wakeup cannot become this Worker's first reported error.
-	db, isolatedDSN := managedRecoveryDatabase(t, dsn)
+	db, isolatedDSN := isolatedPostgresDatabase(t, dsn)
 	dsn = isolatedDSN
 	if err := postgresadapter.Migrate(db); err != nil {
 		t.Fatal(err)

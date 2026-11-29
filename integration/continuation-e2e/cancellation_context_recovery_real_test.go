@@ -88,7 +88,7 @@ func TestRealPostgresCancelledRequestNoEffectRecoveryAcrossConnections(t *testin
 				name = strings.TrimSuffix(name, "same-connection") + "new-connection"
 			}
 			t.Run(name, func(t *testing.T) {
-				db, isolated := managedRecoveryDatabase(t, dsn)
+				db, isolated := isolatedPostgresDatabase(t, dsn)
 				if err := postgresadapter.Migrate(db); err != nil {
 					t.Fatal(err)
 				}
@@ -139,7 +139,7 @@ func TestRealPostgresCancelledRequestNoEffectRecoveryAcrossConnections(t *testin
 				var secondStore *harnesspostgres.Store
 				var secondRuntime *kernel.Runtime
 				if freshConnection {
-					db2 := openManagedRecoveryDB(t, isolated)
+					db2 := openPostgresDatabase(t, isolated)
 					second, secondStore, secondRuntime = newRealControlHost(t, db2, nil)
 				} else {
 					secondStore, err = harnesspostgres.New(db)

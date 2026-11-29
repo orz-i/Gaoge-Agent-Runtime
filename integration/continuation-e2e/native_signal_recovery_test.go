@@ -23,9 +23,7 @@ import (
 	queuecore "github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/queue"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/runrelation"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/tools"
-	gormpostgres "gorm.io/driver/postgres"
 	"gorm.io/gorm"
-	"gorm.io/gorm/logger"
 )
 
 type hostedSignalModel struct {
@@ -99,21 +97,8 @@ func TestRealPostgresRedisNativeEarlySignalProviderRecovery(t *testing.T) {
 		}
 		return syncHostFile(providerJournal, data)
 	}
-	openDB := func() *gorm.DB {
-		t.Helper()
-		db, err := gorm.Open(gormpostgres.Open(dsn), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() {
-			sqlDB, e := db.DB()
-			if e == nil {
-				_ = sqlDB.Close()
-			}
-		})
-		return db
-	}
-	db := openDB()
+	db, isolated := isolatedPostgresDatabase(t, dsn)
+	openDB := func() *gorm.DB { return openPostgresDatabase(t, isolated) }
 	if err := postgresadapter.Migrate(db); err != nil {
 		t.Fatal(err)
 	}
@@ -190,7 +175,7 @@ func TestRealPostgresRedisNativeEarlySignalProviderRecovery(t *testing.T) {
 				}
 				return tools.ExecutionResult{
 					Content: json.RawMessage("{\"ok\":true}"),
-					Receipt: tools.Receipt{ExecutionID: request.Call.ID, Disposition: "committed"},
+					Receipt: tools.Receipt{ExecutionID: request.Call.ID, Disposition: "committed", OwnerReceiptDigest: kernel.Digest(recorded)},
 				}, nil
 			}),
 		})

@@ -24,7 +24,7 @@ func TestRealPostgresKernelControlPreStoreReadRecoveryAcrossConnections(t *testi
 	}
 	for _, recovery := range []string{"retry", "cancel"} {
 		t.Run(recovery, func(t *testing.T) {
-			db, isolated := managedRecoveryDatabase(t, dsn)
+			db, isolated := isolatedPostgresDatabase(t, dsn)
 			if err := postgresadapter.Migrate(db); err != nil {
 				t.Fatal(err)
 			}
@@ -62,7 +62,7 @@ func TestRealPostgresKernelControlPreStoreReadRecoveryAcrossConnections(t *testi
 			}
 			// The second Runner owns no process memory from the first
 			// Runner. Persisted SQL is its only dispatch/cancellation truth.
-			secondDB := openManagedRecoveryDB(t, isolated)
+			secondDB := openPostgresDatabase(t, isolated)
 			second, store, runtime := newRealControlHost(t, secondDB, nil)
 			current, err := runtime.Load(t.Context(), owner.ExecutionRefID)
 			if err != nil || current.Run.Status != kernel.RunStatusPausedBudget {

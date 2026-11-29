@@ -10,13 +10,10 @@ import (
 	"github.com/google/uuid"
 	postgresadapter "github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-postgres"
 	redisadapter "github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-redis"
-	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/agent"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/continuation"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
 	queuecore "github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/queue"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/runrelation"
-	gormpostgres "gorm.io/driver/postgres"
-	"gorm.io/gorm"
 )
 
 func TestRealPostgresRedisSchedulerRestart(t *testing.T) {
@@ -24,11 +21,7 @@ func TestRealPostgresRedisSchedulerRestart(t *testing.T) {
 	if dsn == "" || address == "" {
 		t.Skip("requires disposable PostgreSQL and Redis test services")
 	}
-	db, err := gorm.Open(gormpostgres.Open(dsn), &gorm.Config{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { sqlDB, _ := db.DB(); _ = sqlDB.Close() }()
+	db, isolated := isolatedPostgresDatabase(t, dsn)
 	if err := postgresadapter.Migrate(db); err != nil {
 		t.Fatal(err)
 	}
@@ -55,7 +48,7 @@ func TestRealPostgresRedisSchedulerRestart(t *testing.T) {
 	create := func(suffix string) kernel.Snapshot {
 		t.Helper()
 		snapshot, e := runtime.Create(t.Context(), kernel.CreateRequest{
-			ID: id + suffix, Kind: agent.RunKind, Actor: kernel.ActorRef{TenantID: "test", ActorID: "test"},
+			ID: id + suffix, Kind: "test.scheduler", Actor: kernel.ActorRef{TenantID: "test", ActorID: "test"},
 			Thread: kernel.ThreadRef{Kind: "test", ID: "test"}, Goal: "test", State: json.RawMessage("{}"),
 		})
 		if e != nil {
@@ -89,11 +82,7 @@ func TestRealPostgresRedisSchedulerRestart(t *testing.T) {
 	assertJobs(queue, 1)
 	_ = client.Close()
 	// Reconstruct both adapters without clearing PostgreSQL or Redis state.
-	db2, err := gorm.Open(gormpostgres.Open(dsn), &gorm.Config{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { sqlDB, _ := db2.DB(); _ = sqlDB.Close() }()
+	db2 := openPostgresDatabase(t, isolated)
 	client2 := goredis.NewClient(&goredis.Options{Addr: address})
 	defer func() { _ = client2.Close() }()
 	queue2 := redisadapter.NewQueue(client2, redisadapter.QueueOptions{KeyPrefix: prefix})
