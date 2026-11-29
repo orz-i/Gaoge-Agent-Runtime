@@ -26,7 +26,7 @@ func RunKernelExecutionSuite(t *testing.T, factory ExecutionStoreFactory) {
 			t.Fatal(err)
 		}
 		legacy, err := rt.Create(ctx, kernel.CreateRequest{
-			ID: "original-legacy", Kind: "agent", Actor: kernel.ActorRef{TenantID: "p", ActorID: "a"},
+			ID: "original-legacy", Kind: "test.feature", Actor: kernel.ActorRef{TenantID: "p", ActorID: "a"},
 			Thread: kernel.ThreadRef{Kind: "conversation", ID: "t"}, Goal: "no dynamic upgrade",
 			State: json.RawMessage(`{}`),
 		})
@@ -44,10 +44,10 @@ func RunKernelExecutionSuite(t *testing.T, factory ExecutionStoreFactory) {
 		if _, err = rt.Apply(ctx, legacy.Run.ID, legacy.Run.Revision, kernel.Mutation{
 			Status: kernel.RunStatusRunning, State: json.RawMessage(`{"legacy":true}`),
 		}); err != nil {
-			t.Fatalf("legacy compatibility regressed: %v", err)
+			t.Fatalf("unfenced test feature lost generic Apply: %v", err)
 		}
 		native, err := rt.Create(ctx, kernel.CreateRequest{
-			ExecutionRequired: true, ID: "native-reserved", Kind: "agent",
+			ExecutionRequired: true, ID: "native-reserved", Kind: "test.feature",
 			Actor:  kernel.ActorRef{TenantID: "p", ActorID: "a"},
 			Thread: kernel.ThreadRef{Kind: "conversation", ID: "t"}, Goal: "atomic reserve",
 			State: json.RawMessage(`{}`),
@@ -79,7 +79,7 @@ func RunKernelExecutionSuite(t *testing.T, factory ExecutionStoreFactory) {
 			t.Fatal(err)
 		}
 		created, err := runtime.Create(ctx, kernel.CreateRequest{ExecutionRequired: true,
-			ID: "fenced-run", Kind: "agent", Actor: kernel.ActorRef{TenantID: "profile", ActorID: "actor"},
+			ID: "fenced-run", Kind: "test.feature", Actor: kernel.ActorRef{TenantID: "profile", ActorID: "actor"},
 			Thread: kernel.ThreadRef{Kind: "conversation", ID: "thread"}, Goal: "fenced execution", State: json.RawMessage(`{}`),
 			Events: []kernel.EventDraft{{Type: "run.wakeup", Wakeup: true}},
 		})
@@ -108,7 +108,7 @@ func RunKernelExecutionSuite(t *testing.T, factory ExecutionStoreFactory) {
 		if !errors.Is(commitErr, kernel.ErrInvalidInput) || revoked {
 			t.Fatalf("combined write authority accepted: %v %t", commitErr, revoked)
 		}
-		if observed, e := store.Load(ctx, next.ID); e != nil || kernel.ManagedDigest(observed) != kernel.ManagedDigest(created) {
+		if observed, e := store.Load(ctx, next.ID); e != nil || kernel.Digest(observed) != kernel.Digest(created) {
 			t.Fatalf("rejected mixed proof changed original source: %v", e)
 		}
 
@@ -230,7 +230,7 @@ func RunKernelExecutionSuite(t *testing.T, factory ExecutionStoreFactory) {
 			t.Fatal(err)
 		}
 		created, err := runtime.Create(ctx, kernel.CreateRequest{ExecutionRequired: true,
-			ID: "forged-expiry", Kind: "agent", Actor: kernel.ActorRef{TenantID: "p", ActorID: "a"},
+			ID: "forged-expiry", Kind: "test.feature", Actor: kernel.ActorRef{TenantID: "p", ActorID: "a"},
 			Thread: kernel.ThreadRef{Kind: "conversation", ID: "t"}, Goal: "server clock", State: json.RawMessage(`{}`),
 		})
 		if err != nil {
@@ -269,7 +269,7 @@ func RunKernelExecutionSuite(t *testing.T, factory ExecutionStoreFactory) {
 		for _, status := range []kernel.RunStatus{kernel.RunStatusWaitingInput, kernel.RunStatusPausedBudget} {
 			id := "gate-" + string(status)
 			current, err := runtime.Create(ctx, kernel.CreateRequest{
-				ID: id, Kind: "agent", Actor: kernel.ActorRef{TenantID: "p", ActorID: "a"},
+				ID: id, Kind: "test.feature", Actor: kernel.ActorRef{TenantID: "p", ActorID: "a"},
 				Thread: kernel.ThreadRef{Kind: "conversation", ID: "t"}, Goal: "gate", State: json.RawMessage(`{}`),
 			})
 			if err != nil {
@@ -301,7 +301,7 @@ func RunKernelExecutionSuite(t *testing.T, factory ExecutionStoreFactory) {
 			t.Fatal(err)
 		}
 		_, err = runtime.Create(ctx, kernel.CreateRequest{ExecutionRequired: true,
-			ID: "exclusive", Kind: "agent", Actor: kernel.ActorRef{TenantID: "p", ActorID: "a"},
+			ID: "exclusive", Kind: "test.feature", Actor: kernel.ActorRef{TenantID: "p", ActorID: "a"},
 			Thread: kernel.ThreadRef{Kind: "conversation", ID: "t"}, Goal: "competing owners", State: json.RawMessage(`{}`),
 		})
 		if err != nil {
@@ -356,7 +356,7 @@ func RunKernelExecutionSuite(t *testing.T, factory ExecutionStoreFactory) {
 			t.Fatal(err)
 		}
 		created, err := runtime.Create(ctx, kernel.CreateRequest{ExecutionRequired: true,
-			ID: "fenced-gate", Kind: "agent", Actor: kernel.ActorRef{TenantID: "p", ActorID: "a"},
+			ID: "fenced-gate", Kind: "test.feature", Actor: kernel.ActorRef{TenantID: "p", ActorID: "a"},
 			Thread: kernel.ThreadRef{Kind: "conversation", ID: "t"}, Goal: "fenced pause", State: json.RawMessage(`{}`),
 		})
 		if err != nil {
@@ -413,7 +413,7 @@ func RunKernelExecutionSuite(t *testing.T, factory ExecutionStoreFactory) {
 			t.Fatal(err)
 		}
 		created, err := runtime.Create(ctx, kernel.CreateRequest{ExecutionRequired: true,
-			ID: "dispatch-guard", Kind: "agent", Actor: kernel.ActorRef{TenantID: "p", ActorID: "a"},
+			ID: "dispatch-guard", Kind: "test.feature", Actor: kernel.ActorRef{TenantID: "p", ActorID: "a"},
 			Thread: kernel.ThreadRef{Kind: "conversation", ID: "t"}, Goal: "no side effects without lease", State: json.RawMessage(`{}`),
 		})
 		if err != nil {

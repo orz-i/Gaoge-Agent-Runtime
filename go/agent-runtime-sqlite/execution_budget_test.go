@@ -4,12 +4,12 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
 
+	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-sqlite/profile/testprofile"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/budget"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/conformance"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
@@ -18,11 +18,7 @@ import (
 func TestExecutionBudgetAtomic(t *testing.T) {
 	conformance.RunExecutionBudgetSuite(t, func(t *testing.T) conformance.ExecutionBudgetStore {
 		ctx := t.Context()
-		dir := t.TempDir()
-		if err := os.Chmod(dir, 0700); err != nil {
-			t.Fatal(err)
-		}
-		path := filepath.Join(dir, "authority.db")
+		path := filepath.Join(testprofile.Dir(t), "authority.db")
 		s, err := CreateNew(ctx, path)
 		if err != nil {
 			t.Fatal(err)
@@ -42,7 +38,7 @@ func TestExecutionBudgetAtomic(t *testing.T) {
 
 func TestNativeBudgetCutoverAndCreateRollback(t *testing.T) {
 	ctx := t.Context()
-	path := ownedPrivatePath(t, "budget-binding.sqlite")
+	path := filepath.Join(testprofile.Dir(t), "budget-binding.sqlite")
 	s, e := CreateNew(ctx, path)
 	if e != nil {
 		t.Fatal(e)

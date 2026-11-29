@@ -1,34 +1,52 @@
 package memory_test
 
 import (
+	"context"
 	"errors"
-	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/conformance"
 	"testing"
 	"time"
 
+	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/agent"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/memory"
+	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/model"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/runrelation"
 )
 
-func TestRemovedCompositeKindCannotReceivePhysicalExecutionGrant(t *testing.T) {
+func TestRemovedCompositeKindCannotRunAgentLoop(t *testing.T) {
 	for _, name := range []string{"team", "group_chat", "workflow"} {
 		t.Run(name, func(t *testing.T) {
 			rt, err := kernel.New(kernel.Dependencies{Store: memory.NewStore()})
 			if err != nil {
 				t.Fatal(err)
 			}
+			loop, err := agent.NewRunner(agent.Dependencies{Runtime: rt, Model: expiryNativeModel(func(context.Context, model.Request) (model.Response, error) {
+				t.Error("unsupported Run kind entered Agent Model dispatch")
+				return model.Response{}, errors.New("unexpected Model call")
+			})})
+			if err != nil {
+				t.Fatal(err)
+			}
+			req := agent.StartRequest{ID: "original-agent", Goal: "prepare Agent state",
+				Actor:  kernel.ActorRef{TenantID: "t", ActorID: "a"},
+				Thread: kernel.ThreadRef{Kind: "conversation", ID: "thread"}}
+			prepared, err := loop.PrepareRun(t.Context(), req)
+			if err != nil {
+				t.Fatal(err)
+			}
 			snap, err := rt.Create(t.Context(), kernel.CreateRequest{
 				ID: "obsolete-run", Kind: kernel.RunKind(name),
-				Actor:  kernel.ActorRef{TenantID: "t", ActorID: "a"},
-				Thread: kernel.ThreadRef{Kind: "conversation", ID: "thread"},
-				Goal:   "unsupported", State: []byte(`{}`),
+				Actor: req.Actor, Thread: req.Thread,
+				Goal: "unsupported", State: prepared.State,
 			})
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err := conformance.AdmitChildFixture(t.Context(), rt, snap.Run.ID, snap.Run.Revision); !errors.Is(err, kernel.ErrExecutionRequired) {
-				t.Fatalf("removed kind %s gained physical execution authority: %v", name, err)
+			if _, err := loop.Resume(t.Context(), snap.Run.ID, snap.Run.Revision); !errors.Is(err, agent.ErrInvalidRequest) {
+				t.Fatalf("unsupported kind %s entered Agent Loop: %v", name, err)
+			}
+			if current, err := rt.Load(t.Context(), snap.Run.ID); err != nil || current.Run.Revision != snap.Run.Revision || current.Run.Frontier != "" {
+				t.Fatalf("unsupported Run changed: %+v %v", current.Run, err)
 			}
 		})
 	}

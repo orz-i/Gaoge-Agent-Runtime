@@ -11,7 +11,6 @@ import (
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/agent"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/budget"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/interaction"
-	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/internal/featurecontrol"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/model"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/plugin"
@@ -22,7 +21,7 @@ import (
 // second Call is waiting for original approval. A failed cancellation must
 // neither revoke the ledger nor preclude the later valid approval.
 func runNativeBudgetControl(t *testing.T, factory func(*testing.T) ExecutionBudgetStore) {
-	for _, mode := range []string{"cancel", "reject-active-grant-then-approve", "reject-unknown-then-cancel"} {
+	for _, mode := range []string{"cancel", "reject-unknown-then-approve", "reject-unknown-then-cancel"} {
 		t.Run(mode, func(t *testing.T) {
 			f := factory(t)
 			ctx := t.Context()
@@ -83,30 +82,21 @@ func runNativeBudgetControl(t *testing.T, factory func(*testing.T) ExecutionBudg
 				t.Fatalf("unexpected waiting ledger: %+v", before)
 			}
 			if mode != "cancel" {
-				var grant kernel.ChildExecutionGrant
-				if mode == "reject-active-grant-then-approve" {
-					grant, err = AdmitChildFixture(ctx, rt, "child", waiting.Run.Revision)
-					if err != nil {
-						t.Fatal(err)
-					}
-				} else {
-					// Another original admitted effect exists in the same subtree.
-					// Keep its quota and prevent terminal control until known outcome.
-					c := budget.Coordinator{Store: f.Ledger}
-					q := budget.Reservation{ID: "tool:child:unknown", RunID: "child", RequestHash: "original", Requested: budget.Usage{ToolCalls: 1}}
-					if _, err = c.Reserve(ctx, "scope", q, true); err != nil {
-						t.Fatal(err)
-					}
-					if err = DispatchToolFixture(ctx, c, "scope", q); err != nil {
-						t.Fatal(err)
-					}
-					before, err = f.Ledger.LoadBudget(ctx, "scope")
-					if err != nil {
-						t.Fatal(err)
-					}
+				// A second original obligation keeps its quota until its outcome is known.
+				c := budget.Coordinator{Store: f.Ledger}
+				q := budget.Reservation{ID: "tool:child:unknown", RunID: "child", RequestHash: "original", Requested: budget.Usage{ToolCalls: 1}}
+				if _, err = c.Reserve(ctx, "scope", q, true); err != nil {
+					t.Fatal(err)
+				}
+				if err = DispatchToolFixture(ctx, c, "scope", q); err != nil {
+					t.Fatal(err)
+				}
+				before, err = f.Ledger.LoadBudget(ctx, "scope")
+				if err != nil {
+					t.Fatal(err)
 				}
 				_, err = rt.Cancel(ctx, "child", waiting.Run.Revision, "stop")
-				if !errors.Is(err, kernel.ErrChildExecutionBusy) || !kernel.IsControlNoEffect(err) {
+				if !errors.Is(err, kernel.ErrChildExecutionBusy) {
 					t.Fatalf("unsafe cancellation: %v", err)
 				}
 				observed, e := rt.Load(ctx, "child")
@@ -117,16 +107,14 @@ func runNativeBudgetControl(t *testing.T, factory func(*testing.T) ExecutionBudg
 				if e != nil || !reflect.DeepEqual(before, actual) {
 					t.Fatalf("denial changed original budget: %v", e)
 				}
-				if mode == "reject-active-grant-then-approve" {
-					// Test fixture owns this synthetic no-entry Grant and may retire
-					// it; no production observer is permitted to forge such a proof.
-					proof := featurecontrol.Seal(waiting.Run.ID, waiting.Run.Revision, "agent_physical_settled", grant.ID, waiting.State, waiting)
-					if err = rt.RecordPhysicalCallbackReturn(ctx, grant, waiting.Run.Revision, kernel.PhysicalCallbackOutcome{HostCompleted: true, LeaseOwned: true}, featurecontrol.Seal(waiting.Run.ID, waiting.Run.Revision, "agent_physical_callback_return", grant.ID, kernel.PhysicalCallbackReturnPayload(waiting, kernel.PhysicalCallbackOutcome{HostCompleted: true, LeaseOwned: true}), nil)); err != nil {
-						t.Fatal(err)
-					}
-					if err = rt.FinishChildExecution(ctx, grant, proof); err != nil {
-						t.Fatal(err)
-					}
+				usage := budget.Usage{ToolCalls: 1}
+				if mode == "reject-unknown-then-approve" {
+					usage = budget.Usage{} // The original outcome proves zero use.
+				}
+				if _, err = c.Settle(ctx, "scope", q.ID, usage, json.RawMessage(`{}`)); err != nil {
+					t.Fatal(err)
+				}
+				if mode == "reject-unknown-then-approve" {
 					approved, e := runner.ResolveApproval(ctx, "child", waiting.Run.Revision, plugin.ApprovalResponse{Decision: plugin.ApprovalApprove})
 					if e != nil {
 						t.Fatal(e)
@@ -143,11 +131,6 @@ func runNativeBudgetControl(t *testing.T, factory func(*testing.T) ExecutionBudg
 					}
 					return
 				}
-				// The test owns the synthetic original receipt; only now can Cancel
-				// close this subtree. It cannot refund that original charge.
-				if _, err = (budget.Coordinator{Store: f.Ledger}).Settle(ctx, "scope", "tool:child:unknown", budget.Usage{ToolCalls: 1}, json.RawMessage(`{}`)); err != nil {
-					t.Fatal(err)
-				}
 			}
 			cancelled, err := rt.Cancel(ctx, "child", waiting.Run.Revision, "stop")
 			if err != nil || cancelled.Run.Status != kernel.RunStatusCancelled || sends != 1 {
@@ -159,6 +142,9 @@ func runNativeBudgetControl(t *testing.T, factory func(*testing.T) ExecutionBudg
 			actual, err := f.Ledger.LoadBudget(ctx, "scope")
 			if err != nil || !actual.RunCancelled("child") || actual.RunCancelled("parent") || !actual.FinishedRuns["child"] || actual.Reservations["tool:child:first"].Status != budget.ReservationSettled {
 				t.Fatalf("split cancellation: %v %+v", err, actual)
+			}
+			if mode == "reject-unknown-then-cancel" && actual.View("child").Usage.ToolCalls != 2 {
+				t.Fatal("cancellation refunded a settled original effect")
 			}
 			snap, err := f.Store.Load(ctx, "child")
 			if err != nil || snap.Run.Status != kernel.RunStatusCancelled || snap.Checkpoint != nil {

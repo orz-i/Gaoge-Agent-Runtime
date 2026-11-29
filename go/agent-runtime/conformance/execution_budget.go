@@ -39,7 +39,7 @@ func RunExecutionBudgetSuite(t *testing.T, factory func(*testing.T) ExecutionBud
 	t.Run("native_tool", func(t *testing.T) { runNativeToolBudget(t, factory) })
 	t.Run("native_control", func(t *testing.T) { runNativeBudgetControl(t, factory) })
 	t.Run("native_binding", func(t *testing.T) { runNativeBudgetBinding(t, factory) })
-	t.Run("logical_owner", func(t *testing.T) { runNativeLogicalOwner(t, factory) })
+	t.Run("retry_creation", func(t *testing.T) { runNativeRetryCreation(t, factory) })
 	const id = "run"
 	const scope = "scope"
 	atomic := func(f ExecutionBudgetStore, ctx context.Context, lease *kernel.ExecutionLease, guard *kernel.ControlGuard, m kernel.StoreMutation, change func(budget.Coordinator) error) error {
@@ -120,7 +120,7 @@ func RunExecutionBudgetSuite(t *testing.T, factory func(*testing.T) ExecutionBud
 		f := factory(t)
 		ctx := t.Context()
 		now := time.Now().UTC()
-		s, e := f.Store.Create(ctx, kernel.Record{ExecutionRequired: true, BudgetEnrollment: &budget.RunEnrollment{ScopeID: scope, Limits: budget.Limits{MaxToolCalls: 1}}, Run: kernel.Run{ID: id, BudgetScopeID: scope, Kind: "agent", Actor: kernel.ActorRef{TenantID: "tenant", ActorID: "actor"}, Thread: kernel.ThreadRef{Kind: "thread", ID: "thread"}, Goal: "execution budget", Revision: 1, Status: kernel.RunStatusRunning, CreatedAt: now, UpdatedAt: now}, State: json.RawMessage(`{"phase":"initial"}`)}, nil)
+		s, e := f.Store.Create(ctx, kernel.Record{ExecutionRequired: true, BudgetEnrollment: &budget.RunEnrollment{ScopeID: scope, Limits: budget.Limits{MaxToolCalls: 1}}, Run: kernel.Run{ID: id, BudgetScopeID: scope, Kind: "generic", Actor: kernel.ActorRef{TenantID: "tenant", ActorID: "actor"}, Thread: kernel.ThreadRef{Kind: "thread", ID: "thread"}, Goal: "execution budget", Revision: 1, Status: kernel.RunStatusRunning, CreatedAt: now, UpdatedAt: now}, State: json.RawMessage(`{"phase":"initial"}`)}, nil)
 		if e != nil {
 			t.Fatal(e)
 		}

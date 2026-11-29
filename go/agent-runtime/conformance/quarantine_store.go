@@ -25,7 +25,7 @@ func RunKernelQuarantineSuite(t *testing.T, factory ExecutionStoreFactory) {
 		makeRun := func(id string) kernel.Snapshot {
 			t.Helper()
 			run, createErr := rt.Create(ctx, kernel.CreateRequest{
-				ExecutionRequired: true, ID: id, Kind: "agent",
+				ExecutionRequired: true, ID: id, Kind: "test.feature",
 				Actor:  kernel.ActorRef{TenantID: "tenant", ActorID: "actor"},
 				Thread: kernel.ThreadRef{Kind: "conversation", ID: "thread"},
 				Goal:   "current work", State: json.RawMessage(`{}`),

@@ -2566,6 +2566,9 @@ func (runner *Runner) loadState(ctx context.Context, runID string) (kernel.Snaps
 	if err != nil {
 		return kernel.Snapshot{}, runState{}, err
 	}
+	if snapshot.Run.Kind != RunKind {
+		return snapshot, runState{}, ErrInvalidRequest
+	}
 	state, err := decodeState(snapshot.State)
 	return snapshot, state, err
 }

@@ -84,7 +84,7 @@ func RunKernelApplyEvidenceSuite(t *testing.T, factory ExecutionStoreFactory) {
 			t.Fatal(err)
 		}
 		created, err := rt.Create(t.Context(), kernel.CreateRequest{
-			ExecutionRequired: true, ID: "native-apply-evidence", Kind: "agent",
+			ExecutionRequired: true, ID: "native-apply-evidence", Kind: "test.feature",
 			Actor:  kernel.ActorRef{TenantID: "p", ActorID: "a"},
 			Thread: kernel.ThreadRef{Kind: "conversation", ID: "thread"},
 			Goal:   "fenced operation evidence", State: json.RawMessage(`{}`),

@@ -47,7 +47,7 @@ func runNativeToolBudget(t *testing.T, factory func(*testing.T) ExecutionBudgetS
 		t.Run(tc.name, func(t *testing.T) {
 			f := factory(t)
 			ctx := t.Context()
-			wrapped := &nativeBudgetFault{ea1AgentAdmissionStore: ea1AgentAdmissionWrap(t, f.Store), LedgerStore: f.Ledger, event: tc.event, after: tc.after, contend: tc.contend}
+			wrapped := &nativeBudgetFault{Store: f.Store, LedgerStore: f.Ledger, event: tc.event, after: tc.after, contend: tc.contend}
 			var store kernel.Store = wrapped
 			var ledgerStore budget.LedgerStore = wrapped
 			if tc.child {
@@ -84,10 +84,10 @@ func runNativeToolBudget(t *testing.T, factory func(*testing.T) ExecutionBudgetS
 				found, ok, e := agent.FrozenPendingDispatch(snap)
 				l, e2 := f.Ledger.LoadBudget(c, "scope")
 				res := l.Reservations["tool:"+q.RunID+":"+q.Call.ID]
-				if e != nil || e2 != nil || !ok || found.ID != q.Call.ID || !res.Dispatched || res.Status != budget.ReservationHeld || res.RequestHash != kernel.ManagedDigest(q) {
+				if e != nil || e2 != nil || !ok || found.ID != q.Call.ID || !res.Dispatched || res.Status != budget.ReservationHeld || res.RequestHash != kernel.Digest(q) {
 					t.Fatalf("physical handler without paired admission: %v %v %+v", e, e2, res)
 				}
-				receipt = tools.ExecutionResult{Content: json.RawMessage(`{ "result": true }`), Receipt: tools.Receipt{ExecutionID: q.Call.ID, Disposition: "committed", OwnerReceiptDigest: kernel.ManagedDigest("owner")}}
+				receipt = tools.ExecutionResult{Content: json.RawMessage(`{ "result": true }`), Receipt: tools.Receipt{ExecutionID: q.Call.ID, Disposition: "committed", OwnerReceiptDigest: kernel.Digest("owner")}}
 				switch tc.name {
 				case "unknown":
 					return tools.ExecutionResult{}, agent.ErrToolOutcomeUnknown
@@ -112,7 +112,7 @@ func runNativeToolBudget(t *testing.T, factory func(*testing.T) ExecutionBudgetS
 						if tc.sends == 0 {
 							return tools.ExecutionResult{}, agent.ErrToolOutcomeUnknown
 						}
-						if kernel.ManagedDigest(q) != kernel.ManagedDigest(physical) {
+						if kernel.Digest(q) != kernel.Digest(physical) {
 							t.Fatal("verifier request changed")
 						}
 						return tools.CloneExecutionResult(receipt), nil
@@ -126,7 +126,7 @@ func runNativeToolBudget(t *testing.T, factory func(*testing.T) ExecutionBudgetS
 			}
 			r := makeRunner(rt, ledgerStore, false)
 			final, callErr := r.StartRun(ctx, start)
-			success := tc.name == "success" || tc.name == "child-success" || tc.name == "refusal" || tc.name == "receipt-contended"
+			success := tc.name == "success" || tc.name == "child-success" || tc.name == "refusal" || tc.name == "receipt-contended" || tc.name == "receipt-ack"
 			if success && (callErr != nil || final.Run.Status != kernel.RunStatusCompleted) {
 				t.Fatalf("complete: %s %v", final.Run.Status, callErr)
 			}
@@ -155,7 +155,10 @@ func runNativeToolBudget(t *testing.T, factory func(*testing.T) ExecutionBudgetS
 			if tc.settled && res.Usage.ToolCalls != 1 {
 				t.Fatal("double charge or missing charge")
 			}
-			if tc.name == "receipt-before" || tc.name == "receipt-ack" || tc.name == "unknown" || tc.name == "pending" || tc.name == "dispatch-ack" {
+			if tc.name == "receipt-ack" && (snap.Run.Status != kernel.RunStatusCompleted || l.View(start.ID).Usage.ToolCalls != 1) {
+				t.Fatalf("receipt ACK was lost without atomic recovery: %s %+v", snap.Run.Status, res)
+			}
+			if tc.name == "receipt-before" || tc.name == "unknown" || tc.name == "pending" || tc.name == "dispatch-ack" {
 				reopened := makeRunner(ea1StartRuntime(t, f.Store), f.Ledger, true)
 				if !tc.settled {
 					repaired, e := reopened.ReconcileToolOutcome(ctx, start.ID, snap.Run.Revision, "call")
