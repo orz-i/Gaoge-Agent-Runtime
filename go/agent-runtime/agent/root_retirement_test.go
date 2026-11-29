@@ -162,21 +162,27 @@ func TestRootRetirementPreservesBorrowedLease(t *testing.T) {
 	}
 }
 
-type retirementHiddenStore struct {
+// Missing native methods now fail at compile time (the external Store
+// consumer contract checks that). Exercise the actual denial boundary instead:
+// a fully conforming Store that refuses admission cannot authorize a send.
+type retirementAdmissionDeniedStore struct {
 	kernel.Store
-
-	creates int
+	creates, attempts int
 }
 
-func (s *retirementHiddenStore) Create(ctx context.Context, r kernel.Record, e []kernel.EventDraft) (kernel.Snapshot, error) {
+func (s *retirementAdmissionDeniedStore) Create(ctx context.Context, r kernel.Record, e []kernel.EventDraft) (kernel.Snapshot, error) {
 	s.creates++
 	return s.Store.Create(ctx, r, e)
 }
+func (s *retirementAdmissionDeniedStore) BeginPhysicalExecution(context.Context, kernel.PhysicalAdmission) (kernel.PhysicalAdmissionResult, error) {
+	s.attempts++
+	return kernel.PhysicalAdmissionResult{}, kernel.ErrExecutionRequired
+}
 
-func TestPhysicalExecutionCapabilityRequiredBeforeCreate(t *testing.T) {
+func TestMandatoryStoreAdmissionDenialPreventsPhysicalEntry(t *testing.T) {
 	for _, explicit := range []bool{false, true} {
 		base := memory.NewStore()
-		store := &retirementHiddenStore{Store: base}
+		store := &retirementAdmissionDeniedStore{Store: base}
 		rt, err := kernel.New(kernel.Dependencies{Store: store})
 		if err != nil {
 			t.Fatal(err)
@@ -187,11 +193,16 @@ func TestPhysicalExecutionCapabilityRequiredBeforeCreate(t *testing.T) {
 		if explicit {
 			deps.RunExecution = &agent.RunExecution{OwnerID: "explicit-owner", LeaseDuration: 3 * time.Minute}
 		}
-		if _, err := agent.NewRunner(deps); !errors.Is(err, agent.ErrInvalidRequest) {
-			t.Fatalf("missing physical contract accepted explicit=%v: %v", explicit, err)
+		runner, err := agent.NewRunner(deps)
+		if err != nil {
+			t.Fatal(err)
 		}
-		if store.creates != 0 || model.calls != 0 || host.calls.Load() != 0 {
-			t.Fatalf("unsupported adapter changed state: creates=%d host=%d sends=%d", store.creates, host.calls.Load(), model.calls)
+		_, err = runner.StartRun(t.Context(), startRequest("denied-run", "original", "do not enter"))
+		if !errors.Is(err, kernel.ErrExecutionRequired) || store.creates != 1 || store.attempts != 1 || model.calls != 0 || host.calls.Load() != 0 {
+			t.Fatalf("admission denial entered effect: explicit=%v err=%v creates=%d attempts=%d host=%d sends=%d", explicit, err, store.creates, store.attempts, host.calls.Load(), model.calls)
+		}
+		if _, err = base.LookupChildExecution(t.Context(), "denied-run"); !errors.Is(err, kernel.ErrNotFound) {
+			t.Fatalf("denial created execution grant: %v", err)
 		}
 	}
 }
