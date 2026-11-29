@@ -156,7 +156,6 @@ func PlanRunBudgetMutation(ctx context.Context, store budget.LedgerStore, curren
 		if e = m.Ledger.Validate(l, current.ID); e != nil {
 			return nil, e
 		}
-		l = m.Ledger.Next()
 	}
 	return m.Ledger, nil
 }

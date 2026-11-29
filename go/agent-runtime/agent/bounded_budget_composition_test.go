@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/budget"
@@ -40,7 +41,7 @@ func TestFirstPartyOwnerSelectionUsesExplicitStages(t *testing.T) {
 }
 
 func TestBoundedBudgetAdapterRejectsSplitStore(t *testing.T) {
-	if _, err := NewBoundedBudgetAdapter(budget.NewMemoryLedgerStore(), &receiptBudgetPorts{scope: "turn"}); err != ErrInvalidRequest {
+	if _, err := NewBoundedBudgetAdapter(budget.NewMemoryLedgerStore(), &receiptBudgetPorts{scope: "turn"}); !errors.Is(err, ErrInvalidRequest) {
 		t.Fatalf("standalone ledger store accepted: %v", err)
 	}
 }

@@ -429,7 +429,7 @@ func ViewState(snapshot kernel.Snapshot) (View, error) {
 	}
 	var allowance *CallAllowance
 	if state.CallAllowance != nil {
-		allowance = state.CallAllowance.CallAllowance.Clone()
+		allowance = state.CallAllowance.Clone()
 	}
 	return View{
 		Messages:             publicModelMessages(state.Messages),
@@ -1632,14 +1632,16 @@ func (runner *Runner) generateModel(
 	// All provider-visible instructions and Tool schemas were sealed before
 	// persisting the ModelInvocation. No late message/schema rewrite is permitted.
 	frozen := model.CloneRequest(request)
-	call := &modelCallScope{}
+	var completion *modelCompletionAuthority
+	var plan *SamplingPlan
 	if len(afterProvider) != 0 {
-		call.completion = afterProvider[0]
+		completion = afterProvider[0]
+		if completion != nil {
+			plan = completion.plan
+		}
 	}
-	ctx = context.WithValue(ctx, modelCallKey{}, call)
 	terminal := func(callCtx context.Context, candidate model.Request, sink model.StreamSink) (model.Response, error) {
 		candidate = model.CloneRequest(candidate)
-		plan := call.samplingPlan()
 		if !validDispatchModelRequest(frozen, candidate) ||
 			(plan != nil && !reflect.DeepEqual(plan.request(frozen), candidate)) {
 			return model.Response{}, modelPreDispatchDenied{cause: ErrInvalidRequest}
@@ -1654,12 +1656,12 @@ func (runner *Runner) generateModel(
 			}
 		}
 		response, err := runner.generateProviderModel(callCtx, candidate, sink)
-		if call.completion != nil {
-			return call.completion.record(response, err)
+		if completion != nil {
+			return completion.record(response, err)
 		}
 		return response, err
 	}
-	if plan := call.samplingPlan(); plan != nil {
+	if plan != nil {
 		request = plan.request(frozen)
 	}
 	return terminal(ctx, request, emit)

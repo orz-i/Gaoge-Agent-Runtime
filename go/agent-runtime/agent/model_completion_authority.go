@@ -1,7 +1,6 @@
 package agent
 
 import (
-	"context"
 	"errors"
 	"reflect"
 	"strings"
@@ -26,24 +25,6 @@ type modelCompletionAuthority struct {
 	billingHash   string
 	rejected      bool
 	rejectionCode string
-}
-
-// One invocation-scoped carrier keeps the sampling plan and original model receipt together.
-type modelCallScope struct {
-	completion *modelCompletionAuthority
-}
-
-type modelCallKey struct{}
-
-func modelCallFrom(ctx context.Context) *modelCallScope {
-	call, _ := ctx.Value(modelCallKey{}).(*modelCallScope)
-	return call
-}
-func (call *modelCallScope) samplingPlan() *SamplingPlan {
-	if call == nil || call.completion == nil {
-		return nil
-	}
-	return call.completion.plan
 }
 
 func hasModelCompletionReceipt(response model.Response, err error) bool {

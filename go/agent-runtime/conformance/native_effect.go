@@ -295,7 +295,7 @@ func runNativeExternalInputRetainsUnknownUntilOriginalEvidence(t *testing.T, fac
 		}
 		return rt, runner
 	}
-	rt, runner := newRunner(base)
+	_, runner := newRunner(base)
 	source, err := runner.PrepareRun(t.Context(), nativeRequest("external-input"))
 	if err != nil {
 		t.Fatal(err)
@@ -311,7 +311,7 @@ func runNativeExternalInputRetainsUnknownUntilOriginalEvidence(t *testing.T, fac
 		t.Fatalf("unknown response: settled=%t calls=%d err=%v", settled, calls, err)
 	}
 	base = reopen()
-	rt, runner = newRunner(base)
+	rt, runner := newRunner(base)
 	observed, err := rt.Load(t.Context(), source.Run.ID)
 	if err != nil {
 		t.Fatal(err)
@@ -630,7 +630,7 @@ func runNativeApproval(t *testing.T, factory nativeEffectStoreFactory) {
 				}
 				return rt, r
 			}
-			rt, runner := newLoop(store)
+			_, runner := newLoop(store)
 			var parent kernel.Snapshot
 			if tc.child {
 				parent, err = runner.PrepareRun(t.Context(), nativeRequest("approval-parent"))
@@ -649,7 +649,7 @@ func runNativeApproval(t *testing.T, factory nativeEffectStoreFactory) {
 				t.Fatalf("tool admitted before approval: %v", err)
 			}
 			store = reopen()
-			rt, runner = newLoop(store)
+			rt, runner := newLoop(store)
 			if _, err := runner.Resume(t.Context(), wait.Run.ID, wait.Run.Revision); !errors.Is(err, agent.ErrApprovalRequired) {
 				t.Fatalf("Resume skipped approval: %v", err)
 			}

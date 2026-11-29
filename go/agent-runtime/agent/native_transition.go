@@ -87,9 +87,11 @@ func (r *Runner) commitNativeTransition(ctx context.Context, s kernel.Snapshot, 
 			input, _ = json.Marshal(v.SamplingPlan.request(v.Request))
 		}
 		e := kernel.Effect{ID: v.ID, RunID: s.Run.ID, Kind: kind, Input: input, Phase: kernel.EffectPending}
-		if v.Status == ModelInvocationCompleted {
+		switch v.Status {
+		case ModelInvocationPending:
+		case ModelInvocationCompleted:
 			e.Phase = kernel.EffectRecorded
-		} else if v.Status == ModelInvocationConsumed {
+		case ModelInvocationConsumed:
 			e.Phase = kernel.EffectConsumed
 		}
 		old, e2 := r.runtime.LoadEffect(ctx, v.ID)

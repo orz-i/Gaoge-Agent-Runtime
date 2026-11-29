@@ -64,7 +64,7 @@ export function runFast(plan, profile = "all") {
     go(["test", "-count=1", ...corePackages]);
     contracts([harness], "^Test(AgentSession|FirstPartyLifecycle|NativeAuthorityCutover|NativeInteractionReceipt|RootRetry|NativeCancellationRejects)",
       [[harness, "TestAgentSessionToolApprovalAndOwnerBoundResolution"],
-        [harness, "TestFirstPartyLifecycleNamedApprovalInputsAndBudget/approve returned-cut"],
+        [harness, "TestFirstPartyLifecycleNamedApprovalInputsAndBudget/approve_returned-cut"],
         [harness, "TestNativeInteractionReceiptCutReplaysOnlyVerifiedOutcome"]], false);
     const additional = additionalFastModules(plan);
     if (additional.length) go(["test", "-count=1", ...additional.map((module) => goPath(module) + "/...")]);

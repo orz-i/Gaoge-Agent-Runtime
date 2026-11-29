@@ -3,11 +3,12 @@ package conformance
 import (
 	"encoding/json"
 	"errors"
-	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/budget"
-	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
 	"reflect"
 	"testing"
 	"time"
+
+	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/budget"
+	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
 )
 
 func runNativeBudgetBinding(t *testing.T, factory func(*testing.T) ExecutionBudgetStore) {

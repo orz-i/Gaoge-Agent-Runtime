@@ -141,16 +141,6 @@ func (s runState) deferredToolCount() int {
 	return count
 }
 
-func (s runState) recoveredToolCount() int {
-	count := 0
-	for _, entry := range s.ToolReturns {
-		if entry.Wait == nil {
-			count++
-		}
-	}
-	return count
-}
-
 func (s *runState) removeToolReturn(id string) {
 	for i, entry := range s.ToolReturns {
 		if entry.CallID == id {
