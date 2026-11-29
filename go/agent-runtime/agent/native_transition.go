@@ -8,7 +8,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/internal/callbackscope"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/internal/featurecontrol"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/tools"
@@ -204,20 +203,4 @@ func summaryConsumedEvent(events []kernel.EventDraft, id string) bool {
 		}
 	}
 	return false
-}
-
-func (r *Runner) nativeRunBudget(ctx context.Context, id string) *runBudgetAdmission {
-	a := r.boundedBudget
-	if a == nil {
-		return nil
-	}
-	frame, _ := callbackscope.RunCall(ctx).(*nativeRunAdmission)
-	if frame == nil || frame.invocation.RunID != id {
-		return nil
-	}
-	bound := frame.budget.Load()
-	if bound == nil || bound.adapter != a || bound.ledger.ID == "" {
-		return nil
-	}
-	return bound
 }

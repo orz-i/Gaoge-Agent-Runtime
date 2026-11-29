@@ -6,10 +6,49 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/jsoncontract"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/plugin"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/tools"
 )
+
+func approvalCallKey(call tools.Call) string {
+	seal, err := jsoncontract.SealOpaque("agent-tool-approval-call-v1", call)
+	if err != nil {
+		return ""
+	}
+	return seal.Digest
+}
+
+func approvalSourceDigest(q tools.ExecutionRequest, checkpoint *kernel.Checkpoint) string {
+	source := "not-required"
+	if checkpoint != nil {
+		source = "approved-checkpoint"
+	}
+	seal, err := jsoncontract.SealOpaque("agent-tool-approval-source-v1", struct {
+		Source     string
+		Request    tools.ExecutionRequest
+		Checkpoint *kernel.Checkpoint
+	}{source, q, checkpoint})
+	if err != nil {
+		return ""
+	}
+	return seal.Digest
+}
+
+func durableApprovalSource(s kernel.Snapshot, state runState, call tools.Call) string {
+	request := tools.ExecutionRequest{RunID: s.Run.ID, Call: call}
+	if approvedPendingCall(s, state) {
+		pending, ok := nextPendingCall(state)
+		if ok && approvalCallKey(pending) == approvalCallKey(call) {
+			return approvalSourceDigest(request, s.Checkpoint)
+		}
+	}
+	if a := state.ToolAdmission; a.authorized(call) && a.ApprovalDigest == approvalSourceDigest(request, nil) {
+		return a.ApprovalDigest
+	}
+	return ""
+}
 
 // pendingToolApproval binds a durable approval to one precise Tool call and
 // the checkpoint presented to the approver, never an entire batch.
@@ -25,13 +64,12 @@ type pendingToolApproval struct {
 // unsent/current Call. Evaluating is a fence, required is a restriction,
 // and authorized is the committed decision (not physical permission).
 type toolAdmission struct {
-	CallID          string `json:"callID"`
-	CallDigest      string `json:"callDigest"`
-	Phase           string `json:"phase"`
-	ApprovalDigest  string `json:"approvalDigest,omitempty"`
-	ApprovalBounded bool   `json:"approvalBounded,omitempty"`
-	BudgetBound     bool   `json:"budgetBound,omitempty"`
-	LedgerID        string `json:"ledgerID,omitempty"`
+	CallID         string `json:"callID"`
+	CallDigest     string `json:"callDigest"`
+	Phase          string `json:"phase"`
+	ApprovalDigest string `json:"approvalDigest,omitempty"`
+	BudgetBound    bool   `json:"budgetBound,omitempty"`
+	LedgerID       string `json:"ledgerID,omitempty"`
 }
 
 const (
@@ -59,9 +97,9 @@ func validToolAdmission(state runState) bool {
 	positive := a.Phase == toolAdmissionAuthorized
 	unsent := a.Phase == toolAdmissionUnsent
 	if (!positive && !unsent && a.Phase != toolAdmissionEvaluating && a.Phase != toolAdmissionRequired) ||
-		(!positive && !unsent && (a.ApprovalDigest != "" || a.ApprovalBounded || a.BudgetBound || state.ToolDispatchID == a.CallID)) ||
+		(!positive && !unsent && (a.ApprovalDigest != "" || a.BudgetBound || state.ToolDispatchID == a.CallID)) ||
 		(unsent && state.ToolDispatchID == a.CallID) ||
-		(a.ApprovalDigest != "" && !validBindingFingerprint(a.ApprovalDigest)) || (a.ApprovalBounded && a.ApprovalDigest == "") ||
+		(a.ApprovalDigest != "" && !validBindingFingerprint(a.ApprovalDigest)) ||
 		(!a.BudgetBound && a.LedgerID != "") || a.LedgerID != strings.TrimSpace(a.LedgerID) {
 		return false
 	}

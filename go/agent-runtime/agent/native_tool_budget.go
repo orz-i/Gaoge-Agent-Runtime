@@ -15,7 +15,10 @@ import (
 func (r *Runner) executeNativeTool(ctx context.Context, source kernel.Snapshot, e pendingToolExecution, release func()) (kernel.Snapshot, bool, error) {
 	q := tools.ExecutionRequest{RunID: source.Run.ID, Call: tools.CloneCall(e.call)}
 	scope := source.Run.BudgetScopeID
-	bound := r.nativeRunBudget(ctx, source.Run.ID)
+	bound := r.runBudget
+	if bound != nil && bound.ledger.ID == "" {
+		bound = nil
+	}
 	if (bound == nil) != (scope == "") || bound != nil && bound.ledger.ID != scope {
 		return source, true, ErrToolReceiptMismatch
 	}
@@ -229,13 +232,7 @@ func (r *Runner) recordBudgetedToolReceipt(ctx context.Context, s kernel.Snapsho
 		return s, ErrToolReceiptMismatch
 	}
 	outcome := newToolOutcomeReceipt(result, callErr)
-	approval := ""
-	if r.rootCallbacks != nil && r.delegatedToolResults != nil && r.scopedRootCallbacks {
-		if qualified, ok := r.rootCallbacks.toolApprovals.committed(s, state, q.Call, result); ok {
-			approval = qualified.ApprovalDigest
-		}
-	}
-	if err := state.stageToolReceipt(q.Call, outcome, approval); err != nil {
+	if err := state.stageToolReceipt(q.Call, outcome); err != nil {
 		return s, err
 	}
 	encoded, err := encodeState(state)

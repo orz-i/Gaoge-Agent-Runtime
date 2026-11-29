@@ -141,26 +141,12 @@ func (runner *Runner) addRelatedSubtasks(ctx context.Context, invocations []Invo
 }
 
 func (runner *Runner) materializeSubtask(ctx context.Context, value Subtask, ledger *budget.Ledger) (Subtask, error) {
-	// A Delegation's persisted Handoff outcome belongs to its ChildRunner.
-	// A coincidentally named local Kernel Run may be a different task or even
-	// a foreign Tenant, and must not overwrite the delegated status, Goal,
-	// Result, approval, or the early terminal guard in CancelSubtask.
-	snapshot, err := runner.runtime.Load(ctx, value.RunID)
-	if errors.Is(err, kernel.ErrNotFound) {
+	snapshot, _, err := runner.delegationObservation(ctx, value.RunID)
+	if errors.Is(err, kernel.ErrNotFound) || errors.Is(err, ErrHandoffCancellationUnverified) {
 		return value, nil
 	}
 	if err != nil {
 		return value, err
-	}
-	frozen, _, proofErr := runner.verifiedLocalRelation(ctx, snapshot, false)
-	if proofErr != nil {
-		if !errors.Is(proofErr, ErrRuntimeCancellationUnverified) {
-			return value, proofErr
-		}
-		return value, nil
-	}
-	if value.Kind == "delegation" && frozen.ID == "" {
-		return value, nil
 	}
 	value.Status = string(snapshot.Run.Status)
 	value.Goal = snapshot.Run.Goal
@@ -340,11 +326,6 @@ func (runner *Runner) ResolveSubtaskApproval(ctx context.Context, turnID, taskID
 	if err != nil {
 		return Snapshot{}, err
 	}
-	// Approval resumes through the Agent (including its middleware), rather
-	// than bypassing the execution owner via direct Kernel cancellation.
-	if err = runner.verifyLocalApprovalRun(ctx, snapshot); err != nil {
-		return Snapshot{}, errors.Join(ErrConflict, err)
-	}
 	if snapshot.Checkpoint == nil || snapshot.Checkpoint.ID != checkpointID {
 		return Snapshot{}, ErrConflict
 	}
@@ -355,12 +336,8 @@ func (runner *Runner) ResolveSubtaskApproval(ctx context.Context, turnID, taskID
 	if err != nil || invocation.ParentItemID == "" || invocation.ExecutionRefID != task.RunID || invocation.TurnID != turn.ID {
 		return Snapshot{}, errors.Join(ErrConflict, err)
 	}
-	frozen, decodeErr := decodeFrozenHandoffDelegation(invocation.Input)
-	if decodeErr != nil {
-		return Snapshot{}, decodeErr
-	}
-	if !frozen.NativeLocal {
-		return Snapshot{}, ErrConflict
+	if err = runner.verifyNativeChild(ctx, invocation, snapshot); err != nil {
+		return Snapshot{}, err
 	}
 	resolved, resolveErr := runner.resolveNativeApproval(ctx, turn, invocation, snapshot,
 		plugin.ApprovalResponse{Decision: decision, Comment: strings.TrimSpace(request.Comment)})

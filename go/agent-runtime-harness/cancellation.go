@@ -57,7 +57,7 @@ func (runner *Runner) cancelSelectedRun(ctx context.Context, turn Turn, owner In
 			if current.Run.Kind == handoff.RemoteAgentRunKind {
 				return runner.cancelRemoteChild(ctx, owner, current)
 			}
-			if err = runner.verifyLocalRelationRun(ctx, current, true); err != nil {
+			if err = runner.verifyNativeChild(ctx, owner, current); err != nil {
 				return current, err
 			}
 		}
@@ -133,13 +133,13 @@ func (runner *Runner) cancelRemoteChild(ctx context.Context, owner Invocation, c
 // parent Run, and the child's hashed input supplies its frozen task envelope.
 // Missing/corrupt evidence is unknown remote outcome, never local authority.
 func (runner *Runner) originalHandoffParent(ctx context.Context, child Invocation) (handoff.Delegation, Invocation, error) {
-	return readOriginalHandoffParent(ctx, runner.store, runner.relationReader, child, true)
+	return readOriginalHandoffParent(ctx, runner.store, runner.relationReader, child)
 }
 
 // The native budget binding, negative decision and ordinary child control
 // share this exact original Host selection. Only a legacy fixed opaque
 // route may lack the complete execution envelope.
-func readOriginalHandoffParent(ctx context.Context, store Store, relations ContextRunRelationSource, child Invocation, requireEnvelope bool) (handoff.Delegation, Invocation, error) {
+func readOriginalHandoffParent(ctx context.Context, store Store, relations ContextRunRelationSource, child Invocation) (handoff.Delegation, Invocation, error) {
 	unverified := func(e error) (handoff.Delegation, Invocation, error) {
 		return handoff.Delegation{}, Invocation{}, errors.Join(ErrHandoffCancellationUnverified, e)
 	}
@@ -168,30 +168,25 @@ func readOriginalHandoffParent(ctx context.Context, store Store, relations Conte
 	if err != nil || parent.ID != item.InvocationID || parent.ID == child.ID || parent.TurnID != child.TurnID || parent.ExecutionRefID != payload.ParentRunID {
 		return unverified(errors.Join(ErrConflict, err))
 	}
-	if requireEnvelope && payload.Execution == nil {
+	if payload.Execution == nil || relations == nil {
 		return unverified(ErrConflict)
 	}
-	if d.NativeLocal || requireEnvelope && relations != nil {
-		if _, valid := frozenDelegationAdmissionPayload(child, item); !valid || invocationAttempt(parent) != binding.immediateParent() {
-			return unverified(ErrConflict)
-		}
-		if _, err = verifyProtectiveInvocation(ctx, store, child); err != nil {
-			return unverified(err)
-		}
-		root, err := loadTopLevelInvocation(ctx, store, child.TurnID)
-		if err != nil {
-			return unverified(err)
-		}
-		if _, err = verifyFrozenChildAttempts(ctx, store, child, root); err != nil {
-			return unverified(err)
-		}
-		if relations == nil {
-			return unverified(ErrConflict)
-		}
-		edge, err := relations.GetByChild(ctx, child.ExecutionRefID)
-		if err != nil || edge.Kind != runrelation.KindDelegation || edge.ParentRunID != parent.ExecutionRefID || edge.ChildRunID != child.ExecutionRefID || edge.OwnerNodeID != d.ID {
-			return unverified(errors.Join(ErrConflict, err))
-		}
+	if _, valid := frozenDelegationAdmissionPayload(child, item); !valid || invocationAttempt(parent) != binding.immediateParent() {
+		return unverified(ErrConflict)
+	}
+	if _, err = verifyProtectiveInvocation(ctx, store, child); err != nil {
+		return unverified(err)
+	}
+	root, err := loadTopLevelInvocation(ctx, store, child.TurnID)
+	if err != nil {
+		return unverified(err)
+	}
+	if _, err = verifyFrozenChildAttempts(ctx, store, child, root); err != nil {
+		return unverified(err)
+	}
+	edge, err := relations.GetByChild(ctx, child.ExecutionRefID)
+	if err != nil || edge.Kind != runrelation.KindDelegation || edge.ParentRunID != parent.ExecutionRefID || edge.ChildRunID != child.ExecutionRefID || edge.OwnerNodeID != d.ID {
+		return unverified(errors.Join(ErrConflict, err))
 	}
 	return d, parent, nil
 }
@@ -207,4 +202,14 @@ func (runner *Runner) localHandoffCancellationAuthority(ctx context.Context, chi
 		return handoff.Delegation{}, kernel.Run{}, errors.Join(ErrHandoffCancellationUnverified, err)
 	}
 	return d, source.Run, nil
+}
+
+// Host controls use the same original child selection as projection. The
+// Store checks native ancestor liveness in the control transaction.
+func (runner *Runner) verifyNativeChild(ctx context.Context, owner Invocation, candidate kernel.Snapshot) error {
+	frozen, _, err := runner.localHandoffCancellationAuthority(ctx, owner, candidate)
+	if err != nil || !frozen.NativeLocal || runner.nativeLocalDelegation(frozen) == nil {
+		return errors.Join(ErrRuntimeCancellationUnverified, err)
+	}
+	return nil
 }

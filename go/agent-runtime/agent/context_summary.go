@@ -8,7 +8,6 @@ import (
 	"strings"
 
 	runtimecontext "github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/context"
-	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/internal/callbackscope"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/jsoncontract"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/model"
@@ -40,9 +39,6 @@ func (adapter *ContextSummaryAdapter) plan(ctx context.Context, runner *Runner, 
 	if plan.PriorSummaryRun != nil {
 		copy := cloneSummarySnapshot(*plan.PriorSummaryRun)
 		plan.PriorSummaryRun = &copy
-	}
-	if !callbackscope.Operation(ctx, adapter.bounded, "context.summary.plan", plan) {
-		return ModelInvocation{}, false, ErrInvalidRequest
 	}
 	if !plan.Owner || !plan.ArtifactReader || plan.ExplicitWorkingState || !runtimecontext.SourceAlignedCheckpoint(plan.Cursor.Checkpoint) {
 		return ModelInvocation{}, false, nil

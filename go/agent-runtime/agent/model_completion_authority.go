@@ -7,7 +7,6 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/internal/callbackscope"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/model"
 )
 
@@ -29,14 +28,15 @@ type modelCompletionAuthority struct {
 	rejectionCode string
 }
 
-// One invocation-scoped carrier keeps the plan, receipt authority and
-// no-send nonce together across every Model middleware boundary.
+// One invocation-scoped carrier keeps the sampling plan and original model receipt together.
 type modelCallScope struct {
 	completion *modelCompletionAuthority
 }
 
+type modelCallKey struct{}
+
 func modelCallFrom(ctx context.Context) *modelCallScope {
-	call, _ := callbackscope.ModelCall(ctx).(*modelCallScope)
+	call, _ := ctx.Value(modelCallKey{}).(*modelCallScope)
 	return call
 }
 func (call *modelCallScope) samplingPlan() *SamplingPlan {

@@ -135,15 +135,6 @@ type RemoteShadowObserver interface {
 	CancelRemote(context.Context, string, uint64) (kernel.Snapshot, error)
 }
 
-// LocalKernelChildRunner is an explicit Host contract that its ChildRunner
-// executes directly in the supplied Kernel Runtime, not in a remote ChildRunner
-// or remote shadow. Only an explicitly fixed Config.Local can use this proof;
-// custom route implementations must never claim it based on Run metadata.
-type LocalKernelChildRunner interface {
-	ChildRunner
-	OwnsKernelRuntime(*kernel.Runtime) bool
-}
-
 // ChildRunnerResolver selects one explicitly composed child capability for a
 // durable Delegation. It is a narrow routing port, not a service locator: the
 // host owns the finite routing policy and returns an already constructed
@@ -165,16 +156,10 @@ func (resolver ChildRunnerResolverFunc) ResolveChild(
 	return resolver(ctx, delegation)
 }
 
-// Config fixes the Host's local executor and independently authorized remote
-// resolver. The frozen Delegation.Remote bit selects between them. Opaque is
-// only for custom nonremote executors; it cannot confer local Kernel authority
-// and cannot be combined with Local. Keep this composition stable on recovery.
+// Config supplies the original native Agent and Host-selected remote adapter.
 type Config struct {
-	Local  ChildRunner
-	Remote ChildRunnerResolver
-	Opaque ChildRunnerResolver
-	// PrepareLocal leaves scheduling to the Host. The same fixed Agent prepares
-	// the Run and later resumes it; there is no deferred ChildRunner engine.
+	Local        *agent.Runner
+	Remote       ChildRunnerResolver
 	PrepareLocal bool
 }
 
@@ -182,45 +167,18 @@ type Config struct {
 type Coordinator struct{ config Config }
 
 func New(config Config) (*Coordinator, error) {
-	if config.Local == nil && config.Remote == nil && config.Opaque == nil ||
-		config.Local != nil && config.Opaque != nil {
+	if config.Local == nil && (config.Remote == nil || config.PrepareLocal) {
 		return nil, ErrInvalidDelegation
-	}
-	if _, remote := config.Local.(RemoteShadowObserver); remote {
-		return nil, ErrInvalidDelegation
-	}
-	if native, ok := config.Local.(*agent.Runner); ok && native == nil {
-		return nil, ErrInvalidDelegation
-	}
-	if config.PrepareLocal {
-		if _, ok := config.Local.(*agent.Runner); !ok {
-			return nil, ErrInvalidDelegation
-		}
 	}
 	return &Coordinator{config: config}, nil
 }
 
-// ObservesLocalKernelRunner describes the fixed local binding, not authority
-// over a particular Delegation. Opaque and remote resolvers are never called.
-func (coordinator *Coordinator) ObservesLocalKernelRunner(runtime *kernel.Runtime) bool {
-	if coordinator == nil || runtime == nil {
-		return false
-	}
-	if child, ok := coordinator.config.Local.(*agent.Runner); ok {
-		return child.ObservesKernelRuntime(runtime)
-	}
-	owner, ok := coordinator.config.Local.(LocalKernelChildRunner)
-	return ok && owner.OwnsKernelRuntime(runtime)
-}
-
-// LocalAgent returns only the original native executor, never a same-Kernel
-// substitute supplied by an opaque or remote resolver.
+// LocalAgent returns the fixed native executor for this Runtime.
 func (coordinator *Coordinator) LocalAgent(runtime *kernel.Runtime) *agent.Runner {
-	if !coordinator.ObservesLocalKernelRunner(runtime) {
+	if coordinator == nil || !coordinator.config.Local.ObservesKernelRuntime(runtime) {
 		return nil
 	}
-	original, _ := coordinator.config.Local.(*agent.Runner)
-	return original
+	return coordinator.config.Local
 }
 
 // PreparesLocal is a Host scheduling choice, not execution ownership.
@@ -228,13 +186,13 @@ func (coordinator *Coordinator) PreparesLocal() bool {
 	return coordinator != nil && coordinator.config.PrepareLocal
 }
 
-// StartOrLoad returns the existing Child Run or starts it with the persisted ID.
+// StartOrLoad forwards a remote Start or observes its original shadow.
 func (coordinator *Coordinator) StartOrLoad(
 	ctx context.Context,
 	parent kernel.Snapshot,
 	delegation Delegation,
 ) (Delegation, error) {
-	if delegation.NativeLocal {
+	if !delegation.Remote || delegation.NativeLocal {
 		return Delegation{}, ErrInvalidDelegation
 	}
 	delegation, children, child, err := coordinator.observeRoutedChild(ctx, parent, delegation)
@@ -243,10 +201,6 @@ func (coordinator *Coordinator) StartOrLoad(
 	}
 	if children == nil || !errors.Is(err, kernel.ErrNotFound) {
 		return Delegation{}, err
-	}
-	start := children.StartRun
-	if !delegation.Remote && coordinator.PreparesLocal() {
-		start = coordinator.config.Local.(*agent.Runner).PrepareRun
 	}
 	childCtx := ctx
 	childDeadline := parent.Run.DeadlineAt
@@ -269,7 +223,7 @@ func (coordinator *Coordinator) StartOrLoad(
 	if delegation.Remote {
 		request.LogicalParentRunID = parent.Run.ID
 	}
-	child, err = start(childCtx, request)
+	child, err = children.StartRun(childCtx, request)
 	if child.Run.ID == "" && err != nil {
 		return Delegation{}, err
 	}
@@ -461,44 +415,27 @@ func boundDelegationModelOutput(parent kernel.Snapshot, delegation Delegation) (
 }
 
 func (coordinator *Coordinator) resolveChild(ctx context.Context, delegation Delegation) (ChildRunner, error) {
-	children := coordinator.config.Local
-	resolver := coordinator.config.Opaque
-	if delegation.Remote {
-		children, resolver = nil, coordinator.config.Remote
+	if !delegation.Remote {
+		if !delegation.NativeLocal || coordinator.config.Local == nil {
+			return nil, ErrInvalidDelegation
+		}
+		return coordinator.config.Local, nil
 	}
-	var err error
-	if resolver != nil {
-		children, err = resolver.ResolveChild(ctx, cloneDelegation(delegation))
+	if coordinator.config.Remote == nil || !RemoteGoalOnly(delegation) {
+		return nil, ErrInvalidDelegation
 	}
+	children, err := coordinator.config.Remote.ResolveChild(ctx, cloneDelegation(delegation))
 	if err != nil {
 		return nil, errors.Join(ErrChildUnavailable, err)
 	}
-	if children == nil {
-		return nil, ErrChildUnavailable
-	}
-	// Strict JSON output is a native Agent model contract. Non-native child
-	// routes (including remote shadows) have no proof they can enforce it;
-	// deny before LoadRun/StartRun can dispatch external work. This keeps
-	// protocol-specific capabilities out of this Handoff boundary.
-	remote, isRemote := children.(RemoteShadowObserver)
-	if isRemote != delegation.Remote || (delegation.Remote &&
-		(!RemoteGoalOnly(delegation) || remote.RemoteRuntime() == nil || !remote.MatchesRemoteDelegation(delegation))) {
-		// A remote route must prove original protocol identity and local
-		// receipt before ANY StartRun/LoadRun. An ordinary ChildRunner must
-		// never impersonate either a remote shadow or a native Agent.
+	remote, ok := children.(RemoteShadowObserver)
+	if !ok || remote.RemoteRuntime() == nil || !remote.MatchesRemoteDelegation(delegation) {
 		return nil, ErrInvalidDelegation
 	}
-	if delegation.Remote {
-		if local, ok := coordinator.config.Local.(*agent.Runner); ok && !local.ObservesKernelRuntime(remote.RemoteRuntime()) {
-			return nil, ErrChildRunUnverified
-		}
+	if local := coordinator.config.Local; local != nil && !local.ObservesKernelRuntime(remote.RemoteRuntime()) {
+		return nil, ErrChildRunUnverified
 	}
-	if delegation.OutputContract != nil {
-		if child, ok := children.(*agent.Runner); !ok || child == nil {
-			return nil, ErrInvalidDelegation
-		}
-	}
-	return children, nil
+	return remote, nil
 }
 
 // ResolveJoin deterministically projects Delegation status into a monotonic Join decision.

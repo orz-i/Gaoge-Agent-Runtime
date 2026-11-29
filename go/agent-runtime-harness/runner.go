@@ -284,10 +284,6 @@ func (runner *Runner) ResolveApproval(
 	if resolved.Run.ID == "" {
 		return Snapshot{}, resolveErr
 	}
-	if errors.Is(resolveErr, agent.ErrRootOutcomeUnknown) {
-		snapshot, loadErr := runner.loadSnapshot(ctx, turn, &resolved)
-		return snapshot, errors.Join(resolveErr, loadErr)
-	}
 	snapshot, syncErr := runner.syncRuntimeSnapshot(ctx, turn, invocation, resolved)
 	return snapshot, errors.Join(resolveErr, syncErr)
 }

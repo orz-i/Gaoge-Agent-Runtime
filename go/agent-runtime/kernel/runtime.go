@@ -39,22 +39,22 @@ func (runtime *Runtime) Cancel(
 	// revision rejects cancellation before ApplyControl can begin.
 	current, err := runtime.Load(ctx, runID)
 	if err != nil {
-		return Snapshot{}, controlNoEffectBeforeStore(err)
+		return Snapshot{}, err
 	}
 	if current.Run.Revision != expectedRevision {
-		return Snapshot{}, controlNoEffectBeforeStore(ErrConflict)
+		return Snapshot{}, ErrConflict
 	}
 	// A remote shadow is not a local execution. Until its original adapter
 	// records protocol evidence, generic subtree control cannot forge an ACK.
 	if current.Run.Kind == "agent.remote" {
-		return current, controlNoEffectBeforeStore(ErrEffectPending)
+		return current, ErrEffectPending
 	}
 	if terminalStatus(current.Run.Status) {
 		return current, nil
 	}
 	children, err := runtime.ListChildRuns(ctx, runID)
 	if err != nil {
-		return Snapshot{}, controlNoEffectBeforeStore(err)
+		return Snapshot{}, err
 	}
 	for _, child := range children {
 		if !terminalStatus(child.Run.Status) {

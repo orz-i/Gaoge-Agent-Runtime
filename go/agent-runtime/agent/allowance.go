@@ -136,41 +136,41 @@ func (runner *Runner) GrantCallAllowance(
 	if runner == nil || strings.TrimSpace(runID) == "" || expectedRevision == 0 ||
 		increment.Renewal != nil || increment.LLMCalls < 0 || increment.ToolCalls < 0 ||
 		increment.LLMCalls == 0 && increment.ToolCalls == 0 {
-		return kernel.Snapshot{}, agentControlNoEffect(ErrInvalidCallAllowance)
+		return kernel.Snapshot{}, ErrInvalidCallAllowance
 	}
 	snapshot, state, err := runner.loadState(ctx, runID)
 	if err != nil {
-		return kernel.Snapshot{}, agentControlNoEffect(err)
+		return kernel.Snapshot{}, err
 	}
 	if snapshot.Run.Revision != expectedRevision {
-		return kernel.Snapshot{}, agentControlNoEffect(kernel.ErrConflict)
+		return kernel.Snapshot{}, kernel.ErrConflict
 	}
 	if snapshot.Run.Status != kernel.RunStatusPausedBudget || state.CallAllowance == nil {
-		return snapshot, agentControlNoEffect(ErrRunNotBudgetPaused)
+		return snapshot, ErrRunNotBudgetPaused
 	}
 	if snapshot.Run.DeadlineAt != nil && !snapshot.Run.DeadlineAt.After(runner.clock.Now()) {
-		return snapshot, agentControlNoEffect(kernel.ErrDeadline)
+		return snapshot, kernel.ErrDeadline
 	}
 	// A grant may only resolve the blocked dimension. Other dimensions cannot
 	// be silently expanded during an unrelated approval or allowance action.
 	switch snapshot.Run.ErrorCode {
 	case modelAllowanceErrorCode:
 		if increment.LLMCalls == 0 || increment.ToolCalls != 0 {
-			return snapshot, agentControlNoEffect(ErrInvalidCallAllowance)
+			return snapshot, ErrInvalidCallAllowance
 		}
 	case toolAllowanceErrorCode:
 		if increment.ToolCalls == 0 || increment.LLMCalls != 0 {
-			return snapshot, agentControlNoEffect(ErrInvalidCallAllowance)
+			return snapshot, ErrInvalidCallAllowance
 		}
 	default:
-		return snapshot, agentControlNoEffect(ErrRunNotBudgetPaused)
+		return snapshot, ErrRunNotBudgetPaused
 	}
 	if err = state.extendCallAllowance(increment); err != nil {
-		return snapshot, agentControlNoEffect(err)
+		return snapshot, err
 	}
 	encoded, err := encodeState(state)
 	if err != nil {
-		return kernel.Snapshot{}, agentControlNoEffect(err)
+		return kernel.Snapshot{}, err
 	}
 	// Durable wakeup is committed with the CAS; stale worker deliveries are
 	// filtered by ExpectedRevision before any additional model/Tool dispatch.
@@ -181,13 +181,6 @@ func (runner *Runner) GrantCallAllowance(
 			Status: kernel.RunStatusRunning, State: encoded, Checkpoint: snapshot.Checkpoint,
 			Events: []kernel.EventDraft{{Type: "agent.allowance_granted", Message: snapshot.Run.ErrorCode, Wakeup: true}},
 		}, proof)
-	if err != nil && kernel.IsControlNoEffect(err) {
-		// Kernel certifies this attempt failed before entering its
-		// write-capable Store boundary. Preserve the original error for
-		// diagnostics, and let Harness retire only this native control's
-		// pending dispatch grant.
-		return running, agentControlNoEffect(err)
-	}
 	if err == nil {
 		runner.publishRunEvent(ctx, running, EventRunResumed, false)
 	}

@@ -8,7 +8,6 @@ import (
 
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/budget"
 	runtimecontext "github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/context"
-	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/internal/callbackscope"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/model"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/plugin"
 )
@@ -91,22 +90,15 @@ func NewBoundedContextAdapter(manager *runtimecontext.Manager, ports BoundedCont
 	}
 	return &BoundedContextAdapter{manager: manager, ports: ports}, nil
 }
-func (a *BoundedContextAdapter) hydrate(ctx context.Context, inv plugin.RunInvocation) (context.Context, BoundedContextHydration, error) {
+func (a *BoundedContextAdapter) hydrate(ctx context.Context, inv plugin.RunInvocation) (context.Context, error) {
 	hydrated, source, err := a.ports.Hydrate(ctx, inv)
 	if err != nil {
-		return ctx, BoundedContextHydration{}, err
+		return ctx, err
 	}
-	if hydrated == nil || source.RunID != inv.RunID || len(source.SourceBinding) == 0 || !json.Valid(source.SourceBinding) {
-		return ctx, BoundedContextHydration{}, ErrInvalidRequest
+	if hydrated == nil || source.RunID != inv.RunID || !json.Valid(source.SourceBinding) {
+		return ctx, ErrInvalidRequest
 	}
-	callbackscope.Operation(ctx, a, "context.hydrated", source)
-	return hydrated, source, nil
-}
-
-func (a *BoundedContextAdapter) finishHydration(ctx context.Context, source BoundedContextHydration) {
-	// Hydration has returned and all downstream work has actually exited.
-	// There is no hidden post-Next Host callback here.
-	callbackscope.Record(ctx, a, "context.hydrate.returned", source)
+	return hydrated, nil
 }
 
 // prepare owns the only Context preparation algorithm. Only a rejection
@@ -192,13 +184,6 @@ func (a *BoundedContextAdapter) prepare(ctx context.Context, incoming model.Requ
 	if err = a.ports.BindCheckpoint(ctx, plan.Checkpoint.ID, saved); err != nil {
 		return model.Request{}, err
 	}
-	callbackscope.Operation(ctx, a, "context.checkpoint:"+saved.ID, struct {
-		RunID, TurnID       string
-		TurnRevision        uint64
-		Source              json.RawMessage
-		Previous, Committed runtimecontext.Checkpoint
-		Artifacts           []runtimecontext.Artifact
-	}{incoming.RunID, plan.TurnID, plan.TurnRevision, plan.SourceBinding, *plan.Checkpoint, saved, choice.artifacts})
 	return request, nil
 }
 func sameBoundedValue(a, b any) bool {

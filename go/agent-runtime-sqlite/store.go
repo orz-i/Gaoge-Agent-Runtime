@@ -380,7 +380,7 @@ func (s *Store) Commit(ctx context.Context, id string, rev uint64, m kernel.Stor
 			return kernel.Snapshot{}, false, e
 		}
 	}
-	rows, e := tx.QueryContext(ctx, `SELECT effect_id,run_id,kind,phase,input_json,outcome_json FROM runtime_effects WHERE run_id=?`, id)
+	rows, e := tx.QueryContext(ctx, `SELECT effect_id,run_id,kind,phase,input_json,outcome_json FROM runtime_effects WHERE run_id=? AND phase IN ('pending','recorded')`, id)
 	if e != nil {
 		return kernel.Snapshot{}, false, e
 	}

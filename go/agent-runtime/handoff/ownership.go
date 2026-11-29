@@ -3,34 +3,13 @@ package handoff
 import (
 	"context"
 
-	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/agent"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
 )
 
 // ObservesLocalDelegation requires the Host-frozen route and fixed local
 // executor. A resolver returning a native Agent cannot lend it this authority.
 func (c *Coordinator) ObservesLocalDelegation(rt *kernel.Runtime, d Delegation) bool {
-	return validDelegation(d) && !d.Remote && c.ObservesLocalKernelRunner(rt)
-}
-
-// VerifiedLocalToolResult reads only the original local Agent's outcome proof.
-func (c *Coordinator) VerifiedLocalToolResult(ctx context.Context, rt *kernel.Runtime, d Delegation, child kernel.Snapshot) bool {
-	original := c.LocalAgent(rt)
-	return original != nil && c.ObservesLocalDelegation(rt, d) && child.Run.ID == d.ChildRunID &&
-		original.VerifyDeferredToolResults(ctx, rt, child)
-}
-
-// VerifiedLocalDelegationControl proves physical custody separately from a
-// read-only binding. Preparing a Run does not retire an outstanding callback.
-func (c *Coordinator) VerifiedLocalDelegationControl(ctx context.Context, rt *kernel.Runtime, d Delegation, child kernel.Snapshot) bool {
-	if !c.ObservesLocalDelegation(rt, d) || child.Run.Kind != agent.RunKind {
-		return false
-	}
-	if native := c.LocalAgent(rt); native != nil {
-		return native.ObservesKernelRuntime(rt)
-	}
-	owner, ok := c.config.Local.(LocalKernelChildRunner)
-	return ok && owner.OwnsKernelRuntime(rt)
+	return validDelegation(d) && !d.Remote && c.LocalAgent(rt) != nil
 }
 
 // OwnsRemoteRoutes requires the original same-Kernel local/remote composition;

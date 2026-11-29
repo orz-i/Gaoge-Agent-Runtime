@@ -3,9 +3,7 @@ package agent
 import (
 	"context"
 
-	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/internal/callbackscope"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
-	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/model"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/plugin"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/tools"
 )
@@ -24,18 +22,9 @@ func selectFirstPartyStages(d *Dependencies) error {
 	return nil
 }
 
-func finishNativeStage(ticket *callbackscope.Ticket, err *error) {
-	if failure := recover(); failure != nil {
-		callbackscope.Aborted(ticket)
-		panic(failure)
-	}
-	callbackscope.Returned(ticket, *err)
-}
-
 // Private continuations connect only the fixed Runtime stages. They are not
 // registration points and never cross a Host extension boundary.
 type runContinuation func(context.Context) (kernel.Snapshot, error)
-type modelCall func(context.Context, model.Request, model.StreamSink) (model.Response, error)
 type toolCall func(context.Context) (tools.ExecutionResult, error)
 
 // Original Budget scope, Context hydration, native operation, then settlement.
@@ -44,20 +33,13 @@ func (r *Runner) invokeFirstPartyRun(ctx context.Context, inv plugin.RunInvocati
 	if b == nil {
 		return r.invokeContextRun(ctx, inv, terminal)
 	}
-	stageCtx, ticket := callbackscope.Enter(ctx, inv.RunID, b, inv)
-	if ticket == nil {
-		return kernel.Snapshot{}, ErrInvalidRequest
-	}
-	defer finishNativeStage(ticket, &err)
-	admission, err := b.admitRun(stageCtx, inv)
+	admission, err := b.admitRun(ctx, inv)
 	if err != nil {
 		return kernel.Snapshot{}, err
 	}
-	if admission.projectionErr == nil && admission.ledger.ID != "" {
-		callbackscope.Operation(stageCtx, b, "budget.admitted", admission.ledger)
-	}
-	out, err = r.invokeContextRun(stageCtx, inv, terminal)
-	return b.finishRun(stageCtx, inv, admission, out, err)
+	r.runBudget = admission
+	out, err = r.invokeContextRun(ctx, inv, terminal)
+	return b.finishRun(ctx, inv, admission, out, err)
 }
 
 func (r *Runner) invokeContextRun(ctx context.Context, inv plugin.RunInvocation, terminal runContinuation) (out kernel.Snapshot, err error) {
@@ -65,36 +47,11 @@ func (r *Runner) invokeContextRun(ctx context.Context, inv plugin.RunInvocation,
 	if a == nil {
 		return terminal(ctx)
 	}
-	stageCtx, ticket := callbackscope.Enter(ctx, inv.RunID, a, inv)
-	if ticket == nil {
-		return kernel.Snapshot{}, ErrInvalidRequest
-	}
-	defer finishNativeStage(ticket, &err)
-	hydrated, source, err := a.hydrate(stageCtx, inv)
+	hydrated, err := a.hydrate(ctx, inv)
 	if err != nil {
 		return kernel.Snapshot{}, err
 	}
-	out, err = terminal(callbackscope.Inherit(hydrated, stageCtx))
-	a.finishHydration(stageCtx, source)
-	return out, err
-}
-
-func (r *Runner) invokeAdmittedModel(ctx context.Context, request model.Request, emit model.StreamSink, terminal modelCall) (out model.Response, err error) {
-	b := r.modelAdmissionBarrier
-	if b == nil {
-		return terminal(ctx, request, emit)
-	}
-	stageCtx, ticket := callbackscope.Enter(ctx, request.RunID, b, request)
-	if ticket == nil {
-		return model.Response{}, ErrInvalidRequest
-	}
-	defer finishNativeStage(ticket, &err)
-	if err = b.wait(stageCtx); err != nil {
-		return model.Response{}, err
-	}
-	out, err = terminal(stageCtx, request, emit)
-	callbackscope.Record(stageCtx, b, "model.admission_barrier.returned", request)
-	return out, err
+	return terminal(hydrated)
 }
 
 func (r *Runner) invokeProjectedTool(ctx context.Context, inv plugin.ToolInvocation, terminal toolCall) (out tools.ExecutionResult, err error) {
@@ -102,15 +59,10 @@ func (r *Runner) invokeProjectedTool(ctx context.Context, inv plugin.ToolInvocat
 	if a == nil {
 		return terminal(ctx)
 	}
-	stageCtx, ticket := callbackscope.EnterTool(ctx, inv.Run.ID, a, inv)
-	if ticket == nil {
-		return tools.ExecutionResult{}, ErrInvalidRequest
+	scope, started, projectionErr := a.start(ctx, inv)
+	out, err = terminal(ctx)
+	if projectionErr == nil {
+		a.finish(ctx, scope, started, inv, tools.CloneExecutionResult(out), err)
 	}
-	defer finishNativeStage(ticket, &err)
-	scope, started, err := a.start(stageCtx, inv)
-	if err != nil {
-		return tools.ExecutionResult{}, err
-	}
-	out, err = terminal(stageCtx)
-	return a.finish(stageCtx, scope, started, inv, out, err)
+	return out, err
 }

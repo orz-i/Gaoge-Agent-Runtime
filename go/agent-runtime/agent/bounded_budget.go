@@ -6,7 +6,6 @@ import (
 	"sync/atomic"
 
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/budget"
-	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/internal/callbackscope"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/model"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/plugin"
@@ -160,12 +159,9 @@ type runBudgetAdmission struct {
 // AFTER it cannot retroactively erase the admitted reducer; the existing
 // Kernel Grant/CAS still owns the state transition. No distributed atomic
 // transaction or durable authority is inferred from this observation.
-func requireReceiptConsumption(ctx context.Context, runID, originalLedger string, owner *BoundedBudgetAdapter) error {
-	frame, _ := callbackscope.RunCall(ctx).(*nativeRunAdmission)
-	var bound *runBudgetAdmission
-	if frame != nil && frame.invocation.RunID == runID {
-		bound = frame.budget.Load()
-	}
+func (r *Runner) requireReceiptConsumption(ctx context.Context, runID, originalLedger string) error {
+	owner := r.boundedBudget
+	bound := r.runBudget
 	if bound != nil {
 		if originalLedger != "" && (owner != bound.adapter || originalLedger != bound.ledger.ID) {
 			return budget.ErrLedgerConflict
@@ -208,15 +204,7 @@ func requireReceiptConsumption(ctx context.Context, runID, originalLedger string
 }
 
 func (a *BoundedBudgetAdapter) admitRun(ctx context.Context, inv plugin.RunInvocation) (*runBudgetAdmission, error) {
-	frame, _ := callbackscope.RunCall(ctx).(*nativeRunAdmission)
-	receiptOnly := frame != nil && frame.invocation == inv && frame.receiptOnly
-	var l budget.Ledger
-	var err error
-	if receiptOnly {
-		l, err = a.bindReceiptScope(ctx, inv.RunID, frame.receiptLedger)
-	} else {
-		l, err = a.bind(ctx, inv.RunID)
-	}
+	l, err := a.bind(ctx, inv.RunID)
 	if err != nil {
 		return nil, err
 	}
@@ -237,26 +225,10 @@ func (a *BoundedBudgetAdapter) admitRun(ctx context.Context, inv plugin.RunInvoc
 		}
 		l = current
 		if l.RunCancelled(inv.RunID) {
-			// No Next has entered. Only the actual bounded frame, after
-			// native ledger and projection acknowledgement, can return a
-			// qualified original admission denial. Do not mint a Tool or
-			// model receipt, or certify a failed Host projection.
-			if ownErr == nil {
-				if denial := recordBudgetRunDenial(ctx, a, inv, l); denial != nil {
-					return nil, denial
-				}
-			}
 			return nil, errors.Join(budget.ErrExhausted, ownErr)
 		}
-		if receiptOnly && ownErr != nil {
-			return nil, ownErr
-		}
 	}
-	admission := &runBudgetAdmission{adapter: a, ledger: l, projectionErr: ownErr}
-	if frame != nil && frame.invocation == inv {
-		frame.budget.Store(admission)
-	}
-	return admission, nil
+	return &runBudgetAdmission{adapter: a, ledger: l, projectionErr: ownErr}, nil
 }
 
 func (a *BoundedBudgetAdapter) finishRun(ctx context.Context, inv plugin.RunInvocation, admission *runBudgetAdmission, out kernel.Snapshot, callErr error) (kernel.Snapshot, error) {
@@ -276,14 +248,7 @@ func (a *BoundedBudgetAdapter) finishRun(ctx context.Context, inv plugin.RunInvo
 		ownErr = errors.Join(ownErr, e)
 		if e == nil {
 			ownErr = errors.Join(ownErr, a.ports.Project(accounting, updated))
-			l = updated
 		}
-	}
-	if ownErr == nil {
-		callbackscope.Record(ctx, a, "budget.run.returned", struct {
-			Invocation plugin.RunInvocation
-			Ledger     budget.Ledger
-		}{inv, l})
 	}
 	return out, errors.Join(callErr, ownErr)
 }

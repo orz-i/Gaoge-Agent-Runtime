@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"reflect"
 	"strings"
 	"time"
@@ -185,37 +184,29 @@ func ValidateControl(current Snapshot, guard ControlGuard, mutation StoreMutatio
 func (runtime *Runtime) ApplyControl(ctx context.Context, runID string, expectedRevision uint64,
 	guard ControlGuard, mutation Mutation, permit *featurecontrol.Proof) (Snapshot, bool, error) {
 	if runtime == nil || mutation.Ledger != nil || hasReservedApplyEvidence(mutation.Events) {
-		return Snapshot{}, false, controlNoEffectBeforeStore(ErrInvalidInput)
+		return Snapshot{}, false, ErrInvalidInput
 	}
 	current, err := runtime.Load(ctx, runID)
 	if err != nil {
-		return Snapshot{}, false, controlNoEffectBeforeStore(err)
+		return Snapshot{}, false, err
 	}
 	if current.Run.Revision != expectedRevision {
-		return Snapshot{}, false, controlNoEffectBeforeStore(ErrConflict)
+		return Snapshot{}, false, ErrConflict
 	}
 	if err = validateMutation(current, mutation); err != nil {
-		return Snapshot{}, false, controlNoEffectBeforeStore(err)
+		return Snapshot{}, false, err
 	}
 	next := runtime.makeStoreMutation(current, mutation)
 	// The Store sees the exact same unforgeable, mutation-bound proof and
 	// checks it again under the authoritative transaction/row lock.
 	guard.verified = permit
 	if err = ValidateControl(current, guard, next, runtime.Now()); err != nil {
-		return Snapshot{}, false, controlNoEffectBeforeStore(err)
+		return Snapshot{}, false, err
 	}
 	if guard.Kind == ControlApproval {
 		if err := runtime.stampApprovalDispatch(current, &next); err != nil {
-			return Snapshot{}, false, controlNoEffectBeforeStore(err)
+			return Snapshot{}, false, err
 		}
 	}
-	// Write-capable Store code begins here. Never certify a Store-returned
-	// error as no-effect: even a failed CAS response can be outcome-unknown.
-	snapshot, revoked, writeErr := runtime.store.Commit(ctx, runID, expectedRevision, next, ControlCommit(guard))
-	if guard.Kind == ControlCancel && errors.Is(writeErr, ErrChildExecutionBusy) {
-		// Store must reject a busy owner before any CAS mutation; unlike a
-		// generic ErrConflict this is a source-specific no-effect proof.
-		return Snapshot{}, false, &controlChildBusyNoEffect{cause: writeErr}
-	}
-	return snapshot, revoked, controlStoreOutcome(writeErr)
+	return runtime.store.Commit(ctx, runID, expectedRevision, next, ControlCommit(guard))
 }

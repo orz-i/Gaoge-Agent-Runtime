@@ -11,7 +11,6 @@ import (
 	"time"
 
 	runtimebudget "github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/budget"
-	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/internal/callbackscope"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/internal/featurecontrol"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/model"
@@ -53,12 +52,6 @@ var (
 	ErrUsageUnavailable         = errors.New("agent model usage unavailable for configured token budget")
 	ErrApprovalRequired         = errors.New("agent run approval is required")
 	ErrRunTerminal              = errors.New("agent run is terminal")
-	// ErrControlNoEffect is returned by native Agent controls only when the
-	// current attempt failed BEFORE approval middleware/physical dispatch or
-	// Kernel ApplyControl. It proves nothing about earlier attempts or
-	// independently running external work. Never attach it to uncertain
-	// post-dispatch outcomes.
-	ErrControlNoEffect = errors.New("agent control did not dispatch an effect")
 )
 
 func (runner *Runner) completeWithToolResult(
@@ -111,7 +104,6 @@ func (runner *Runner) validateCompletion(
 ) (CompletionCorrection, error) {
 	for _, policy := range runner.completionPolicies {
 		correction, err := policy.ValidateCompletion(ctx, run, response)
-		runner.noteRootCallbackFailure(err)
 		if err != nil {
 			return CompletionCorrection{}, err
 		}
@@ -275,8 +267,6 @@ type Dependencies struct {
 	ToolDiscovery         ToolDiscovery
 	Observers             []plugin.Observer
 	Telemetry             []observability.Recorder
-	// ModelAdmissionBarrier synchronizes admission before the final physical guard.
-	ModelAdmissionBarrier *ModelAdmissionBarrier
 	// ToolTimeline projects the fixed Tool lifecycle; it cannot dispatch Tools.
 	ToolTimeline *BoundedToolTimelineAdapter
 	// PrepareModelRequest is the only pre-commit message/Tool schema projection.
@@ -303,9 +293,6 @@ type Dependencies struct {
 	ModelOutcomeVerifier ModelOutcomeVerifier
 	// ExternalToolNoEffectVerifier reads receipts for withdrawals before execution.
 	ExternalToolNoEffectVerifier ExternalToolNoEffectVerifier
-	// DelegatedToolResults inspects original owner receipts for completed
-	// delegated results. It never executes a Tool or grants physical control.
-	DelegatedToolResults ToolOutcomeVerifier
 	// DeferResumption leaves resolved approval transitions running for a composed
 	// continuation worker. The standalone SDK keeps synchronous behavior by default.
 	DeferResumption bool
@@ -363,18 +350,15 @@ type Runner struct {
 	approvals                plugin.ApprovalHandler
 	approvalControlPreflight func(context.Context, kernel.Snapshot) error
 	startControlPreflight    func(context.Context, StartRequest) error
-	hasRunStages             bool
-	rootCallbacks            *rootCallbackState
-	boundedCallbacks         []any
 	boundedContext           *BoundedContextAdapter
 	boundedBudget            *BoundedBudgetAdapter
+	runBudget                *runBudgetAdmission
 	contextSummary           *ContextSummaryAdapter
 	approvalPolicies         *plugin.ApprovalPolicySet
 	hostedTools              HostedToolCatalog
 	discovery                ToolDiscovery
 	observers                *plugin.ObserverSet
 	telemetry                *observability.Set
-	modelAdmissionBarrier    *ModelAdmissionBarrier
 	toolTimeline             *BoundedToolTimelineAdapter
 	prepareModelRequest      ModelRequestPreparer
 	modelPolicyNormalizer    ModelPolicyNormalizer
@@ -390,50 +374,38 @@ type Runner struct {
 	defaultRunOwner          bool
 	toolOutcomeVerifier      ToolOutcomeVerifier
 	externalNoEffectVerifier ExternalToolNoEffectVerifier
-	delegatedToolResults     ToolOutcomeVerifier
 	modelOutcomeVerifier     ModelOutcomeVerifier
 	modelLimiter             *callLimiter
 	toolLimiter              *callLimiter
 	deferResume              bool
 
-	// Frozen at composition: Host middleware/preparers may issue effects
-	// after Kernel Cancel, even when the native Run is already terminal.
-	kernelOwnedStartCancellation bool
-	// Native/Deferred authority is classified once at composition. A
-	// never-dispatched prepared Root has its own Kernel-origin no-effect
-	// witness; it cannot upgrade later Host callback effects to settled.
-	trustedDeferredPreparedControl bool
-	trustedDeferredRootControl     bool
-	scopedRootCallbacks            bool
-	hasApprovalPolicies            bool
-	boundedApproval                bool
+	hasApprovalPolicies bool
 }
 
 type runState struct {
 	ExternalToolCancellation *externalToolCancellation `json:"externalToolCancellation,omitempty"`
 
-	DelegatedToolReceipts []delegatedToolReceipt     `json:"delegatedToolReceipts,omitempty"`
-	ToolReturns           []returnedTool             `json:"toolReturns,omitempty"`
-	OriginFingerprint     string                     `json:"originFingerprint,omitempty"`
-	Messages              []model.Message            `json:"messages"`
-	Model                 string                     `json:"model,omitempty"`
-	ModelOptions          json.RawMessage            `json:"modelOptions,omitempty"`
-	OutputContract        *model.OutputContract      `json:"outputContract,omitempty"`
-	MaxModelOutputTokens  int64                      `json:"maxModelOutputTokens,omitempty"`
-	WorkingStateSummary   *WorkingStateSummaryPolicy `json:"workingStateSummary,omitempty"`
-	ToolKeys              []string                   `json:"toolKeys"`
-	RequiredToolKeys      []string                   `json:"requiredToolKeys,omitempty"`
-	HostedToolGrants      []HostedToolGrant          `json:"hostedToolGrants,omitempty"`
-	Discovery             *discoveryState            `json:"discovery,omitempty"`
-	BlockedToolKeys       []string                   `json:"blockedToolKeys,omitempty"`
-	RequireToolCall       bool                       `json:"requireToolCall,omitempty"`
-	CompletionRepair      bool                       `json:"completionRepair,omitempty"`
-	Budget                runtimebudget.Snapshot     `json:"budget"`
-	CallAllowance         *callAllowanceState        `json:"callAllowance,omitempty"`
-	PendingCalls          []tools.Call               `json:"pendingCalls,omitempty"`
-	PendingToolCatalog    map[string]string          `json:"pendingToolCatalog,omitempty"`
-	PendingApproval       *pendingToolApproval       `json:"pendingApproval,omitempty"`
-	ToolAdmission         *toolAdmission             `json:"toolAdmission,omitempty"`
+	ToolReturns          []returnedTool             `json:"toolReturns,omitempty"`
+	OriginFingerprint    string                     `json:"originFingerprint,omitempty"`
+	Messages             []model.Message            `json:"messages"`
+	Model                string                     `json:"model,omitempty"`
+	ModelOptions         json.RawMessage            `json:"modelOptions,omitempty"`
+	OutputContract       *model.OutputContract      `json:"outputContract,omitempty"`
+	MaxModelOutputTokens int64                      `json:"maxModelOutputTokens,omitempty"`
+	WorkingStateSummary  *WorkingStateSummaryPolicy `json:"workingStateSummary,omitempty"`
+	ToolKeys             []string                   `json:"toolKeys"`
+	RequiredToolKeys     []string                   `json:"requiredToolKeys,omitempty"`
+	HostedToolGrants     []HostedToolGrant          `json:"hostedToolGrants,omitempty"`
+	Discovery            *discoveryState            `json:"discovery,omitempty"`
+	BlockedToolKeys      []string                   `json:"blockedToolKeys,omitempty"`
+	RequireToolCall      bool                       `json:"requireToolCall,omitempty"`
+	CompletionRepair     bool                       `json:"completionRepair,omitempty"`
+	Budget               runtimebudget.Snapshot     `json:"budget"`
+	CallAllowance        *callAllowanceState        `json:"callAllowance,omitempty"`
+	PendingCalls         []tools.Call               `json:"pendingCalls,omitempty"`
+	PendingToolCatalog   map[string]string          `json:"pendingToolCatalog,omitempty"`
+	PendingApproval      *pendingToolApproval       `json:"pendingApproval,omitempty"`
+	ToolAdmission        *toolAdmission             `json:"toolAdmission,omitempty"`
 	// A fenced Agent Run commits its Tool dispatch ID before invoking
 	// external effects. A missing receipt requires explicit reconciliation.
 	ToolDispatchID   string                     `json:"toolDispatchID,omitempty"`
@@ -592,90 +564,44 @@ func NewRunner(dependencies Dependencies) (*Runner, error) {
 			policyNormalizer = owned.NormalizeModelPolicy
 		}
 	}
-	scopedRoot := scopedDeferredRootCallbacks(dependencies)
-	var boundedApproval bool
-	if len(dependencies.ApprovalPolicies) == 1 {
-		_, boundedApproval = dependencies.ApprovalPolicies[0].(*boundedApprovalPolicy)
-	}
-	control := scopedRoot && dependencies.StartControlPreflight == nil &&
-		dependencies.ApprovalControlPreflight == nil && len(dependencies.ApprovalPolicies) == 0
 	return &Runner{
 		runtime: dependencies.Runtime, model: dependencies.Model, clock: dependencies.Clock, catalog: dependencies.Catalog,
 		executor: dependencies.Executor, approvals: dependencies.Approvals,
 		approvalControlPreflight: dependencies.ApprovalControlPreflight,
 		startControlPreflight:    dependencies.StartControlPreflight,
-		hasRunStages:             dependencies.BoundedContext != nil || boundedBudget != nil || dependencies.Inputs != nil,
 		hostedTools:              dependencies.HostedTools, discovery: dependencies.ToolDiscovery, observers: observers, telemetry: telemetry, approvalPolicies: approvalPolicies,
-		completionPolicies:    compactCompletionPolicies(dependencies.CompletionPolicies),
-		toolProgressPolicy:    progressPolicy,
-		inputs:                dependencies.Inputs,
-		inputBinding:          inputBinding,
-		limits:                dependencies.Limits,
-		execution:             execution,
-		runExecution:          runExecution,
-		defaultRunOwner:       dependencies.RunExecution == nil,
-		toolOutcomeVerifier:   dependencies.ToolOutcomeVerifier,
-		delegatedToolResults:  dependencies.DelegatedToolResults,
-		modelOutcomeVerifier:  dependencies.ModelOutcomeVerifier,
-		modelLimiter:          newCallLimiter(execution.Model.MaxConcurrency),
-		toolLimiter:           newCallLimiter(execution.Tool.MaxConcurrency),
-		modelAdmissionBarrier: dependencies.ModelAdmissionBarrier,
-		toolTimeline:          dependencies.ToolTimeline,
-		boundedContext:        dependencies.BoundedContext,
-		boundedBudget:         boundedBudget,
-		contextSummary:        dependencies.ContextSummary,
-		boundedCallbacks:      collectBoundedCallbacks(dependencies),
-		// Native pre-Start cancellation and deferred post-callback custody
-		// share the SAME Host-callback trust decision. Native Start remains
-		// strictly middleware-free while the deferred path may also accept
-		// the audited, callback-scoped first-party middleware below.
-		kernelOwnedStartCancellation: control && dependencies.Inputs == nil && dependencies.BoundedContext == nil && boundedBudget == nil &&
-			dependencies.ModelAdmissionBarrier == nil && dependencies.ToolTimeline == nil,
-		prepareModelRequest:            dependencies.PrepareModelRequest,
-		trustedDeferredPreparedControl: trustedDeferredPreparationStack(dependencies),
-		trustedDeferredRootControl:     control,
-		scopedRootCallbacks:            scopedRoot,
-		hasApprovalPolicies:            len(dependencies.ApprovalPolicies) != 0,
-		boundedApproval:                boundedApproval,
-		modelPolicyNormalizer:          policyNormalizer,
-		deferResume:                    dependencies.DeferResumption,
-		externalNoEffectVerifier:       dependencies.ExternalToolNoEffectVerifier,
+		completionPolicies:       compactCompletionPolicies(dependencies.CompletionPolicies),
+		toolProgressPolicy:       progressPolicy,
+		inputs:                   dependencies.Inputs,
+		inputBinding:             inputBinding,
+		limits:                   dependencies.Limits,
+		execution:                execution,
+		runExecution:             runExecution,
+		defaultRunOwner:          dependencies.RunExecution == nil,
+		toolOutcomeVerifier:      dependencies.ToolOutcomeVerifier,
+		modelOutcomeVerifier:     dependencies.ModelOutcomeVerifier,
+		modelLimiter:             newCallLimiter(execution.Model.MaxConcurrency),
+		toolLimiter:              newCallLimiter(execution.Tool.MaxConcurrency),
+		toolTimeline:             dependencies.ToolTimeline,
+		boundedContext:           dependencies.BoundedContext,
+		boundedBudget:            boundedBudget,
+		contextSummary:           dependencies.ContextSummary,
+		prepareModelRequest:      dependencies.PrepareModelRequest,
+		hasApprovalPolicies:      len(dependencies.ApprovalPolicies) != 0,
+		modelPolicyNormalizer:    policyNormalizer,
+		deferResume:              dependencies.DeferResumption,
+		externalNoEffectVerifier: dependencies.ExternalToolNoEffectVerifier,
 	}, nil
 }
 
-// NativeStartCancellationFencedByKernel is a narrow first-party proof for
-// Harness cancellation of an unsettled Start grant. Only this exact Agent
-// Runtime, with no Host Run/Model/Tool middleware or Model request preparer,
-// may hand cancellation off to the Kernel CAS/Execution fence. A concrete
-// *Runner type alone does not prove the absence of unfenced Host effects.
-func (runner *Runner) NativeStartCancellationFencedByKernel(runtime *kernel.Runtime) bool {
-	return runner != nil && runner.runtime == runtime && runner.kernelOwnedStartCancellation && runner.inputs == nil
-}
-
-// OwnsKernelRuntime certifies that a statically routed native child executes
-// only under the exact Kernel's CAS/Epoch fence. An Agent with arbitrary Host
-// middleware/preparers cannot make this claim: those callbacks may continue
-// after the Kernel Run is cancelled. Run metadata is not ownership proof.
-func (runner *Runner) OwnsKernelRuntime(runtime *kernel.Runtime) bool {
-	return runner.NativeStartCancellationFencedByKernel(runtime)
-}
-
-// NativeRootCallbacksScoped exposes the existing first-party callback custody
-// qualification. Opaque middleware retains its independent Host effect boundary.
-func (runner *Runner) NativeRootCallbacksScoped() bool {
-	return runner != nil && runner.scopedRootCallbacks
-}
-
-// ObservesKernelRuntime proves only the immutable Kernel used by LoadRun.
-// Unlike OwnsKernelRuntime it does not authorize physical cancellation:
-// Host middleware/preparers can perform side effects outside Kernel CAS.
+// ObservesKernelRuntime identifies the Runtime shared by the Agent's commands.
 func (runner *Runner) ObservesKernelRuntime(runtime *kernel.Runtime) bool {
 	return runner != nil && runtime != nil && runner.runtime == runtime
 }
 
 // StartRun creates and drives one Agent Run until terminal or approval wait.
 func (runner *Runner) StartRun(ctx context.Context, request StartRequest) (kernel.Snapshot, error) {
-	return runner.startRunWithMiddleware(ctx, request, false)
+	return runner.startRun(ctx, request, false)
 }
 
 // PrepareRun durably creates an explicit Agent Run without dispatching a Model
@@ -683,10 +609,10 @@ func (runner *Runner) StartRun(ctx context.Context, request StartRequest) (kerne
 // or a distinct Agent mode. The Host must compose a continuation worker for
 // the wakeup; delegation may outlive the parent's Tool timeout.
 func (runner *Runner) PrepareRun(ctx context.Context, request StartRequest) (kernel.Snapshot, error) {
-	return runner.startRunWithMiddleware(ctx, request, true)
+	return runner.startRun(ctx, request, true)
 }
 
-func (runner *Runner) startRunWithMiddleware(ctx context.Context, request StartRequest, deferred bool) (kernel.Snapshot, error) {
+func (runner *Runner) startRun(ctx context.Context, request StartRequest, deferred bool) (kernel.Snapshot, error) {
 	if runner == nil || strings.TrimSpace(request.Goal) == "" ||
 		((!runner.defaultRunOwner || request.ParentRunID != "" || request.LogicalParentRunID != "") && strings.TrimSpace(request.ID) == "") {
 		// Native durability cannot recover an uncertain Create when the
@@ -701,19 +627,11 @@ func (runner *Runner) startRunWithMiddleware(ctx context.Context, request StartR
 		}
 		request.ID = id
 	}
-	ctx = runner.claimPhysicalObservation(ctx, strings.TrimSpace(request.ID), plugin.RunStart)
-	// Resolve all Start inputs BEFORE Run Middleware or Kernel.Create. A
-	// failure at this boundary cannot have dispatched Model/Tool or entered
-	// arbitrary Run Middleware, so this concrete native result may be used
-	// by Harness to retire its own physical Start grant.
 	encoded, err := runner.prepareStartState(ctx, request)
 	if err != nil {
 		return kernel.Snapshot{}, nativeStartNoEffect(err)
 	}
 	if request.ParentRunID != "" {
-		if runner.startControlPreflight == nil && runner.hasRunStages {
-			return kernel.Snapshot{}, nativeStartNoEffect(ErrInvalidRequest)
-		}
 		if runner.startControlPreflight != nil {
 			if err := runner.startControlPreflight(ctx, request); err != nil {
 				// Read-only original Host admission is certified as no-effect
@@ -726,9 +644,6 @@ func (runner *Runner) startRunWithMiddleware(ctx context.Context, request StartR
 		Operation: plugin.RunStart, Kind: RunKind, RunID: strings.TrimSpace(request.ID),
 		ParentRunID: request.ParentRunID, Actor: request.Actor, Thread: request.Thread, Goal: strings.TrimSpace(request.Goal),
 	}
-	// Every Run (Root and child) must be durably Created and admitted to
-	// its original physical Grant BEFORE ANY arbitrary Host Run middleware
-	// can issue external work. A duplicate Root ID never executes middleware.
 	created, createErr := runner.createPreparedRun(ctx, request, encoded)
 	if createErr != nil {
 		if kernel.IsRunBudgetEnrollmentDenied(createErr) {
@@ -737,49 +652,11 @@ func (runner *Runner) startRunWithMiddleware(ctx context.Context, request StartR
 		return kernel.Snapshot{}, createErr
 	}
 	invocation.RunID = created.Run.ID
-	var continuationReached, middlewareEntered bool
-	var admissionReturn *committedAgentReturn
-	operation := "start"
-	if deferred {
-		operation = "prepare"
-	}
-	snapshot, invokeErr := runner.withNativeSegment(ctx, created, operation, func(physicalCtx context.Context, scoped *Runner, admitted kernel.Snapshot) (kernel.Snapshot, error) {
-		result, err := scoped.invokeNativeRun(physicalCtx, admitted, invocation, func(nextCtx context.Context) (kernel.Snapshot, error) {
-			continuationReached = true
-			return scoped.continuePreparedRun(nextCtx, admitted, deferred)
+	return runner.withNativeSegment(ctx, created, func(ctx context.Context, scoped *Runner, current kernel.Snapshot) (kernel.Snapshot, error) {
+		return scoped.invokeNativeRun(ctx, current, invocation, func(ctx context.Context) (kernel.Snapshot, error) {
+			return scoped.continuePreparedRun(ctx, current, deferred)
 		})
-		middlewareEntered = scoped.rootCallbacks.entered.Load()
-		if !continuationReached {
-			admissionReturn = scoped.rootCallbacks.knownReturn.Load()
-		}
-		return result, err
 	})
-	if invokeErr != nil && snapshot.Run.ID == "" {
-		// Keep the newly created Run visible for explicit recovery, but
-		// never return here: an untrusted middleware may have returned a
-		// native pre-Create proof belonging to ANOTHER nested Start.
-		snapshot = created
-	}
-	// A custom middleware could return a private proof from an unrelated
-	// nested native Start after performing effects of its own. Only the
-	// direct pre-middleware return above carries this call's authority.
-	if IsNativeStartNoEffect(invokeErr) {
-		invokeErr = fmt.Errorf("agent Run Middleware outcome is not preflight proof: %w", invokeErr)
-	}
-	if invokeErr != nil && middlewareEntered && !continuationReached && !admissionReturn.matches(snapshot, snapshot, invokeErr) {
-		// A middleware may return a custom/public NoEffect marker after
-		// issuing external work without calling Next. The existing Root
-		// Create is NOT a physical effect receipt. Do not let Harness see
-		// the created Run as a successful physical Start and retire its
-		// own dispatch Grant. Persisted Run identity remains recoverable.
-		return kernel.Snapshot{}, invokeErr
-	}
-	if invokeErr != nil && !middlewareEntered && !errors.Is(invokeErr, ErrRootOutcomeUnknown) {
-		// Actual Create ACK, followed by a proven pre-Host denial. This
-		// preserves recoverable identity, not authority to dispatch again.
-		recordPhysicalObservation(ctx, created.Run.ID, PhysicalCallCreated)
-	}
-	return snapshot, invokeErr
 }
 
 // prepareStartState is strictly pre-middleware and pre-Kernel.Create. Its
@@ -935,35 +812,34 @@ func (runner *Runner) ResolveApproval(
 	response plugin.ApprovalResponse,
 ) (kernel.Snapshot, error) {
 	if runner == nil || runner.approvals == nil {
-		return kernel.Snapshot{}, agentControlNoEffect(ErrApprovalRequired)
+		return kernel.Snapshot{}, ErrApprovalRequired
 	}
 	snapshot, state, err := runner.loadState(ctx, runID)
 	if err != nil {
-		return kernel.Snapshot{}, agentControlNoEffect(err)
+		return kernel.Snapshot{}, err
 	}
 	if snapshot.Run.Revision != expectedRevision {
-		return kernel.Snapshot{}, agentControlNoEffect(kernel.ErrConflict)
+		return kernel.Snapshot{}, kernel.ErrConflict
 	}
 	if state.WorkingStateSummary != nil && !runner.SupportsContextSummary() {
-		return snapshot, agentControlNoEffect(ErrInvalidRequest)
+		return snapshot, ErrInvalidRequest
 	}
 	if snapshot.Run.Status != kernel.RunStatusWaitingInput || len(state.PendingCalls) == 0 {
-		return kernel.Snapshot{}, agentControlNoEffect(ErrApprovalRequired)
+		return kernel.Snapshot{}, ErrApprovalRequired
 	}
 	if snapshot.Run.ParentRunID != "" {
 		if runner.approvalControlPreflight == nil {
-			return kernel.Snapshot{}, agentControlNoEffect(ErrApprovalRequired)
+			return kernel.Snapshot{}, ErrApprovalRequired
 		}
 		if preflightErr := runner.approvalControlPreflight(ctx, snapshot); preflightErr != nil {
 			// No physical Grant, Run middleware or external effect has begun.
-			return kernel.Snapshot{}, agentControlNoEffect(preflightErr)
+			return kernel.Snapshot{}, preflightErr
 		}
 	}
 	// From this boundary onward a Run middleware, approval handler or
 	// Model/Tool may perform effects; no generic return error proves no-effect.
-	ctx = runner.claimPhysicalObservation(ctx, runID, plugin.RunResolveApproval)
 	invocation := runInvocation(plugin.RunResolveApproval, snapshot)
-	return runner.withNativeSegment(ctx, snapshot, "approval", func(physicalCtx context.Context, scoped *Runner, admitted kernel.Snapshot) (kernel.Snapshot, error) {
+	return runner.withNativeSegment(ctx, snapshot, func(physicalCtx context.Context, scoped *Runner, admitted kernel.Snapshot) (kernel.Snapshot, error) {
 		freshState, decodeErr := decodeState(admitted.State)
 		if decodeErr != nil {
 			return admitted, decodeErr
@@ -986,7 +862,6 @@ func (runner *Runner) resolveApproval(
 	}
 	state.PendingApproval = binding
 	resolved, err := runner.approvals.ResolveToolApproval(snapshot.Checkpoint, response)
-	runner.noteRootCallbackFailure(err)
 	if err != nil {
 		return kernel.Snapshot{}, err
 	}
@@ -1039,7 +914,6 @@ func (runner *Runner) LoadRun(ctx context.Context, runID string) (kernel.Snapsho
 
 // Resume continues one running Agent after a persisted approval resolution.
 func (runner *Runner) Resume(ctx context.Context, runID string, expectedRevision uint64) (kernel.Snapshot, error) {
-	ctx = runner.claimPhysicalObservation(ctx, runID, plugin.RunResume)
 	snapshot, state, err := runner.loadState(ctx, runID)
 	if err != nil {
 		return kernel.Snapshot{}, err
@@ -1048,7 +922,6 @@ func (runner *Runner) Resume(ctx context.Context, runID string, expectedRevision
 		return snapshot, ErrInvalidRequest
 	}
 	if snapshot.Run.Revision != expectedRevision {
-		recordPhysicalObservation(ctx, runID, physicalCallStaleResume)
 		return kernel.Snapshot{}, kernel.ErrConflict
 	}
 	if snapshot.Run.Status == kernel.RunStatusWaitingInput {
@@ -1061,10 +934,9 @@ func (runner *Runner) Resume(ctx context.Context, runID string, expectedRevision
 		return snapshot, kernel.ErrEffectPending
 	}
 	if state.ToolAdmission != nil && state.ToolAdmission.Phase == toolAdmissionEvaluating {
-		return snapshot, errors.Join(ErrApprovalRequired, ErrRootOutcomeUnknown)
+		return snapshot, ErrApprovalRequired
 	}
 	if state.ExternalToolCancellation != nil {
-		recordPhysicalObservation(ctx, runID, PhysicalCallDurableYield)
 		return snapshot, nil
 	}
 	if invocation, active := activeModelInvocation(state); active && invocation.Status == ModelInvocationPending && invocation.DispatchAttempt != 0 {
@@ -1090,17 +962,6 @@ func (runner *Runner) Resume(ctx context.Context, runID string, expectedRevision
 	if state.ToolDispatchID != "" {
 		repaired, handled, recoveryErr := runner.reconcileOriginalToolReturnIfPresent(ctx, snapshot, state)
 		if handled {
-			// Original return recovery is a separate native CAS/retirement,
-			// not a physical admission. A later Resume consumes staged facts.
-			if recoveryErr == nil {
-				// No new physical callback entered during recovery. This exact
-				// native result can close the observing Harness dispatch.
-				kind := PhysicalCallDurableYield
-				if knownRootPhysicalSettlement(repaired) {
-					kind = PhysicalCallSettled
-				}
-				recordPhysicalObservation(ctx, runID, kind)
-			}
 			return repaired, recoveryErr
 		}
 		return snapshot, runner.unresolvedToolReturn(state)
@@ -1108,7 +969,7 @@ func (runner *Runner) Resume(ctx context.Context, runID string, expectedRevision
 	// Claim an execution segment BEFORE Run middleware and any Model/Tool
 	// side effect. A runner without RunExecution still follows the original
 	// pre-dispatch Store guard and will be rejected on fenced Runs.
-	resumed, resumeErr := runner.withNativeSegment(ctx, snapshot, "resume", func(physicalCtx context.Context, physical *Runner, admitted kernel.Snapshot) (kernel.Snapshot, error) {
+	resumed, resumeErr := runner.withNativeSegment(ctx, snapshot, func(physicalCtx context.Context, physical *Runner, admitted kernel.Snapshot) (kernel.Snapshot, error) {
 		invocation := runInvocation(plugin.RunResume, admitted)
 		return physical.invokeNativeRun(physicalCtx, admitted, invocation, func(nextCtx context.Context) (kernel.Snapshot, error) {
 			return physical.drive(nextCtx, admitted)
@@ -1160,7 +1021,6 @@ func (runner *Runner) driveStep(ctx context.Context, snapshot kernel.Snapshot) (
 	if len(state.PendingCalls) > 0 {
 		if call, ok := nextPendingCall(state); ok && state.ToolAdmission != nil && state.ToolAdmission.Phase == toolAdmissionUnsent && state.ToolAdmission.matches(call) {
 			next, closeErr := runner.finishUnsentTool(ctx, snapshot, state, call)
-			runner.noteNativeAdmissionReturn(next, closeErr)
 			return next, true, closeErr
 		}
 		if state.Discovery != nil && state.Discovery.RunID != snapshot.Run.ID {
@@ -1376,7 +1236,7 @@ func (runner *Runner) consumeCompletedModel(ctx context.Context, snapshot kernel
 	if invocation.SamplingPlan != nil {
 		ledgerID = invocation.SamplingPlan.LedgerID
 	}
-	if err := requireReceiptConsumption(ctx, snapshot.Run.ID, ledgerID, runner.boundedBudget); err != nil {
+	if err := runner.requireReceiptConsumption(ctx, snapshot.Run.ID, ledgerID); err != nil {
 		// Preserve the exact committed receipt and its charge. A refused
 		// local consumption neither resends nor terminalizes the Run.
 		return snapshot, true, err
@@ -1834,7 +1694,7 @@ func (runner *Runner) generateModel(
 	if len(afterProvider) != 0 {
 		call.completion = afterProvider[0]
 	}
-	ctx = callbackscope.BindModelCall(ctx, call)
+	ctx = context.WithValue(ctx, modelCallKey{}, call)
 	terminal := func(callCtx context.Context, candidate model.Request, sink model.StreamSink) (model.Response, error) {
 		candidate = model.CloneRequest(candidate)
 		plan := call.samplingPlan()
@@ -1860,7 +1720,7 @@ func (runner *Runner) generateModel(
 	if plan := call.samplingPlan(); plan != nil {
 		request = plan.request(frozen)
 	}
-	return runner.invokeAdmittedModel(ctx, request, emit, terminal)
+	return terminal(ctx, request, emit)
 }
 
 func (runner *Runner) generateProviderModel(
@@ -2119,15 +1979,8 @@ func (runner *Runner) preparePendingApproval(
 			return snapshot, err
 		}
 		snapshot = evaluating
-		if runner.rootCallbacks != nil {
-			runner.rootCallbacks.approvalPolicyEntered.Store(true)
-			if runner.scopedRootCallbacks && (runner.boundedApproval || runner.delegatedToolResults != nil) {
-				runner.rootCallbacks.toolApprovals.enter(call)
-			}
-		}
 		invocation.Run = snapshot.Run
 		required, err := runner.approvalPolicies.RequiresApproval(ctx, invocation)
-		runner.noteRootCallbackFailure(err)
 		if err != nil {
 			// Evaluating is an unresolved authorization obligation. No
 			// successor may reinterpret the error as a permissive result.
@@ -2137,31 +1990,21 @@ func (runner *Runner) preparePendingApproval(
 			state.ToolAdmission = newToolAdmission(call, toolAdmissionRequired)
 			if state.deferredToolCount() != 0 {
 				yielded, _, err := runner.activateDeferredChild(ctx, snapshot, state)
-				runner.noteRootCallbackFailure(err)
-				if err == nil && runner.rootCallbacks != nil && runner.scopedRootCallbacks && (runner.boundedApproval || runner.delegatedToolResults != nil) {
-					runner.rootCallbacks.toolApprovals.bind(call)
-				}
 				return yielded, err
 			}
 		} else {
 			state.ToolAdmission = newToolAdmission(call, toolAdmissionAuthorized)
 			state.ToolAdmission.ApprovalDigest = approvalSourceDigest(invocation.Request, nil)
-			state.ToolAdmission.ApprovalBounded = runner.boundedApproval
 			if !validBindingFingerprint(state.ToolAdmission.ApprovalDigest) {
-				runner.noteRootCallbackFailure(ErrApprovalRequired)
 				return snapshot, ErrApprovalRequired
 			}
 		}
 		committed, err := runner.commitToolTransition(ctx, snapshot, state, snapshot.Checkpoint, kernel.RunStatusRunning, kernel.EventDraft{Type: "tool.authorization_committed", Message: call.ID, Wakeup: true, WakeupAt: agentWakeupAt(runner.clock.Now())})
-		runner.noteRootCallbackFailure(err)
 		if err != nil {
 			return snapshot, err
 		}
 		snapshot = committed
 		if !required {
-			if runner.rootCallbacks != nil && runner.boundedApproval && runner.scopedRootCallbacks {
-				runner.rootCallbacks.toolApprovals.bind(call)
-			}
 			return snapshot, nil
 		}
 	} else {
@@ -2171,7 +2014,6 @@ func (runner *Runner) preparePendingApproval(
 		return runner.fail(ctx, snapshot, state, "agent.approval_unavailable", ErrApprovalRequired)
 	}
 	checkpoint, err := runner.approvals.PrepareToolApproval(call, definition)
-	runner.noteRootCallbackFailure(err)
 	if err != nil {
 		return runner.fail(ctx, snapshot, state, "agent.approval_invalid", err)
 	}
@@ -2182,11 +2024,7 @@ func (runner *Runner) preparePendingApproval(
 	state.PendingApproval = binding
 	state.ToolAdmission = nil
 	waiting, err := runner.commitToolTransition(ctx, snapshot, state, checkpoint, kernel.RunStatusWaitingInput, kernel.EventDraft{Type: "interaction.created", Message: "Tool approval required"})
-	runner.noteRootCallbackFailure(err)
 	if err == nil {
-		if runner.rootCallbacks != nil && runner.scopedRootCallbacks && (runner.boundedApproval || runner.delegatedToolResults != nil) {
-			runner.rootCallbacks.toolApprovals.bind(call)
-		}
 		runner.publishRunEvent(ctx, waiting, EventRunWaitingInput, false)
 		runner.publishValue(ctx, waiting.Run.ID, plugin.Event{
 			Type: EventInteractionRequired, Revision: waiting.Run.Revision, Status: string(waiting.Run.Status),
@@ -2227,18 +2065,15 @@ func (runner *Runner) executePending(ctx context.Context, snapshot kernel.Snapsh
 	// durable dispatch marker or while occupying shared capacity.
 	permit, permitErr := runner.acquireCallPermit(ctx, runner.toolLimiter, snapshot.Run.DeadlineAt)
 	if permitErr != nil {
-		runner.noteNativeAdmissionReturn(snapshot, permitErr)
 		return snapshot, true, permitErr
 	}
 	release := sync.OnceFunc(permit)
 	defer release()
 	// A long local queue wait must not admit capacity with a stale owner.
 	if err := runner.keepRunLeaseAlive(ctx); err != nil {
-		runner.noteNativeAdmissionReturn(snapshot, err)
 		return snapshot, true, err
 	}
 	if err := runner.requireNativeAdmission(ctx, snapshot.Run); err != nil {
-		runner.noteNativeAdmissionReturn(snapshot, err)
 		return snapshot, true, err
 	}
 	return runner.executeNativeTool(ctx, snapshot, execution, release)
@@ -2268,12 +2103,11 @@ func (runner *Runner) consumeRecoveredPending(ctx context.Context, snapshot kern
 				return snapshot, true, ErrToolReceiptMismatch, true
 			}
 		}
-		if err := requireReceiptConsumption(ctx, snapshot.Run.ID, snapshot.Run.BudgetScopeID, runner.boundedBudget); err != nil {
+		if err := runner.requireReceiptConsumption(ctx, snapshot.Run.ID, snapshot.Run.BudgetScopeID); err != nil {
 			return snapshot, true, err, true
 		}
 		// Keep the frontier until business consumption removes this Call. A
 		// failed consumption CAS must retain the exact same staged receipt.
-		execution.originalApprovalDigest = receipt.ApprovalDigest
 		next, yielded, err := runner.persistToolReturn(ctx, snapshot, execution, tools.CloneExecutionResult(receipt.Outcome.Result), refusal)
 		return next, yielded, err, true
 	}
@@ -2281,11 +2115,10 @@ func (runner *Runner) consumeRecoveredPending(ctx context.Context, snapshot kern
 }
 
 type pendingToolExecution struct {
-	state                  runState
-	call                   tools.Call
-	definition             tools.Definition
-	originalApprovalDigest string
-	ledger                 *runtimebudget.LedgerMutation // only for a pending physical return
+	state      runState
+	call       tools.Call
+	definition tools.Definition
+	ledger     *runtimebudget.LedgerMutation // only for a pending physical return
 }
 
 func (runner *Runner) preparePendingToolExecution(snapshot kernel.Snapshot) (pendingToolExecution, string, error) {
@@ -2373,22 +2206,13 @@ func (runner *Runner) invokePendingTool(
 		if err := runner.requireNativeAdmission(callCtx, snapshot.Run); err != nil {
 			return tools.ExecutionResult{}, err
 		}
-		entered = true
-		// An error after executor entry is insufficient to prove no send.
-		authority := &toolCallAuthority{id: call.ID}
-		callCtx = callbackscope.BindToolCall(callCtx, authority)
-		terminal := func(nextCtx context.Context) (tools.ExecutionResult, error) {
-			// Recheck after middleware/limiter delays, immediately before the
-			// executor call. A Store gate cannot itself make external effects
-			// physically exactly-once; the receipt is fenced separately.
-			if err := runner.runtime.RequireExecution(nextCtx, snapshot.Run.ID); err != nil {
+		return runner.invokeProjectedTool(callCtx, invocation, func(nextCtx context.Context) (tools.ExecutionResult, error) {
+			if err := runner.requireNativeAdmission(nextCtx, snapshot.Run); err != nil {
 				return tools.ExecutionResult{}, err
 			}
-			result, err := runner.executor.Execute(nextCtx, executionRequest)
-			return authority.record(result, err)
-		}
-		out, chainErr := runner.invokeProjectedTool(callCtx, invocation, terminal)
-		return authority.validate(out, chainErr)
+			entered = true
+			return runner.executor.Execute(nextCtx, executionRequest)
+		})
 	})
 	endedAt := runner.clock.Now().UTC()
 	phase := observability.PhaseCompleted
@@ -2451,10 +2275,6 @@ func (runner *Runner) persistToolReturn(ctx context.Context, snapshot kernel.Sna
 	if result.Receipt.Disposition != tools.ReceiptDispositionPending {
 		return runner.persistCompletedToolCall(ctx, snapshot, execution, result)
 	}
-	if runner.rootCallbacks != nil && runner.delegatedToolResults != nil && runner.scopedRootCallbacks &&
-		(approvedPendingCall(snapshot, state) || (state.ToolAdmission.authorized(execution.call) && state.ToolAdmission.ApprovalBounded)) {
-		runner.rootCallbacks.toolApprovals.pendingReturn(snapshot, state, execution.call, result)
-	}
 	if result.Pending != nil && result.Pending.Kind != tools.PendingScheduled {
 		return runner.persistToolWait(ctx, snapshot, state, result.Pending, execution.ledger)
 	}
@@ -2483,17 +2303,6 @@ func (runner *Runner) persistCompletedToolCall(
 	result tools.ExecutionResult,
 ) (kernel.Snapshot, bool, error) {
 	state := execution.state
-	if execution.originalApprovalDigest != "" {
-		receipt, ok := qualifiedOwnerToolReceipt(execution.call, result, execution.originalApprovalDigest)
-		if !ok {
-			return snapshot, true, ErrToolReceiptMismatch
-		}
-		state.DelegatedToolReceipts = append(state.DelegatedToolReceipts, receipt)
-	} else if runner.rootCallbacks != nil && runner.delegatedToolResults != nil && runner.scopedRootCallbacks {
-		if receipt, ok := runner.rootCallbacks.toolApprovals.committed(snapshot, state, execution.call, result); ok {
-			state.DelegatedToolReceipts = append(state.DelegatedToolReceipts, receipt)
-		}
-	}
 	state.consumeToolCall(execution.call, string(result.Content), true)
 	snapshot.Checkpoint = nil // Consumed approval cannot authorize a later call.
 	if execution.definition.Terminal {
@@ -2672,13 +2481,6 @@ func (runner *Runner) fail(
 	})
 	outcomeErr := errors.Join(cause, transitionErr)
 	if transitionErr == nil {
-		// Only this original execution, after the terminal CAS ACK, can
-		// attest that its returned error is a committed business failure.
-		if runner.rootCallbacks != nil {
-			runner.rootCallbacks.knownReturn.Store(&committedAgentReturn{
-				runID: failed.Run.ID, revision: failed.Run.Revision, status: failed.Run.Status, cause: outcomeErr,
-			})
-		}
 		runner.publishRunEvent(ctx, failed, EventRunFailed, true)
 	}
 	return failed, outcomeErr

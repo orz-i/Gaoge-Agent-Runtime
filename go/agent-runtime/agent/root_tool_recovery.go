@@ -9,13 +9,12 @@ import (
 // One returned frontier references the immutable pending Calls. A wait becomes
 // a terminal receipt in place; neither recovery nor batch joining copies Calls.
 type returnedTool struct {
-	CallID         string              `json:"callID"`
-	Wait           *PendingTool        `json:"wait,omitempty"`
-	Outcome        *toolOutcomeReceipt `json:"outcome,omitempty"`
-	ApprovalDigest string              `json:"approvalDigest,omitempty"`
+	CallID  string              `json:"callID"`
+	Wait    *PendingTool        `json:"wait,omitempty"`
+	Outcome *toolOutcomeReceipt `json:"outcome,omitempty"`
 }
 
-func (s *runState) stageToolReceipt(call tools.Call, outcome toolOutcomeReceipt, approval string) error {
+func (s *runState) stageToolReceipt(call tools.Call, outcome toolOutcomeReceipt) error {
 	if s.ToolDispatchID != call.ID {
 		return ErrToolReceiptMismatch
 	}
@@ -36,7 +35,7 @@ func (s *runState) stageToolReceipt(call tools.Call, outcome toolOutcomeReceipt,
 		wait = clonePendingTool(entry.Wait)
 	}
 	s.removeToolReturn(call.ID)
-	s.ToolReturns = append(s.ToolReturns, returnedTool{CallID: call.ID, Wait: wait, Outcome: &outcome, ApprovalDigest: approval})
+	s.ToolReturns = append(s.ToolReturns, returnedTool{CallID: call.ID, Wait: wait, Outcome: &outcome})
 	s.clearToolDispatch(call.ID)
 	return nil
 }

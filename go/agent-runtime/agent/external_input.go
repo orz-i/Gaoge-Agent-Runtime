@@ -60,7 +60,7 @@ func (r *Runner) ResolveExternalInput(ctx context.Context, runID, responseID str
 	if apply == nil || source.Run.Kind != RunKind || source.Run.Status != kernel.RunStatusRunning || source.Run.Frontier != "" {
 		return source, false, kernel.ErrConflict
 	}
-	next, err := r.withNativeSegment(ctx, source, "interaction", func(ctx context.Context, owner *Runner, source kernel.Snapshot) (kernel.Snapshot, error) {
+	next, err := r.withNativeSegment(ctx, source, func(ctx context.Context, owner *Runner, source kernel.Snapshot) (kernel.Snapshot, error) {
 		effect.Phase = kernel.EffectPending
 		admitted, err := owner.applyOperationChanges(ctx, source, externalInputMutation(source, "interaction.admitted"), []kernel.EffectChange{{After: effect}}, effect.ID, false)
 		if err != nil {

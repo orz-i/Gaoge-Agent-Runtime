@@ -2,11 +2,8 @@ package agent
 
 import (
 	"context"
-	"reflect"
-	"sync/atomic"
 
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/budget"
-	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/internal/callbackscope"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/plugin"
 )
@@ -33,64 +30,10 @@ func (r *Runner) requireNativeAdmission(ctx context.Context, run kernel.Run) err
 	return nil
 }
 
-// One original RunChain invocation can return an acknowledged native denial
-// before entering its terminal. The ticket and unique return identity prevent
-// a Host middleware error or a nested foreign Run from qualifying this frame.
-// No persistent execution authority is introduced here.
-type nativeRunAdmission struct {
-	invocation    plugin.RunInvocation
-	denial        atomic.Pointer[nativeAdmissionDenied]
-	entered       atomic.Bool
-	receiptOnly   bool
-	receiptLedger string
-	budget        atomic.Pointer[runBudgetAdmission]
-}
-
-type nativeAdmissionDenied struct{ cause error }
-
-func (e *nativeAdmissionDenied) Error() string { return e.cause.Error() }
-func (e *nativeAdmissionDenied) Unwrap() error { return e.cause }
-func (e *nativeAdmissionDenied) matches(err error) bool {
-	return e != nil && sameOriginalToolError(e, err)
-}
-
-// Shared native refusal identity: only an actual trusted adapter receipt can
-// mint it. The exact original invocation must independently consume it.
-func recordNativeAdmissionDenial(ctx context.Context, adapter *BoundedBudgetAdapter, operation string, source any, cause error) *nativeAdmissionDenied {
-	if cause == nil || !callbackscope.Record(ctx, adapter, operation, source) {
-		return nil
-	}
-	return &nativeAdmissionDenied{cause: cause}
-}
-
-func recordBudgetRunDenial(ctx context.Context, adapter *BoundedBudgetAdapter, inv plugin.RunInvocation, l budget.Ledger) error {
-	frame, _ := callbackscope.RunCall(ctx).(*nativeRunAdmission)
-	if frame == nil || frame.entered.Load() || frame.invocation != inv || l.ID == "" || l.Revision == 0 || !l.RunCancelled(inv.RunID) {
-		return nil
-	}
-	if _, ok := l.Runs[inv.RunID]; !ok {
-		return nil
-	}
-	// The real native adapter owns this receipt. A typed budget error
-	// returned by a Host port or an unrelated callback cannot set it.
-	denial := recordNativeAdmissionDenial(ctx, adapter, "budget.run.admission_denied", struct {
-		Invocation plugin.RunInvocation
-		Ledger     budget.Ledger
-	}{inv, l}, budget.ErrExhausted)
-	if denial == nil || !frame.denial.CompareAndSwap(nil, denial) {
-		return nil
-	}
-	return denial
-}
-
-// Both Root and native parented executions consume this same original
-// admission return. It leaves the existing snapshot unchanged so an already
-// elected cancellation can perform its own Kernel CAS after retirement.
 func (r *Runner) invokeNativeRun(ctx context.Context, source kernel.Snapshot, inv plugin.RunInvocation, next runContinuation) (kernel.Snapshot, error) {
 	if source.Run.BudgetScopeID != "" && r.boundedBudget == nil {
 		return source, budget.ErrLedgerConflict
 	}
-	frame := &nativeRunAdmission{invocation: inv}
 	if source.Run.ID != inv.RunID || inv.ParentRunID != source.Run.ParentRunID {
 		return source, kernel.ErrExecutionConflict
 	}
@@ -110,20 +53,5 @@ func (r *Runner) invokeNativeRun(ctx context.Context, source kernel.Snapshot, in
 	if err := r.runtime.RequireExecution(ctx, source.Run.ID); err != nil && source.Run.Status != kernel.RunStatusWaitingInput {
 		return source, err
 	}
-	r.rootCallbacks.entered.Store(true)
-	result, err := r.invokeFirstPartyRun(callbackscope.BindRunCall(ctx, frame), inv, func(c context.Context) (kernel.Snapshot, error) {
-		frame.entered.Store(true)
-		return next(c)
-	})
-	if denial := frame.denial.Load(); denial != nil {
-		if frame.entered.Load() || !reflect.DeepEqual(result, kernel.Snapshot{}) || !denial.matches(err) {
-			r.noteRootCallbackFailure(ErrRootOutcomeUnknown)
-			return result, err
-		}
-		// This is the exact original return, not an error classification.
-		// The whole callback lifetime and physical state must still qualify.
-		r.noteNativeAdmissionReturn(source, err)
-		return source, err
-	}
-	return result, err
+	return r.invokeFirstPartyRun(ctx, inv, next)
 }

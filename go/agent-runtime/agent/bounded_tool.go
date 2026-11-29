@@ -3,10 +3,8 @@ package agent
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"strings"
 
-	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/internal/callbackscope"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/plugin"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/tools"
 )
@@ -58,30 +56,14 @@ func (a *BoundedToolTimelineAdapter) start(ctx context.Context, inv plugin.ToolI
 	return scope, started, nil
 }
 
-func (a *BoundedToolTimelineAdapter) finish(ctx context.Context, scope BoundedToolTimelineScope, started string, inv plugin.ToolInvocation, result tools.ExecutionResult, callErr error) (tools.ExecutionResult, error) {
-	if !scope.Active {
-		callbackscope.Record(ctx, a, "timeline.tool.unconfigured.returned", scope)
-		return result, callErr
-	}
-	if callErr == nil && strings.TrimSpace(result.Receipt.Disposition) == tools.ReceiptDispositionPending {
-		return result, nil
+// Timeline publication observes the original return.
+func (a *BoundedToolTimelineAdapter) finish(ctx context.Context, scope BoundedToolTimelineScope, started string, inv plugin.ToolInvocation, result tools.ExecutionResult, callErr error) {
+	if !scope.Active || callErr == nil && strings.TrimSpace(result.Receipt.Disposition) == tools.ReceiptDispositionPending {
+		return
 	}
 	status := "completed"
 	if callErr != nil {
 		status = "failed"
 	}
-	ended, itemErr := a.ports.AppendToolTimeline(ctx, scope, inv, result, status, started)
-	if itemErr == nil && ended == "" {
-		itemErr = ErrInvalidRequest
-	}
-	if itemErr != nil {
-		return toolAuthority(ctx).reject(errors.Join(callErr, itemErr))
-	}
-	callbackscope.Record(ctx, a, "timeline.tool.returned", struct {
-		Scope                  BoundedToolTimelineScope
-		Invocation             plugin.ToolInvocation
-		Started, Ended, Status string
-		Result                 tools.ExecutionResult
-	}{scope, inv, started, ended, status, result})
-	return result, callErr
+	_, _ = a.ports.AppendToolTimeline(ctx, scope, inv, result, status, started)
 }

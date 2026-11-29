@@ -105,12 +105,12 @@ func validToolReturns(state runState) bool {
 		if wait := entry.Wait; wait != nil {
 			if wait.CallID != call.ID || wait.ToolKey != call.ToolKey || wait.Generation == 0 ||
 				!tools.ValidPending(&wait.PendingExecution) || wait.Kind == tools.PendingScheduled ||
-				(entry.Outcome == nil && ((wait.Kind != tools.PendingChildTerminal && call.ID != state.ToolDispatchID) || entry.ApprovalDigest != "")) {
+				(entry.Outcome == nil && wait.Kind != tools.PendingChildTerminal && call.ID != state.ToolDispatchID) {
 				return false
 			}
 		}
 		if entry.Outcome != nil {
-			if _, err := entry.Outcome.terminalError(call.ID); err != nil || call.ID == state.ToolDispatchID || (entry.ApprovalDigest != "" && !validBindingFingerprint(entry.ApprovalDigest)) {
+			if _, err := entry.Outcome.terminalError(call.ID); err != nil || call.ID == state.ToolDispatchID {
 				return false
 			}
 		}

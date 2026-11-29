@@ -497,11 +497,6 @@ func (runner *Runner) buildInvocation(ctx context.Context, snapshot kernel.Snaps
 		if runner.contextSummary == nil {
 			return ModelInvocation{}, ErrInvalidRequest
 		}
-		// A configured but unused Summary owner is not an entered callback.
-		// The actual planning phase retains the conservative Host boundary.
-		if runner.rootCallbacks != nil {
-			runner.rootCallbacks.summaryPhaseEntered.Store(true)
-		}
 		planned, ok, planErr := runner.contextSummary.plan(ctx, runner, snapshot, state, preparation)
 		if planErr != nil {
 			return ModelInvocation{}, planErr
@@ -519,7 +514,6 @@ func (runner *Runner) buildInvocation(ctx context.Context, snapshot kernel.Snaps
 		request = prepared
 	} else if runner.prepareModelRequest != nil {
 		prepared, prepareErr := runner.prepareModelRequest(ctx, model.CloneRequest(request))
-		runner.noteRootCallbackFailure(prepareErr)
 		if prepareErr != nil {
 			return ModelInvocation{}, prepareErr
 		}

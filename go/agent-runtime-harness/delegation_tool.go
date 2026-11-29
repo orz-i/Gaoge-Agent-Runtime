@@ -276,7 +276,7 @@ func (runner *Runner) delegationObservation(ctx context.Context, runID string) (
 // never from a coincidentally matching local or remote RunID.
 func (runner *Runner) observeDelegation(ctx context.Context, runID string, allowRemote bool) (kernel.Snapshot, handoff.Delegation, error) {
 	coordinator := runner.handoffs
-	if coordinator == nil || (!allowRemote && !coordinator.ObservesLocalKernelRunner(runner.runtime)) {
+	if coordinator == nil || (!allowRemote && coordinator.LocalAgent(runner.runtime) == nil) {
 		return kernel.Snapshot{}, handoff.Delegation{}, ErrHandoffCancellationUnverified
 	}
 	owner, err := runner.store.GetInvocationByExecutionRefID(ctx, runID)

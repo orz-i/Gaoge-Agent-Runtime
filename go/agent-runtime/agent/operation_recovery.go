@@ -108,8 +108,7 @@ func (r *Runner) reconcileToolReceipt(ctx context.Context, s kernel.Snapshot, st
 	if _, err = outcome.terminalError(callID); err != nil {
 		return s, err
 	}
-	approval := durableApprovalSource(s, state, call)
-	if err = state.stageToolReceipt(call, outcome, approval); err != nil {
+	if err = state.stageToolReceipt(call, outcome); err != nil {
 		return s, err
 	}
 	encoded, err := encodeState(state)

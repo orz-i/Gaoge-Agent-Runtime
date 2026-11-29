@@ -97,7 +97,7 @@ func (authority *BudgetAuthority) resolveScope(ctx context.Context, runID string
 			return scope, ErrConflict
 		}
 		if inv.ParentItemID != "" && isHandoffDelegationInvocation(inv) {
-			frozen, parent, e := readOriginalHandoffParent(ctx, d.Store, d.Relations, inv, true)
+			frozen, parent, e := readOriginalHandoffParent(ctx, d.Store, d.Relations, inv)
 			if e != nil || d.Relations == nil {
 				return scope, errors.Join(ErrConflict, e)
 			}

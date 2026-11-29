@@ -330,7 +330,7 @@ func (s *KernelStore) Commit(ctx context.Context, id string, rev uint64, m kerne
 			}
 		}
 		var rows []models.KernelEffectRecord
-		if e = tx.Where("run_id = ?", id).Find(&rows).Error; e != nil {
+		if e = tx.Where("run_id = ? AND phase IN ?", id, []kernel.EffectPhase{kernel.EffectPending, kernel.EffectRecorded}).Find(&rows).Error; e != nil {
 			return e
 		}
 		effects := map[string]kernel.Effect{}
