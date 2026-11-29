@@ -327,8 +327,7 @@ func (runner *Runner) generateModelWithPolicyGuarded(
 	}
 	callCtx, cancel := callContext(ctx, timeout)
 	response, callErr := safeModelCall(func() (model.Response, error) {
-		// Validation must run after every ModelMiddleware and concurrency
-		// wait, at the final physical Provider boundary, not here.
+		// The bound Effect is checked after the permit wait, at Provider entry.
 		return runner.generateModel(callCtx, request, beforeDispatch, afterProvider...)
 	})
 	callContextErr := callCtx.Err()

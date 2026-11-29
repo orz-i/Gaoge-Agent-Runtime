@@ -251,17 +251,11 @@ type Dependencies struct {
 	Executor         tools.Executor
 	Approvals        plugin.ApprovalHandler
 	ApprovalPolicies []plugin.ApprovalPolicy
-	// ApprovalControlPreflight is a pure, immutable Host admission check
-	// invoked BEFORE the Kernel's child physical Grant and all Run middleware.
-	// Parented Runs fail closed when it is missing. It must authenticate the
-	// original Harness physical approval identity without dispatching effects.
+	// ApprovalControlPreflight authenticates the original approval for a
+	// directly parented Run before committing the decision.
 	ApprovalControlPreflight func(context.Context, kernel.Snapshot) error
-	// StartControlPreflight is a pure, read-only Host proof of the original
-	// parent Effect/RunRelation and frozen child StartRequest. When Host Run
-	// middleware is configured, a parent-bound Start MUST pass it before
-	// Kernel.Create; otherwise an invalid Host relation can create an
-	// orphan child and leave an unresolved physical Grant on rejection.
-	// Physical permission still comes only from Store BeginPhysicalExecution.
+	// StartControlPreflight validates a directly parented Run's original
+	// selection before creation.
 	StartControlPreflight func(context.Context, StartRequest) error
 	HostedTools           HostedToolCatalog
 	ToolDiscovery         ToolDiscovery
@@ -284,8 +278,7 @@ type Dependencies struct {
 	CompletionPolicies   []CompletionPolicy
 	Limits               Limits
 	Execution            ExecutionPolicy
-	// RunExecution opts this Agent StartRun/Resume path into the existing
-	// authoritative Store epoch/lease. Nil selects a safe internal Root owner.
+	// RunExecution tunes the native computation lease. Nil uses the Runtime defaults.
 	RunExecution *RunExecution
 	// ToolOutcomeVerifier is a trusted provider-side lookup, used only
 	// for reconciling an uncertain native Tool dispatch. It does NOT retry.
@@ -554,10 +547,7 @@ func NewRunner(dependencies Dependencies) (*Runner, error) {
 			return nil, defaultErr
 		}
 	}
-	// A policy method belonging to the selected Model client is within the
-	// existing provider callback custody contract. An independent Host
-	// function is not: it may launch untracked effects after returning and
-	// cannot convey settled deferred cancellation authority.
+	// Resolve the model policy once for the lifetime of this Runner.
 	policyNormalizer := dependencies.NormalizeModelPolicy
 	if policyNormalizer == nil {
 		if owned, ok := dependencies.Model.(SelectedModelPolicyClient); ok {
@@ -634,8 +624,7 @@ func (runner *Runner) startRun(ctx context.Context, request StartRequest, deferr
 	if request.ParentRunID != "" {
 		if runner.startControlPreflight != nil {
 			if err := runner.startControlPreflight(ctx, request); err != nil {
-				// Read-only original Host admission is certified as no-effect
-				// only before entering any Run middleware or Kernel.Create.
+				// The read-only preflight precedes Run creation.
 				return kernel.Snapshot{}, nativeStartNoEffect(err)
 			}
 		}
@@ -659,9 +648,7 @@ func (runner *Runner) startRun(ctx context.Context, request StartRequest, deferr
 	})
 }
 
-// prepareStartState is strictly pre-middleware and pre-Kernel.Create. Its
-// capability/catalog lookups are read-only by dependency contract. Failure
-// cannot create a Run, dispatch a Model/Tool, or execute Run Middleware.
+// prepareStartState freezes the original request before Run creation.
 func (runner *Runner) prepareStartState(ctx context.Context, request StartRequest) (json.RawMessage, error) {
 	if request.ParentRunID != "" && runner.inputs != nil {
 		return nil, ErrInvalidRequest // root-scoped input is never inherited by a child
@@ -885,7 +872,7 @@ func (runner *Runner) resolveApproval(
 	if err != nil {
 		return kernel.Snapshot{}, err
 	}
-	if _, bound := runner.runtime.BoundExecutionLease(); runner.deferResume || bound || !runner.defaultRunOwner {
+	if _, bound := runner.runtime.BoundExecutionLease(); runner.deferResume || bound {
 		return running, nil
 	}
 	return runner.Resume(ctx, running.Run.ID, running.Run.Revision)

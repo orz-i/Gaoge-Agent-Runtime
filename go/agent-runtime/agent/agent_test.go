@@ -850,13 +850,27 @@ func (model *approvalModel) Generate(context.Context, runtimemodel.Request) (run
 	return runtimemodel.Response{Content: "approved"}, nil
 }
 
-func TestDeferredToolApprovalRequiresExplicitResume(t *testing.T) {
+func TestToolApprovalUsesSameResumptionPolicyWithEitherLease(t *testing.T) {
 	t.Parallel()
-	fixture := newDeferredApprovalFixture(t)
-	waiting := startDeferredApproval(t, fixture)
-	resolved := resolveDeferredApproval(t, fixture, waiting)
-	completed, err := fixture.runner.Resume(t.Context(), resolved.Run.ID, resolved.Run.Revision)
-	assertDeferredApprovalCompleted(t, fixture, completed, err)
+	for name, lease := range map[string]*agent.RunExecution{
+		"default": nil,
+		"tuned":   {OwnerID: "approval-worker", LeaseDuration: 5 * time.Minute},
+	} {
+		t.Run(name+"/deferred", func(t *testing.T) {
+			fixture := newDeferredApprovalFixture(t, lease, true)
+			waiting := startDeferredApproval(t, fixture)
+			resolved := resolveDeferredApproval(t, fixture, waiting)
+			completed, err := fixture.runner.Resume(t.Context(), resolved.Run.ID, resolved.Run.Revision)
+			assertDeferredApprovalCompleted(t, fixture, completed, err)
+		})
+		t.Run(name+"/synchronous", func(t *testing.T) {
+			fixture := newDeferredApprovalFixture(t, lease, false)
+			waiting := startDeferredApproval(t, fixture)
+			completed, err := fixture.runner.ResolveApproval(t.Context(), waiting.Run.ID, waiting.Run.Revision,
+				plugin.ApprovalResponse{Decision: plugin.ApprovalApprove})
+			assertDeferredApprovalCompleted(t, fixture, completed, err)
+		})
+	}
 }
 
 type deferredApprovalFixture struct {
@@ -865,7 +879,7 @@ type deferredApprovalFixture struct {
 	executions *int
 }
 
-func newDeferredApprovalFixture(t *testing.T) deferredApprovalFixture {
+func newDeferredApprovalFixture(t *testing.T, lease *agent.RunExecution, deferResumption bool) deferredApprovalFixture {
 	t.Helper()
 	runtime, approvals := newTestRuntimeAndApprovals(t)
 	executions := 0
@@ -887,7 +901,8 @@ func newDeferredApprovalFixture(t *testing.T) deferredApprovalFixture {
 		Runtime: runtime, Model: model, Catalog: registry, Executor: registry,
 		Approvals:        interactionadapter.New(approvals),
 		ApprovalPolicies: []plugin.ApprovalPolicy{requiredApprovalPolicy{name: "test-required"}},
-		DeferResumption:  true,
+		RunExecution:     lease,
+		DeferResumption:  deferResumption,
 	})
 	if err != nil {
 		t.Fatal(err)

@@ -520,7 +520,7 @@ func (runner *Runner) buildInvocation(ctx context.Context, snapshot kernel.Snaps
 // PrepareModelRequest may project messages and visible Tool schemas before the
 // intent is sealed. It may add immutable Host binding metadata and option defaults,
 // but never override caller options, granted Tool keys, provider targets or budgets.
-// Dispatch-time ModelMiddleware cannot change any of the sealed fields later.
+// The physical request uses the sealed fields.
 func validPreparedModelRequest(original, prepared model.Request) bool {
 	// The preparer may freeze new Host binding metadata, but cannot replace metadata already supplied.
 	bindingOriginal := original

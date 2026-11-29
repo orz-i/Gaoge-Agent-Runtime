@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -40,18 +39,6 @@ func (m fixtureModel) Generate(_ context.Context, request model.Request) (model.
 		}, nil
 	}
 	return model.Response{Content: "done", Usage: &model.Usage{InputTokens: 3, OutputTokens: 2}}, nil
-}
-
-func appendMarker(path, value string) error {
-	file, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600)
-	if err != nil {
-		return err
-	}
-	if _, err = fmt.Fprintln(file, value); err != nil {
-		_ = file.Close()
-		return err
-	}
-	return file.Close()
 }
 
 type failAfterCommitStore struct {
