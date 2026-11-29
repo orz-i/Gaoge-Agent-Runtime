@@ -41,7 +41,7 @@ func (r *Runner) LoadExternalInput(ctx context.Context, runID, responseID string
 }
 
 // ResolveExternalInput forwards a Host-authorized response exactly once.
-// apply may certify no send only for its original attempt.
+// A committed response may still have an unadvanced child continuation.
 func (r *Runner) ResolveExternalInput(ctx context.Context, runID, responseID string, input json.RawMessage, apply func(context.Context) (json.RawMessage, bool, error)) (kernel.Snapshot, bool, error) {
 	effect, err := r.LoadExternalInput(ctx, runID, responseID, input)
 	if err != nil && !errors.Is(err, kernel.ErrNotFound) {
@@ -53,8 +53,8 @@ func (r *Runner) ResolveExternalInput(ctx context.Context, runID, responseID str
 	}
 	switch effect.Phase {
 	case kernel.EffectConsumed:
-		return source, false, nil
-	case kernel.EffectPending:
+		return r.committedExternalInputContinuation(ctx, source, effect)
+	case kernel.EffectPending, kernel.EffectRecorded:
 		return source, false, kernel.ErrEffectPending
 	}
 	if apply == nil || source.Run.Kind != RunKind || source.Run.Status != kernel.RunStatusRunning || source.Run.Frontier != "" {
@@ -86,16 +86,19 @@ func (r *Runner) ResolveExternalInput(ctx context.Context, runID, responseID str
 	return next, err == nil, err
 }
 
-// ReconcileExternalInput asks the original application for its authoritative
-// result. verify cannot create or retry the corresponding external effect.
+// ReconcileExternalInput verifies an outstanding result or returns the exact
+// unadvanced child continuation after a committed result.
 func (r *Runner) ReconcileExternalInput(ctx context.Context, runID, responseID string, input json.RawMessage, verify func(context.Context) (json.RawMessage, error)) (kernel.Snapshot, bool, error) {
 	effect, err := r.LoadExternalInput(ctx, runID, responseID, input)
 	if err != nil {
 		return kernel.Snapshot{}, false, err
 	}
 	source, err := r.runtime.Load(ctx, runID)
-	if err != nil || effect.Phase == kernel.EffectConsumed {
+	if err != nil {
 		return source, false, err
+	}
+	if effect.Phase == kernel.EffectConsumed {
+		return r.committedExternalInputContinuation(ctx, source, effect)
 	}
 	if source.Run.Kind != RunKind || source.Run.Frontier != effect.ID || effect.Phase != kernel.EffectPending || verify == nil {
 		return source, false, kernel.ErrEffectPending
@@ -108,6 +111,16 @@ func (r *Runner) ReconcileExternalInput(ctx context.Context, runID, responseID s
 	return next, err == nil, err
 }
 
+func (r *Runner) committedExternalInputContinuation(ctx context.Context, source kernel.Snapshot, effect kernel.Effect) (kernel.Snapshot, bool, error) {
+	if source.Run.Kind != RunKind || source.Run.LogicalParentRunID == "" ||
+		source.Run.Status != kernel.RunStatusRunning || source.Run.Frontier != "" || source.EventHead == 0 {
+		return source, false, nil
+	}
+	events, err := r.runtime.ListEvents(ctx, source.Run.ID, source.EventHead-1, 1)
+	return source, len(events) == 1 && events[0].Seq == source.EventHead &&
+		events[0].Type == "interaction.resolved" && events[0].Message == effect.ID, err
+}
+
 func (r *Runner) finishExternalInput(ctx context.Context, source kernel.Snapshot, original kernel.Effect, outcome json.RawMessage) (kernel.Snapshot, error) {
 	if !json.Valid(outcome) {
 		return source, kernel.ErrEffectPending
@@ -117,7 +130,9 @@ func (r *Runner) finishExternalInput(ctx context.Context, source kernel.Snapshot
 	finished := original
 	finished.Phase = kernel.EffectConsumed
 	finished.Outcome = outcome
-	return r.applyOperationChanges(settleCtx, source, externalInputMutation(source, "interaction.resolved"), []kernel.EffectChange{{Before: &original, After: finished}}, "", true)
+	mutation := externalInputMutation(source, "interaction.resolved")
+	mutation.Events[0].Message = original.ID
+	return r.applyOperationChanges(settleCtx, source, mutation, []kernel.EffectChange{{Before: &original, After: finished}}, "", true)
 }
 
 func externalInputMutation(s kernel.Snapshot, event string) kernel.Mutation {

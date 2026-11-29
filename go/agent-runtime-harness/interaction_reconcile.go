@@ -18,12 +18,10 @@ type InteractionResponseReconciler interface {
 	ReconcileInteractionResponse(context.Context, InteractionResponseContext) (result InteractionResponseResult, known bool, err error)
 }
 
-// ReconcileInteraction verifies an already-dispatched business callback
-// through the host's read-only reconciler, then commits/replays its Harness
-// projection. It never calls HandleInteractionResponse again. The caller must
-// authorize the owning Turn; this is an explicit operator/host recovery action.
-// A newly verified response forwards the ordinary native continuation once;
-// subsequent reconciliation is read-only, and explicit Resume remains available.
+// ReconcileInteraction recovers a response on the original Run. An unknown
+// outcome requires the host's read-only verifier. A committed child result can
+// continue at its original revision while it remains the latest journal event.
+// The caller must authorize the owning Turn.
 func (runner *Runner) ReconcileInteraction(
 	ctx context.Context, turnID, interactionID string,
 ) (Snapshot, error) {

@@ -29,6 +29,11 @@
   `agent.ModelOutcomeVerifier` to verify an outstanding provider outcome.
 - Generic Interaction IDs bind the original Run. Retry keeps the historical
   response and gives the replacement Run a fresh Interaction identity.
+  If a request stops after a child Interaction receipt commits, call
+  `ReconcileInteraction` or resend the identical `ResolveInteraction` request
+  to the original Turn and Interaction. The child can continue while that
+  receipt is its latest event and other Interactions permit continuation.
+  For a committed root receipt, use `ResumeTurn`.
 - Local `handoff.Config.Local` accepts a native `*agent.Runner`.
   `AgentSessionOptions.RemoteChildren` supplies explicitly selected remote
   adapters. Remote start and cancellation require the original protocol

@@ -337,11 +337,11 @@ func (runner *Runner) continueResolvedInteraction(ctx context.Context, interacti
 	var next kernel.Snapshot
 	var settled bool
 	if reconcile {
-		verifier, ok := runner.interactions.(InteractionResponseReconciler)
-		if !ok {
-			return Snapshot{}, ErrInteractionOutcomeUnknown
-		}
 		next, settled, err = runner.agent.ReconcileExternalInput(ctx, invocation.ExecutionRefID, interaction.ID, input, func(ctx context.Context) (json.RawMessage, error) {
+			verifier, ok := runner.interactions.(InteractionResponseReconciler)
+			if !ok {
+				return nil, ErrInteractionOutcomeUnknown
+			}
 			result, known, err := verifier.ReconcileInteractionResponse(ctx, response)
 			if err != nil || !known {
 				return nil, errors.Join(ErrInteractionOutcomeUnknown, err)
@@ -376,6 +376,9 @@ func (runner *Runner) continueResolvedInteraction(ctx context.Context, interacti
 	}
 	if invocation.ParentItemID == "" {
 		return runner.ResumeTurnAtRevision(ctx, turn.ID, next.Run.ID, next.Run.Revision)
+	}
+	if err = runner.requireVerifiedInteractionResponses(ctx, turn.ID, ""); err != nil {
+		return Snapshot{}, err
 	}
 	resumed, resumeErr := runner.agent.Resume(ctx, next.Run.ID, next.Run.Revision)
 	if resumed.Run.ID == "" {

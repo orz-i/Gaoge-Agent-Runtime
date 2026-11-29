@@ -5,15 +5,18 @@ import (
 	"encoding/json"
 	"errors"
 	"reflect"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	harness "github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-harness"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/agent"
+	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/handoff"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/memory"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/model"
+	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/runrelation"
 )
 
 var errInteractionNativeCut = errors.New("interaction fixture lost native Store reply")
@@ -179,13 +182,155 @@ func TestCommittedNativeInteractionReplayLeavesExplicitResumeToCaller(t *testing
 	if settled.Run.Status != kernel.RunStatusRunning || settled.Run.Frontier != "" {
 		t.Fatalf("native receipt did not settle original operation: %+v", settled.Run)
 	}
-	if _, err := f.resolve(t.Context()); err != nil || !reflect.DeepEqual(settled, f.loadRun(t)) || f.modelCalls.Load() != 1 {
-		t.Fatalf("replay unexpectedly continued the original Run: %v", err)
+	for _, replay := range []func(context.Context) (harness.Snapshot, error){f.resolve, f.reconcile} {
+		if _, err := replay(t.Context()); err != nil || !reflect.DeepEqual(settled, f.loadRun(t)) || f.modelCalls.Load() != 1 {
+			t.Fatalf("replay unexpectedly continued the original root: %v", err)
+		}
 	}
 	resumed, err := f.runner.ResumeTurn(t.Context(), f.turnID)
 	if err != nil || resumed.Turn.Status != harness.TurnCompleted || handler.count.Load() != 1 || f.modelCalls.Load() != 2 {
 		t.Fatalf("explicit Resume lost the original result: %+v %v handles=%d models=%d", resumed.Turn, err, handler.count.Load(), f.modelCalls.Load())
 	}
+}
+
+func TestCommittedChildInteractionRecoveryRespectsOtherWaits(t *testing.T) {
+	for _, scenario := range []string{"reconcile", "resolve-replay", "another-host-wait", "newer-child-receipt"} {
+		t.Run(scenario, func(t *testing.T) {
+			ctx, stop := context.WithCancel(t.Context())
+			defer stop()
+			handler := &auditReadOnlyInteractionReconciler{}
+			runs := &interactionNativeCutStore{Store: memory.NewStore(), afterCommit: stop}
+			f, root := newNativeChildInteractionFixture(t, runs, handler)
+			if _, err := f.resolve(ctx); !errors.Is(err, context.Canceled) || !runs.hit.Load() {
+				t.Fatalf("child response did not stop at the durable receipt: %v", err)
+			}
+			settled := f.loadRun(t)
+			if settled.Run.Status != kernel.RunStatusRunning || settled.Run.Frontier != "" ||
+				settled.Run.LogicalParentRunID != root.ExecutionRefID || f.modelCalls.Load() != 1 {
+				t.Fatalf("native child crossed the interrupted boundary: %+v models=%d", settled.Run, f.modelCalls.Load())
+			}
+			if _, err := f.runner.Refresh(t.Context(), f.turnID); err != nil ||
+				!reflect.DeepEqual(settled, f.loadRun(t)) || handler.count.Load() != 1 {
+				t.Fatalf("refresh changed the original child: %v", err)
+			}
+			if scenario == "another-host-wait" {
+				waiting, err := f.runner.RequestInteraction(t.Context(), f.turnID, harness.RequestInteraction{
+					InvocationID: root.ID, Key: "root-choice", Kind: harness.InteractionChoice, Schema: json.RawMessage(`{}`),
+				})
+				if err != nil || interactionByKey(t, waiting, "root-choice").Status != harness.InteractionWaiting {
+					t.Fatalf("could not establish the unrelated Host wait: %v", err)
+				}
+			}
+			if scenario == "newer-child-receipt" {
+				newerCtx, stopNewer := context.WithCancel(t.Context())
+				defer stopNewer()
+				runs.hit.Store(false)
+				runs.afterCommit = stopNewer
+				waiting, err := f.runner.RequestInteraction(t.Context(), f.turnID, harness.RequestInteraction{
+					InvocationID: f.interaction.InvocationID, Key: "new-child-choice", Kind: harness.InteractionChoice, Schema: json.RawMessage(`{}`),
+					ApplicationRef: &harness.HostRef{Kind: "document", ID: "newer"},
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				newer := f
+				newer.interaction = interactionByKey(t, waiting, "new-child-choice")
+				if _, err := newer.resolve(newerCtx); !errors.Is(err, context.Canceled) || !runs.hit.Load() {
+					t.Fatalf("newer receipt did not commit: %v", err)
+				}
+				settled = f.loadRun(t)
+			}
+			if scenario == "another-host-wait" || scenario == "newer-child-receipt" {
+				for _, replay := range []func(context.Context) (harness.Snapshot, error){f.resolve, f.reconcile} {
+					if _, err := replay(t.Context()); err != nil || !reflect.DeepEqual(settled, f.loadRun(t)) || f.modelCalls.Load() != 1 || handler.reads.Load() != 0 {
+						t.Fatalf("stale or blocked receipt advanced the child: %v, calls=%d", err, f.modelCalls.Load())
+					}
+				}
+				return
+			}
+			recover := f.reconcile
+			if scenario == "resolve-replay" {
+				recover = f.resolve
+			}
+			reconciled, err := recover(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			after := f.loadRun(t)
+			if after.Run.Status != kernel.RunStatusCompleted || f.modelCalls.Load() != 2 || handler.count.Load() != 1 || handler.reads.Load() != 0 {
+				t.Fatalf("committed receipt did not continue the original child once: %+v models=%d handles=%d reads=%d",
+					after.Run, f.modelCalls.Load(), handler.count.Load(), handler.reads.Load())
+			}
+			found := false
+			for _, inv := range reconciled.Invocations {
+				found = found || inv.ExecutionRefID == after.Run.ID && inv.Status == harness.InvocationCompleted
+			}
+			if !found {
+				t.Fatalf("completed child was not projected: %+v", reconciled.Invocations)
+			}
+			for _, replay := range []func(context.Context) (harness.Snapshot, error){f.resolve, f.reconcile} {
+				if _, err := replay(t.Context()); err != nil || !reflect.DeepEqual(after, f.loadRun(t)) || f.modelCalls.Load() != 2 || handler.count.Load() != 1 {
+					t.Fatalf("response replay advanced a completed child: %v", err)
+				}
+			}
+		})
+	}
+}
+
+func newNativeChildInteractionFixture(t *testing.T, runs kernel.Store, handler harness.InteractionResponseHandler) (interactionResponseFixture, harness.Invocation) {
+	t.Helper()
+	rt, err := kernel.New(kernel.Dependencies{Store: runs})
+	if err != nil {
+		t.Fatal(err)
+	}
+	calls := &atomic.Int32{}
+	client := resumeTurnModelFunc(func(_ context.Context, request model.Request) (model.Response, error) {
+		if strings.HasPrefix(request.RunID, "hchild_") {
+			return model.Response{Content: "child result", Continue: calls.Add(1) == 1}, nil
+		}
+		return model.Response{Content: "root is still running", Continue: true}, nil
+	})
+	loop, err := agent.NewRunner(agent.Dependencies{Runtime: rt, Model: client})
+	if err != nil {
+		t.Fatal(err)
+	}
+	handoffs, err := handoff.New(handoff.Config{Local: loop})
+	if err != nil {
+		t.Fatal(err)
+	}
+	relations, err := runrelation.New(memory.NewRunRelationStore(), delegationTestClock{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := harness.NewMemoryStore()
+	host, err := harness.NewRunner(harness.Dependencies{
+		Runtime: rt, Agent: loop, Store: store, Interactions: handler, Handoffs: handoffs,
+		Relations: relations, DelegationPolicy: testDelegationPolicyChain{},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	started, err := host.StartAgentTurn(t.Context(), testStartRequest())
+	root, ok := harness.TopLevelInvocation(started)
+	if err != nil || !ok || started.Turn.Status != harness.TurnRunning {
+		t.Fatalf("root is not running: %+v %v", started.Turn, err)
+	}
+	delegated, err := host.Delegate(t.Context(), started.Turn.ID, harness.DelegateRequest{MemberID: "specialist", Goal: "child interaction"})
+	if err != nil || delegated.Delegation.Status != handoff.StatusRunning {
+		t.Fatalf("native child is not running: %+v %v", delegated.Delegation, err)
+	}
+	child, err := store.GetInvocationByExecutionRefID(t.Context(), delegated.Delegation.ChildRunID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	waiting, err := host.RequestInteraction(t.Context(), started.Turn.ID, harness.RequestInteraction{
+		InvocationID: child.ID, Key: "child-choice", Kind: harness.InteractionChoice, Schema: json.RawMessage(`{}`),
+		ApplicationRef: &harness.HostRef{Kind: "document", ID: "original"},
+	})
+	if err != nil || waiting.Turn.Status != harness.TurnWaitingInput {
+		t.Fatalf("missing native child interaction: %+v %v", waiting.Turn, err)
+	}
+	return interactionResponseFixture{host, rt, started.Turn.ID, child.ExecutionRefID, interactionByKey(t, waiting, "child-choice"), calls}, root
 }
 
 type concurrentInteractionVerifier struct {
