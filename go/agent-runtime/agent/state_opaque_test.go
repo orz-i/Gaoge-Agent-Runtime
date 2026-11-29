@@ -134,6 +134,28 @@ func TestAgentStateMissingOrContradictoryOriginalEvidenceFailsClosed(t *testing.
 	}
 }
 
+func TestAgentRejectsSealedManagedState(t *testing.T) {
+	type managedState struct {
+		runState
+		ManagedRecovery bool `json:"managedRecovery"`
+	}
+	old := managedState{ManagedRecovery: true}
+	seal, err := jsoncontract.SealOpaque("agent-state-opaque-v5", old)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wire, err := json.Marshal(struct {
+		managedState
+		OriginalStateEvidence originalStateEvidence `json:"_originalStateEvidence"`
+	}{old, seal})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := decodeOriginalRunState(wire); !errors.Is(err, ErrInvalidRequest) {
+		t.Fatalf("old sealed Managed state admitted: %v", err)
+	}
+}
+
 func TestAgentStateWithoutOpaqueCallsStillRequiresOriginalSeal(t *testing.T) {
 	original := runState{Messages: []model.Message{{Role: model.RoleUser, Content: model.TextParts("text")}}}
 	encoded, err := encodeOriginalRunState(original)

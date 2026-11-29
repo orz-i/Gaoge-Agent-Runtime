@@ -2656,12 +2656,6 @@ func encodeState(state runState) (json.RawMessage, error) {
 }
 
 func decodeState(encoded json.RawMessage) (runState, error) {
-	var retired struct {
-		ManagedRecovery json.RawMessage `json:"managedRecovery"`
-	}
-	if json.Unmarshal(encoded, &retired) != nil || len(retired.ManagedRecovery) > 0 {
-		return runState{}, ErrInvalidRequest
-	}
 	state, err := decodeOriginalRunState(encoded)
 	if err != nil {
 		return runState{}, errors.Join(ErrInvalidRequest, err)
