@@ -373,8 +373,8 @@ func (s *Store) Commit(ctx context.Context, id string, rev uint64, m kernel.Stor
 		} else if uint64(epoch) != a.Lease.Epoch || owner != a.Lease.OwnerID || token != a.Lease.LeaseID || expiry <= now {
 			return kernel.Snapshot{}, false, kernel.ErrExecutionConflict
 		}
-		if current.Run.Status != kernel.RunStatusRunning && !a.AllowsRemoteEffects(current.Run.Kind) {
-			return kernel.Snapshot{}, false, kernel.ErrExecutionRequired
+		if e = a.ValidateExecutionStatus(current.Run, m.Record.Run.Status); e != nil {
+			return kernel.Snapshot{}, false, e
 		}
 	}
 	rows, e := tx.QueryContext(ctx, `SELECT effect_id,run_id,kind,phase,input_json,outcome_json FROM runtime_effects WHERE run_id=? AND phase IN ('pending','recorded')`, id)

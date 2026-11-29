@@ -167,6 +167,19 @@ func (a CommitAuthority) AllowsRemoteEffects(kind RunKind) bool {
 	return kind == "agent.remote" && a.evidence != nil
 }
 
+// ValidateExecutionStatus checks an ordinary commit after the Store has checked
+// execution epoch and lease ownership. Unclaimed generic Runs can resume by CAS.
+func (a CommitAuthority) ValidateExecutionStatus(run Run, next RunStatus) error {
+	if run.Status == RunStatusRunning || a.AllowsRemoteEffects(run.Kind) {
+		return nil
+	}
+	if a.Lease == nil && run.Kind != "agent" && run.Kind != "agent.remote" && next == RunStatusRunning &&
+		(run.Status == RunStatusWaitingInput || run.Status == RunStatusPausedBudget) {
+		return nil
+	}
+	return ErrExecutionRequired
+}
+
 // PlanStoppedEffects consumes already recorded outcomes when a stop wins the
 // Run CAS. Pending outcomes still need evidence from their original executor.
 // Store adapters call this only after validating the mutation and stop guard.

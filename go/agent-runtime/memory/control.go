@@ -54,8 +54,8 @@ func (s *Store) Commit(ctx context.Context, id string, rev uint64, m kernel.Stor
 		} else if !activeMemoryLease(native, *a.Lease, s.currentExecutionTime()) {
 			return kernel.Snapshot{}, false, kernel.ErrExecutionConflict
 		}
-		if current.Run.Status != kernel.RunStatusRunning && !a.AllowsRemoteEffects(current.Run.Kind) {
-			return kernel.Snapshot{}, false, kernel.ErrExecutionRequired
+		if e = a.ValidateExecutionStatus(current.Run, m.Record.Run.Status); e != nil {
+			return kernel.Snapshot{}, false, e
 		}
 	}
 	if a.Control != nil && terminal(m.Record.Run.Status) {

@@ -329,8 +329,8 @@ func (s *KernelStore) Commit(ctx context.Context, id string, rev uint64, m kerne
 			} else if !pgLeaseMatches(row, *a.Lease, now) {
 				return kernel.ErrExecutionConflict
 			}
-			if current.Run.Status != kernel.RunStatusRunning && !a.AllowsRemoteEffects(current.Run.Kind) {
-				return kernel.ErrExecutionRequired
+			if e = a.ValidateExecutionStatus(current.Run, m.Record.Run.Status); e != nil {
+				return e
 			}
 		}
 		var rows []models.KernelEffectRecord

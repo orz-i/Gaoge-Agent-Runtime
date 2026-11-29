@@ -18,6 +18,7 @@ func (c controlFastClock) Now() time.Time { return c.at }
 // without introducing a separate command queue or progress schema.
 func RunKernelControlSuite(t *testing.T, factory ExecutionStoreFactory) {
 	t.Helper()
+	t.Run("generic-unleased-resume", func(t *testing.T) { runGenericKernelResume(t, factory) })
 	create := func(t *testing.T, goal string, deadlineAfterSetup func() *time.Time) (*kernel.Runtime, kernel.Snapshot) {
 		t.Helper()
 		runtime, err := kernel.New(kernel.Dependencies{Store: factory(t)})
