@@ -14,8 +14,8 @@ import (
 	sqlite3 "modernc.org/sqlite"
 )
 
-// Schema v15 stores actual operation facts, without callback/Managed custody.
-const schemaVersion = 15
+// Schema v16 binds operation evidence and Agent Run state to this cohort.
+const schemaVersion = 16
 
 var (
 	ErrUnsupportedSchema = profile.ErrUnsupportedSchema

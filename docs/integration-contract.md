@@ -26,8 +26,8 @@ Node version has been exercised.
 | `kernel.Store` | Commit aggregate replacement, revision CAS, journal append and required transition outbox entries atomically. Keep journal reads bounded and outbox leases fenced. Run the public conformance suite for custom implementations. |
 | Model and Tool ports | Inject `model.Client`, `tools.Catalog` and `tools.Executor` explicitly. **P3 breaking Go contract:** `model.Message.Content` is now ordered `[]model.ContentPart`, not a string; use `model.TextParts` and explicit strict `model.PlainText`. A User image/PDF `MediaSource` must be Host-authorized HTTPS URL or Provider-scoped `file_id`; media mutation after Model intent is denied. OpenAI/Anthropic map supported ordered blocks; referenced audio is not supported and fails before network dispatch. With managed Context, an exact Provider-aware TokenCounter is mandatory for media. Old persisted string-Content runs need drain/quarantine before beta.24 cutover; no bridge or dual-content API. Preserve Run/invocation identity, the host's Tool effect idempotency policy and independent ProviderReplay authority. A durable receipt is not exactly-one physical request. |
 | Features and workers | Compose declared `Requires`/`Provides` capabilities explicitly. The host owns worker startup, shutdown, delivery and reconciliation; installing a module does not start background recovery. |
-| Harness Store | Preserve revision checks, immutable configuration/context facts, atomic interaction resolution and Context checkpoint ownership. Clone values across persistence boundaries. **Required beta.24 hard cut:** implement `GetItem(ctx, id)` by globally unique immutable Item ID (`ErrNotFound` if absent, defensive payload copy) in addition to `AppendItem` and bounded `ListItems`. Parent-effect liveness fencing must not use an unbounded Turn scan or treat a foreign/missing Item as valid execution authority. Memory/SQL conformance and real PostgreSQL lookup tests are release gates. No compatibility shim or SQL migration. |
-| PostgreSQL | Supply `*gorm.DB`, run explicit migrations, then construct Kernel/relation/definition and Harness stores. Constructors do not migrate schemas. |
+| Harness Store | Preserve revision checks, immutable Session configuration and Context, atomic Interaction resolution, direct `GetItem` by globally unique ID and bounded `ListItems`. Clone values across persistence boundaries. Session Items project the original Run and Effect facts. |
+| PostgreSQL | Supply `*gorm.DB`. Call `postgres.Migrate` to initialize or verify the current Kernel profile and `harnesspostgres.Migrate` for Harness persistence, then construct the stores. |
 | Redis | Supply the client, queue/feed configuration and clock where applicable. Queue delivery is leased and may repeat; semantic feeds have finite retention. |
 | HTTP and protocol edges | The host resolves principals and object authorization and supplies provider credentials, outbound HTTP clients and endpoint policy. MCP/A2A protocol support is adapter-specific. |
 
@@ -96,35 +96,29 @@ client reads, cancellation, error decoding and terminal SSE consumption using
 the packed ESM entrypoint. Error envelopes are tested through `RuntimeAPIError`;
 they do not introduce a separate public TypeScript DTO.
 
-## Persistence upgrade procedure
+## PR #164 persistence cutover
 
-1. Record the source and target release, read each intervening upgrade note,
-   and pin all target modules/client artifacts. Identify any required data
-   conversion; a successful `AutoMigrate` is not proof of semantic compatibility.
-2. Rehearse on a restored copy of the deployment's PostgreSQL data and required
-   Redis delivery state. Include waiting Runs, active leases, unprojected
-   transitions, Harness interactions and Context checkpoints relevant to that
-   deployment. Verify the backup can actually be restored.
-3. Stop accepting new work and quiesce old workers/projectors before schema
-   changes. Preserve durable IDs and unresolved external-call records. Do not
-   run old and new workers concurrently without separate compatibility evidence.
-4. Run `postgres.Migrate(db)` and, if Harness is deployed,
-   `harnesspostgres.Migrate(db)` from one host-controlled migration process.
-   Stop on error; do not assume several migration operations form one rollbackable
-   transaction. Inspect partial changes before retrying.
-5. Construct the target stores, load representative snapshots and context
-   ownership, page journals and reconcile outbox/queue delivery. Exercise one
-   waiting continuation and the matching HTTP/client before reopening traffic.
-6. If rollback is necessary, stop the target workers and restore a consistent
-   pre-upgrade backup with the matching binaries. In-place downgrade migrations
-   are not supported. Reconcile external effects that occurred after the backup
-   before replaying restored work.
+1. Pin all modules and client artifacts to the same candidate. Rehearse the
+   cutover with the previous writer and a recoverable backup, including its
+   waiting Runs, unresolved external operations, product projections and queue.
+2. Stop admitting work to the previous profile. Drain or quarantine original
+   obligations with the previous writer, then quiesce its workers and projection
+   consumers. Preserve the original data and external operation identities.
+3. Provision a separate profile. Create fresh Runtime v16 and Harness v5 SQLite
+   files using their `CreateNew` entry points. For PostgreSQL call
+   `postgres.Migrate(db)` and, if using Harness, `harnesspostgres.Migrate(db)` on
+   fresh storage. The Runtime verifier refuses earlier layouts, including drafts
+   with the same SQL column names and different durable operation evidence.
+4. Construct the target stores. Check that a waiting continuation can recover,
+   native events and outbox delivery can be read, and the matching product
+   projection and HTTP client work before reopening traffic.
+5. Retain the old profile with its matching binaries. If returning traffic to
+   the previous version, first reconcile unresolved effects from the target
+   cohort using their original identities.
 
-The real PostgreSQL tests reapply **the current version's** migrations to
-populated Kernel and Harness storage, then reload aggregate/journal/outbox and
-Context checkpoint ownership. This proves migration reapplication at this
-version, not an upgrade from every previous Beta. There is no schema-version
-compatibility negotiation or cross-release migration matrix in this gate.
+Run the real PostgreSQL checks for repeated initialization of the current
+profile, recovery of existing Runs and outbox, and refusal of retired schemas
+with their original records intact.
 
 ## Changing a contract
 

@@ -9,8 +9,7 @@ import (
 )
 
 // Validate the complete expected DDL. A file with the same user_version but
-// an incompatible table/index shape fails closed, never reinterpreted.
-// Historical schema acceptance is limited to the explicit migration entry.
+// an incompatible table/index shape fails closed before journal setup.
 type schemaQuery interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
 	QueryContext(context.Context, string, ...any) (*sql.Rows, error)

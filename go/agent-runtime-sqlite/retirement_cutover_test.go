@@ -51,6 +51,53 @@ func TestLegacyEffectProfilesRefusedWithoutWrites(t *testing.T) {
 	}
 }
 
+func TestEarlyOperationEvidenceProfileRefusedWithoutWrites(t *testing.T) {
+	path := filepath.Join(testprofile.Dir(t), "early-operation-evidence.sqlite")
+	raw, err := sql.Open("sqlite", "file:"+filepath.ToSlash(path)+"?_pragma=foreign_keys(1)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = raw.Close() })
+	for _, ddl := range schemaDDL {
+		if _, err := raw.Exec(ddl); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := raw.Exec(`PRAGMA user_version=15;
+		INSERT INTO runtime_runs(run_id,scope_id,kind,status,revision,run_json,state_json)
+		VALUES('root','scope','agent','running',1,'{}','{}');
+		INSERT INTO runtime_effects(effect_id,run_id,kind,phase,input_json,outcome_json)
+		VALUES('original','root','tool','recorded','{"Call":{"ID":"call"}}','{"Result":{"Output":"original"}}');`); err != nil {
+		t.Fatal(err)
+	}
+	if err := raw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, 0600); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	opened, err := OpenExisting(t.Context(), path)
+	if !errors.Is(err, ErrUnsupportedSchema) {
+		if opened != nil {
+			opened.Close()
+		}
+		t.Fatalf("early operation evidence was accepted: %v", err)
+	}
+	after, err := os.ReadFile(path)
+	if err != nil || string(before) != string(after) {
+		t.Fatalf("old profile bytes changed: %v", err)
+	}
+	for _, suffix := range []string{"-wal", "-shm"} {
+		if _, err := os.Stat(path + suffix); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("rejected profile changed its journal: %s, %v", suffix, err)
+		}
+	}
+}
+
 func TestRetiredManagedTerminalWireRefusedWithoutWrites(t *testing.T) {
 	for _, payload := range []string{`{"Terminal":null}`, `{"Terminal":{"Run":{"ID":"original"}}}`} {
 		path := filepath.Join(testprofile.Dir(t), "retired-managed.sqlite")

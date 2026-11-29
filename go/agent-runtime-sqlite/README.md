@@ -13,7 +13,7 @@ and profile restrictions are described in the
 [beta.24 upgrade notes](../../docs/releases/v0.1.0-beta.24.md).
 No production support is implied by `go.work`.
 
-**Schema v15:** initialize a fresh Profile. `OpenExisting` rejects earlier
+**Schema v16:** initialize a fresh Profile. `OpenExisting` rejects earlier
 layouts without rewriting them. Stop the previous writer only after draining
 or quarantining its original obligations; retain or export its existing data.
 Do not mix writers. There is no in-place upgrade in this pre-stable cohort.
@@ -173,7 +173,7 @@ GOWORK=off GOFLAGS=-mod=readonly go test -count=1 ./...
 
 ## Native Profile layout
 
-Schema v15 keeps one original operation per `runtime_effects` record. Pending
+Schema v16 keeps one original operation per `runtime_effects` record. Pending
 operations retain their original input and authorization. The original outcome
 remains available after consumption. The Run frontier, Effect transition,
 usage in `agent_runtime_budgets`, immutable state history, and outbox commit
@@ -190,10 +190,11 @@ Unknown sends stay pending until the original result or verifiable no-send
 evidence is available. Retain early Tool result signals for retry when the
 Runtime returns `ErrToolSignalNotReady`.
 
-Use a new v15 file for this cohort. Previous Profile versions, extra schema
-objects, and the retired Host budget layout are rejected without rewriting
-their contents. Keep the previous writer and its Profile available for
-finishing or exporting historical work.
+Use a new v16 file for this cohort. Early v15 drafts used the same SQL layout
+with different Run state and operation evidence. `OpenExisting` rejects past
+versions, extra schema objects and the retired Host budget layout before
+changing database contents. Keep the previous writer and its Profile available
+for reconciliation or export.
 
 See [ADR 0020](../../docs/adr/0020-agent-centric-runtime-hard-cut.md) for the
 durable execution contract and local acceptance requirements.

@@ -29,11 +29,11 @@
   `AgentSessionOptions.RemoteChildren` supplies explicitly selected remote
   adapters. Remote start and cancellation require the original protocol
   evidence. The opaque local execution path is retired.
-- Runtime SQLite uses profile v15 and Harness SQLite uses profile v5.
-  PostgreSQL initializers refuse retired execution layouts before writing the
-  current schema. Plan the cutover around a fresh profile and preserve
-  previous data with its original writer. The old execution authorities and
-  split Harness budget table have no live migration.
+- Runtime SQLite uses profile v16 and Harness SQLite uses profile v5.
+  PostgreSQL verifies the current native Effect schema before writing. Earlier
+  draft profiles contain a different Run state and operation evidence format,
+  even where SQL columns match. Initialize a fresh profile and preserve
+  previous data with its original writer for reconciliation or export.
 
 The remaining entries record earlier beta changes. The PR #164 contract above
 supersedes the retired execution and profile descriptions.

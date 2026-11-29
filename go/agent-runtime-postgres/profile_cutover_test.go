@@ -64,6 +64,34 @@ func verifyRetiredKernelProfiles(t *testing.T, db *gorm.DB) {
 		t.Fatal(err)
 	}
 
+	if err := db.Migrator().DropTable(&models.KernelEffectRecord{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := Migrate(db); !errors.Is(err, ErrUnsupportedSchema) || db.Migrator().HasTable(&models.KernelEffectRecord{}) {
+		t.Fatalf("Run profile without its Effect table was upgraded: %v", err)
+	}
+
+	// An early draft had the same columns and stored receipts without evidence envelopes.
+	if err := db.Exec(`CREATE TABLE agent_kernel_effects (
+		id varchar(160) PRIMARY KEY, run_id varchar(64) NOT NULL, kind varchar(32) NOT NULL,
+		phase varchar(32) NOT NULL, input_json text NOT NULL, outcome_json text NOT NULL DEFAULT ''
+	)`).Error; err != nil {
+		t.Fatal(err)
+	}
+	row.Kind, row.Phase = "tool", "recorded"
+	row.InputJSON = `{"Call":{"ID":"call"}}`
+	row.OutcomeJSON = `{"Result":{"Output":"original"}}`
+	if err := db.Create(&row).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := Migrate(db); !errors.Is(err, ErrUnsupportedSchema) {
+		t.Fatalf("early operation evidence was accepted: %v", err)
+	}
+	if err := db.First(&observed, "id=?", row.ID).Error; err != nil || observed != row ||
+		db.Migrator().HasConstraint(&models.KernelEffectRecord{}, "agent_kernel_effects_v16_phase") {
+		t.Fatalf("rejected profile changed the old Effect or schema: %+v %v", observed, err)
+	}
+
 	// Historical writers used the same table name with a different identity.
 	if err := db.Migrator().DropTable(&models.KernelEffectRecord{}); err != nil {
 		t.Fatal(err)

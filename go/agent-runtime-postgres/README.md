@@ -25,10 +25,11 @@ expires. An operation with an unknown outcome retains its original identity
 and reservation while awaiting provider evidence.
 
 Use `Migrate(db)` to initialize or verify the current layout. The adapter
-refuses the old Host ledger, Managed tables, Effect identities and Run layouts
-before any schema writes. Profiles missing the immutable history table are
-also refused. Retain the previous writer and its profile for reconciliation
-or export. Provision a separate profile for the current cohort.
+verifies the named phase constraint on `agent_kernel_effects` before writing
+to an existing Kernel schema. This distinguishes the current operation evidence
+and Run state from early drafts with the same column names. Retired or incomplete
+execution layouts fail before schema writes. Provision a separate profile and
+retain the previous writer and its data for reconciliation or export.
 
 The adapter uses PostgreSQL row locks and the engine clock for Run claims.
 Outbox delivery claims are independent of Run execution. Logical Agent State

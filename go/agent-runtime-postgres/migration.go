@@ -12,8 +12,7 @@ var ErrNilDatabase = errors.New("postgres kernel store database is nil")
 var ErrUnsupportedSchema = errors.New("unsupported PostgreSQL Kernel profile: stop the previous writer and initialize a fresh profile")
 
 // Models returns the GORM schema models managed by this adapter.
-// Hosts must initialize and upgrade databases through Migrate(db) rather than
-// calling AutoMigrate(Models()...) directly, which skips profile validation.
+// Hosts use Migrate(db) to initialize or verify the current profile.
 func Models() []interface{} {
 	return []interface{}{
 		&models.KernelRunRecord{}, &models.KernelStateHistoryRecord{}, &models.KernelRunIdentityRecord{}, &models.KernelEventRecord{}, &models.KernelTransitionOutboxRecord{},
@@ -27,18 +26,20 @@ func Migrate(db *gorm.DB) error {
 		return ErrNilDatabase
 	}
 	return db.Transaction(func(tx *gorm.DB) error {
-		// A stopped-writer hard cut, never an implicit upgrade of a live
-		// original execution or its permanent identity.
+		// Reject retired layouts before AutoMigrate can change any objects.
+		migrator := tx.Migrator()
 		for _, old := range []string{"agent_harness_budgets", "agent_kernel_child_effect_grants", "agent_kernel_grant_identities", "agent_kernel_owned_retirements", "agent_kernel_managed_transfers", "agent_kernel_managed_authority", "agent_kernel_managed_history", "agent_kernel_effect_owners"} {
-			if tx.Migrator().HasTable(old) {
+			if migrator.HasTable(old) {
 				return ErrUnsupportedSchema
 			}
 		}
-		if tx.Migrator().HasTable(&models.KernelEffectRecord{}) && !tx.Migrator().HasColumn(&models.KernelEffectRecord{}, "InputJSON") {
-			return ErrUnsupportedSchema
-		}
-		if tx.Migrator().HasTable(&models.KernelRunRecord{}) &&
-			(!tx.Migrator().HasColumn(&models.KernelRunRecord{}, "Frontier") || !tx.Migrator().HasTable(&models.KernelStateHistoryRecord{})) {
+		runs := &models.KernelRunRecord{}
+		effects := &models.KernelEffectRecord{}
+		// The named constraint distinguishes this wire format even when an
+		// earlier draft has the same columns and contains no outstanding Effects.
+		if (migrator.HasTable(runs) || migrator.HasTable(effects)) &&
+			(!migrator.HasConstraint(effects, "agent_kernel_effects_v16_phase") || !migrator.HasColumn(effects, "InputJSON") ||
+				!migrator.HasColumn(runs, "Frontier") || !migrator.HasTable(&models.KernelStateHistoryRecord{})) {
 			return ErrUnsupportedSchema
 		}
 		if err := tx.AutoMigrate(Models()...); err != nil {
@@ -52,9 +53,7 @@ func Migrate(db *gorm.DB) error {
 	})
 }
 
-// During the stopped-writer upgrade, reject existing live Agents registered
-// in the shared table without a native Run binding. Terminal legacy history
-// and pre-Create registrations without a local Run are retained unchanged.
+// Validate matching native bindings on initialization and reinitialization.
 func validateNativeBudgetBindings(db *gorm.DB) error {
 	members := `SELECT b.id AS scope, x.key AS run_id, COALESCE(x.value->>'parentRunID','') AS parent
 		FROM agent_runtime_budgets b CROSS JOIN LATERAL jsonb_each(COALESCE(NULLIF(b.payload_json::jsonb->'runs','null'::jsonb),'{}'::jsonb)) x`
