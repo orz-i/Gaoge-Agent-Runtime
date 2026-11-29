@@ -66,7 +66,7 @@ func (store *Store) AcquireExecution(ctx context.Context, request kernel.Executi
 	if readErr != nil {
 		return kernel.ExecutionLease{}, readErr
 	}
-	if _, err := store.validateLiveRunOwners(ctx, snap.Run); err != nil {
+	if err := store.validateLiveRunOwners(ctx, snap.Run); err != nil {
 		return kernel.ExecutionLease{}, err
 	}
 	state := store.runs[request.RunID].execution

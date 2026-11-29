@@ -6,12 +6,8 @@ import (
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
 )
 
-func (store *Store) validateLiveRunOwners(ctx context.Context, run kernel.Run) ([]string, error) {
+func (store *Store) validateLiveRunOwners(ctx context.Context, run kernel.Run) error {
 	return kernel.ValidateLiveRunOwners(ctx, run, func(_ context.Context, id string) (kernel.Snapshot, error) {
-		parent, readErr := store.snapshotLocked(id)
-		if readErr != nil {
-			return kernel.Snapshot{}, readErr
-		}
-		return parent, nil
+		return store.snapshotLocked(id)
 	})
 }

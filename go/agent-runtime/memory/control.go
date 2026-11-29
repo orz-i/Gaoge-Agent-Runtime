@@ -33,7 +33,7 @@ func (s *Store) Commit(ctx context.Context, id string, rev uint64, m kernel.Stor
 	}
 	native := s.runs[id].execution
 	if !a.ReceiptOnly() && (a.Control == nil || a.Control.Kind != kernel.ControlCancel && a.Control.Kind != kernel.ControlDeadline) {
-		if _, e = s.validateLiveRunOwners(ctx, current.Run); e != nil {
+		if e = s.validateLiveRunOwners(ctx, current.Run); e != nil {
 			return kernel.Snapshot{}, false, e
 		}
 	}
@@ -57,9 +57,6 @@ func (s *Store) Commit(ctx context.Context, id string, rev uint64, m kernel.Stor
 		}
 		if current.Run.Status != kernel.RunStatusRunning && !a.AllowsRemoteEffects(current.Run.Kind) {
 			return kernel.Snapshot{}, false, kernel.ErrExecutionRequired
-		}
-		if _, e = s.validateLiveRunOwners(ctx, current.Run); e != nil {
-			return kernel.Snapshot{}, false, e
 		}
 	}
 	if a.Control != nil && terminal(m.Record.Run.Status) {

@@ -266,7 +266,7 @@ func (s *Store) Create(ctx context.Context, record kernel.Record, drafts []kerne
 	if record.ExecutionRequired {
 		reservedEpoch = 1
 	}
-	if _, err = sqliteValidateLiveRunOwners(ctx, tx, record.Run); err != nil {
+	if err = sqliteValidateLiveRunOwners(ctx, tx, record.Run); err != nil {
 		return kernel.Snapshot{}, err
 	}
 	plan := statehistory.Prepare(string(record.Run.Kind), nil, record.State, statehistory.Manifest{}, record.Run.Revision)
@@ -350,7 +350,7 @@ func (s *Store) Commit(ctx context.Context, id string, rev uint64, m kernel.Stor
 	}
 	revoked := false
 	if !a.ReceiptOnly() && (a.Control == nil || a.Control.Kind != kernel.ControlCancel && a.Control.Kind != kernel.ControlDeadline) {
-		if _, e = sqliteValidateLiveRunOwners(ctx, tx, current.Run); e != nil {
+		if e = sqliteValidateLiveRunOwners(ctx, tx, current.Run); e != nil {
 			return kernel.Snapshot{}, false, e
 		}
 	}
@@ -375,9 +375,6 @@ func (s *Store) Commit(ctx context.Context, id string, rev uint64, m kernel.Stor
 		}
 		if current.Run.Status != kernel.RunStatusRunning && !a.AllowsRemoteEffects(current.Run.Kind) {
 			return kernel.Snapshot{}, false, kernel.ErrExecutionRequired
-		}
-		if _, e = sqliteValidateLiveRunOwners(ctx, tx, current.Run); e != nil {
-			return kernel.Snapshot{}, false, e
 		}
 	}
 	rows, e := tx.QueryContext(ctx, `SELECT effect_id,run_id,kind,phase,input_json,outcome_json FROM runtime_effects WHERE run_id=? AND phase IN ('pending','recorded')`, id)

@@ -49,8 +49,7 @@ func ValidRunBudgetBinding(run Run) bool {
 		run.LogicalParentRunID != run.ID
 }
 
-// RunParentID selects the immutable owner for native admission. Logical
-// ownership remains distinct from the physical child-Grant topology.
+// RunParentID selects the immutable owner for native admission.
 func RunParentID(run Run) string {
 	if run.ParentRunID != "" {
 		return run.ParentRunID
@@ -73,34 +72,26 @@ func ValidateRunParent(child, parent Run) error {
 // ValidateLiveRunOwners is consumed only under the native Store transaction.
 // The same immutable owner chain gates Create and independently owned entry;
 // a relation index or mutable Host projection never substitutes for it.
-func ValidateLiveRunOwners(ctx context.Context, child Run, load func(context.Context, string) (Snapshot, error)) ([]string, error) {
+func ValidateLiveRunOwners(ctx context.Context, child Run, load func(context.Context, string) (Snapshot, error)) error {
 	if !ValidRunBudgetBinding(child) {
-		return nil, ErrExecutionConflict
+		return ErrExecutionConflict
 	}
 	seen := map[string]bool{child.ID: true}
-	var physical []string
-	physicalChain := true
 	for id := RunParentID(child); id != ""; id = RunParentID(child) {
 		if seen[id] || len(seen) >= 64 {
-			return nil, ErrExecutionConflict
+			return ErrExecutionConflict
 		}
 		seen[id] = true
 		parent, err := load(ctx, id)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		if err = ValidateRunParent(child, parent.Run); err != nil {
-			return nil, err
-		}
-		// Preserve the physical/borrowed Grant topology; the independent
-		// logical owner is validated, not enrolled as a borrowed Grant.
-		physicalChain = physicalChain && child.ParentRunID != ""
-		if physicalChain {
-			physical = append(physical, id)
+			return err
 		}
 		child = parent.Run
 	}
-	return physical, nil
+	return nil
 }
 
 // LoadRunBudget reads the exact original accounting scope, never a new

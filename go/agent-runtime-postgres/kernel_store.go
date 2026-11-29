@@ -183,7 +183,7 @@ func (store *KernelStore) Create(
 		if e := pgReserveRunIdentity(tx, record.Run.ID); e != nil {
 			return e
 		}
-		if _, e := pgValidateLiveRunOwners(ctx, tx, record.Run); e != nil {
+		if e := pgValidateLiveRunOwners(ctx, tx, record.Run); e != nil {
 			return e
 		}
 		if createErr := tx.Create(&model).Error; createErr != nil {
@@ -286,8 +286,10 @@ func (s *KernelStore) Commit(ctx context.Context, id string, rev uint64, m kerne
 		if e != nil {
 			return e
 		}
-		if _, e = pgValidateLiveRunOwners(ctx, tx, initial.Run); e != nil && !a.ReceiptOnly() && (a.Control == nil || a.Control.Kind != kernel.ControlCancel && a.Control.Kind != kernel.ControlDeadline) {
-			return e
+		if !a.ReceiptOnly() && (a.Control == nil || a.Control.Kind != kernel.ControlCancel && a.Control.Kind != kernel.ControlDeadline) {
+			if e = pgValidateLiveRunOwners(ctx, tx, initial.Run); e != nil {
+				return e
+			}
 		}
 		row, e := lockKernelRun(tx, id)
 		if e != nil {

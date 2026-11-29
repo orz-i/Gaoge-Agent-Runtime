@@ -132,7 +132,7 @@ func (store *Store) Create(ctx context.Context, record kernel.Record, events []k
 		return kernel.Snapshot{}, decision.Rejection()
 	}
 
-	if _, err := store.validateLiveRunOwners(ctx, record.Run); err != nil {
+	if err := store.validateLiveRunOwners(ctx, record.Run); err != nil {
 		return kernel.Snapshot{}, err
 	}
 	if err := store.validateCreationRetry(ctx, record.Run.ID, record.RetryOf, record.CanRetryRoot(), record.BudgetEnrollment); err != nil {
