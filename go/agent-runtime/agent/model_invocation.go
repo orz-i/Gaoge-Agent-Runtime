@@ -370,7 +370,7 @@ func completeModelInvocation(inv *ModelInvocation, response model.Response, err 
 	if inv.CompletedAt == nil {
 		inv.CompletedAt = &now
 	}
-	return response
+	return model.CloneResponse(response)
 }
 
 func validModelInvocationIdentity(inv ModelInvocation) bool {
