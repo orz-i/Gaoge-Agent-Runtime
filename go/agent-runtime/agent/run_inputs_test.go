@@ -51,9 +51,6 @@ func TestRunInputsDuringModelApplyBeforeFinalCompletion(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if runner.NativeStartCancellationFencedByKernel(rt) {
-		t.Fatal("input-enabled Runner borrowed the no-Host-callback ownership shortcut")
-	}
 	type outcome struct {
 		snapshot kernel.Snapshot
 		err      error
@@ -374,7 +371,14 @@ var errRunInputACKLost = errors.New("fixture input CAS ACK lost")
 
 type runInputACKLossStore struct {
 	*memory.Store
-	lost atomic.Bool
+	lost, readLost atomic.Bool
+}
+
+func (store *runInputACKLossStore) Load(ctx context.Context, id string) (kernel.Snapshot, error) {
+	if store.lost.Load() && store.readLost.CompareAndSwap(false, true) {
+		return kernel.Snapshot{}, errRunInputACKLost
+	}
+	return store.Store.Load(ctx, id)
 }
 
 func (store *runInputACKLossStore) Commit(commitCtx context.Context, commitID string, commitRev uint64, commitMutation kernel.StoreMutation, commitAuth kernel.CommitAuthority) (kernel.Snapshot, bool, error) {

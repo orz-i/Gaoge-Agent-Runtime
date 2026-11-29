@@ -104,7 +104,7 @@ func TestModelOutputLimitZeroPreservesLegacyStateAndPendingCapIsChecked(t *testi
 	for _, ceiling := range []int64{0, 64} {
 		t.Run(strconv.FormatInt(ceiling, 10), func(t *testing.T) {
 			base := memory.NewStore()
-			faults := &modelInvocationFaultStore{Store: base, eventType: "agent.model_invocation.pending", afterCommit: true}
+			faults := &modelInvocationFaultStore{Store: base, eventType: "agent.model_invocation.pending", afterCommit: true, blockReadback: true}
 			runner := newModelInvocationRunner(t, faults, &invocationRecordingModel{})
 			request := startRequest("sampling-state", "sampling-state-request", "answer")
 			request.MaxModelOutputTokens = ceiling

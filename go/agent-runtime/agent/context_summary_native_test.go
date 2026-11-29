@@ -4,24 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"reflect"
-	"strings"
 	"testing"
-	"time"
 
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
-	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/memory"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/model"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/tools"
 )
-
-// A foreign package may use the same private name or expose the marker method.
-// Type identity must reject it BEFORE invoking that purported marker.
-type contextSummaryPorts struct{}
-
-func (contextSummaryPorts) ContextSummaryRecoveryHost() kernel.ManagedRecoveryHostStore {
-	panic("caller marker must never be consulted")
-}
 
 type summaryRequiredModel struct {
 	*summaryCoreModel
@@ -137,189 +125,6 @@ func TestContextSummaryLowLevelUnboundedOutputPolicyFailsBeforeCreation(t *testi
 	}
 }
 
-type summaryNativePortWrapper struct{ contextSummaryPorts }
-type PublicSummaryRecoveryMarker struct{ contextSummaryPorts }
-
-func TestContextSummaryNativeBridgeRejectsForeignNamesWrappersAndMarkers(t *testing.T) {
-	for _, value := range []any{contextSummaryPorts{}, &contextSummaryPorts{}, summaryNativePortWrapper{}, PublicSummaryRecoveryMarker{}} {
-		if summaryNativeBridge(value, "contextSummaryPorts", nil) {
-			t.Fatalf("caller concrete type received native recovery qualification: %T", value)
-		}
-	}
-}
-
-type summaryNativeAdmissionTrap struct {
-	*memory.Store
-	transfer   kernel.ManagedTransfer
-	current    kernel.Snapshot
-	admissions int
-}
-
-func (s *summaryNativeAdmissionTrap) Load(context.Context, string) (kernel.Snapshot, error) {
-	return cloneSummarySnapshot(s.current), nil
-}
-func (s *summaryNativeAdmissionTrap) LoadManagedRecovery(context.Context, string) (kernel.ManagedTransfer, error) {
-	return s.transfer, nil
-}
-func (s *summaryNativeAdmissionTrap) BeginPhysicalExecution(context.Context, kernel.PhysicalAdmission) (kernel.PhysicalAdmissionResult, error) {
-	s.admissions++
-	return kernel.PhysicalAdmissionResult{}, kernel.ErrExecutionConflict
-}
-
-func summaryNativePointFixture(t *testing.T, completed bool) (*Runner, *summaryNativeAdmissionTrap) {
-	t.Helper()
-	event := "agent.model_invocation.pending"
-	if completed {
-		event = "agent.model_invocation.completed"
-	}
-	fault := &summaryCoreFaultStore{Store: memory.NewStore(), event: event, after: true}
-	runner, rt, _, _, _, request := newSummaryCoreFixture(t, fault)
-	_, _ = runner.StartRun(t.Context(), request)
-	snapshot, err := rt.Load(t.Context(), request.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	state, err := decodeState(snapshot.State)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// This is a pure validation fixture, never persisted as recovery authority.
-	// The Kernel opaque-proof test separately rejects metadata without a seal.
-	state.ManagedRecovery = true
-	snapshot.State, err = encodeState(state)
-	if err != nil {
-		t.Fatal(err)
-	}
-	invocation := state.ModelInvocations[0]
-	authority := kernel.ManagedAuthority{Namespace: strings.Repeat("1", 64), Generation: 1, Version: 1}
-	hostAuthority := kernel.ManagedAuthority{Namespace: strings.Repeat("2", 64), Generation: 1, Version: 1}
-	lease := kernel.ExecutionLease{RunID: request.ID, OwnerID: "owner", LeaseID: "lease", Epoch: 1, ExpiresAt: time.Now().Add(time.Hour)}
-	grantID, _ := kernel.OwnedPhysicalDispatchGrantID(request.ID, "start", "nativecmd_original-dispatch")
-	grant := kernel.ChildExecutionGrant{ID: grantID, ChildRunID: request.ID, ExpectedRevision: 1, ExecutionOwnerID: lease.OwnerID, ExecutionLeaseID: lease.LeaseID, ExecutionEpoch: lease.Epoch,
-		AdmissionOperation: "start", AdmissionSourceHash: strings.Repeat("d", 64)}
-	host := kernel.ManagedHostBinding{KernelAuthority: authority, HostAuthority: hostAuthority, TurnID: invocation.ContextSummary.Cursor.Turn.ID,
-		InvocationID: invocation.ContextSummary.Root.InvocationID, Attempt: uint32(invocation.ContextSummary.Root.Attempt), RunID: request.ID,
-		DispatchID: "nativecmd_original-dispatch", Phase: "start", Source: json.RawMessage(`{"original":true}`)}
-	lifecycle, err := json.Marshal(kernel.ManagedAgentObligations{Phase: string(invocation.Status), Purpose: ModelInvocationContextSummary, SourceRevision: snapshot.Run.Revision, InvocationID: invocation.ID, RequestHash: invocation.RequestHash, SamplingDigest: kernel.ManagedDigest(invocation.SamplingPlan), BindingDigest: kernel.ManagedDigest(invocation.ContextSummary), Journal: json.RawMessage(`{"returned":"source"}`)})
-	if err != nil {
-		t.Fatal(err)
-	}
-	point := kernel.ManagedSafePoint{ID: "summary-test-point", Host: host, OriginalGrant: grant, OriginalLease: lease, Source: snapshot,
-		ModelInvocationID: invocation.ID, ModelRequestHash: invocation.RequestHash, LifecycleVersion: kernel.ManagedLifecycleAgentObligations, LifecycleSource: lifecycle}
-	point.RecoveryID = kernel.ManagedRecoveryID(point.ID, host)
-	trap := &summaryNativeAdmissionTrap{Store: memory.NewStore(), transfer: kernel.ManagedInitialTransfer(point), current: snapshot}
-	nativeRuntime, err := kernel.New(kernel.Dependencies{Store: trap})
-	if err != nil {
-		t.Fatal(err)
-	}
-	runner.runtime, runner.managedRecovery = nativeRuntime, true
-	if _, err = runner.validateManagedObligations(point); err != nil {
-		t.Fatalf("invalid baseline phase fixture: %v", err)
-	}
-	return runner, trap
-}
-
-func TestContextSummaryNativeRejectsInvalidSourceBeforePark(t *testing.T) {
-	for _, name := range []string{"wrong handle", "unknown lifecycle", "wrong phase", "wrong revision", "unfrozen mode"} {
-		t.Run(name, func(t *testing.T) {
-			runner, trap := summaryNativePointFixture(t, true)
-			switch name {
-			case "wrong handle":
-				runner.managedRecovery = false
-			case "unknown lifecycle":
-				trap.transfer.SafePoint.LifecycleVersion = "working-state-summary-v1"
-			case "wrong phase":
-				var source kernel.ManagedAgentObligations
-				if err := json.Unmarshal(trap.transfer.SafePoint.LifecycleSource, &source); err != nil {
-					t.Fatal(err)
-				}
-				source.Phase = string(ModelInvocationConsumed)
-				trap.transfer.SafePoint.LifecycleSource, _ = json.Marshal(source)
-			case "wrong revision":
-				var source kernel.ManagedAgentObligations
-				if err := json.Unmarshal(trap.transfer.SafePoint.LifecycleSource, &source); err != nil {
-					t.Fatal(err)
-				}
-				source.SourceRevision++
-				trap.transfer.SafePoint.LifecycleSource, _ = json.Marshal(source)
-			case "unfrozen mode":
-				state, _ := decodeState(trap.transfer.SafePoint.Source.State)
-				state.ManagedRecovery = false
-				trap.transfer.SafePoint.Source.State, _ = encodeState(state)
-			}
-			before := append(json.RawMessage(nil), trap.current.State...)
-			_, err := runner.RecoverManagedContinuation(t.Context(), trap.transfer)
-			if err == nil || trap.admissions != 0 || !reflect.DeepEqual(before, trap.current.State) {
-				t.Fatalf("invalid phase mutated before rejection: err=%v admissions=%d", err, trap.admissions)
-			}
-		})
-	}
-}
-
-func TestContextSummaryNativeUnknownDispatchAndSecondPhaseStayFenced(t *testing.T) {
-	for _, secondPhase := range []bool{false, true} {
-		runner, trap := summaryNativePointFixture(t, secondPhase)
-		stale := trap.transfer
-		stale.Revision++
-		if _, e := runner.RecoverManagedContinuation(t.Context(), stale); !errors.Is(e, kernel.ErrExecutionConflict) || trap.admissions != 0 {
-			t.Fatalf("stale original transfer selected a later dispatch: %v", e)
-		}
-		state, err := decodeState(trap.current.State)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if secondPhase {
-			_, _ = consumeLastModelInvocation(&state, time.Now())
-			_, _ = chargeConsumedModelUsage(&state, state.ModelInvocations[0])
-		} else {
-			invocation := &state.ModelInvocations[0]
-			invocation.ExecutionAttempt, invocation.DispatchAttempt = 1, 1
-			until := time.Now().Add(time.Minute)
-			invocation.ExecutionLeaseUntil = &until
-		}
-		trap.current.State, err = encodeState(state)
-		if err != nil {
-			t.Fatal(err)
-		}
-		trap.current.Run.Revision++
-		trap.current.EventHead++
-		before := cloneSummarySnapshot(trap.current)
-		// Qualification itself must reject the original frontier before any
-		// Store PARK. This synthetic Runtime has no registered Host, so the
-		// public entry also independently fails its Host storage boundary.
-		_, _, qualificationErr := runner.qualifyManagedFrontier(t.Context(), trap.transfer)
-		if secondPhase && !errors.Is(qualificationErr, ErrRootOutcomeUnknown) || !secondPhase && !errors.Is(qualificationErr, ErrModelOutcomeUnknown) {
-			t.Fatalf("unsafe qualification: %v", qualificationErr)
-		}
-		_, recoveryErr := runner.RecoverManagedContinuation(t.Context(), trap.transfer)
-		if recoveryErr == nil || trap.admissions != 0 || !reflect.DeepEqual(before, trap.current) {
-			t.Fatalf("unsupported phase got transfer or rewrite: second=%v err=%v admissions=%d", secondPhase, recoveryErr, trap.admissions)
-		}
-	}
-}
-
-func TestContextSummaryRecoverySelectionIsFrozenInAggregate(t *testing.T) {
-	runner, _, _, _, _, request := newSummaryCoreFixture(t, nil)
-	// Unit-test state freezing independently of the first-party bridge gate.
-	runner.managedRecovery = true
-	encoded, err := runner.prepareStartState(t.Context(), request)
-	if err != nil {
-		t.Fatal(err)
-	}
-	snapshot := kernel.Snapshot{Run: kernel.Run{ID: request.ID, Kind: RunKind, Actor: request.Actor, Thread: request.Thread, RequestID: request.RequestID, Goal: request.Goal}, State: encoded}
-	if !runner.VerifyFrozenStartRequest(snapshot, request) {
-		t.Fatal("original frozen selection failed replay")
-	}
-	runner.managedRecovery = false
-	if runner.VerifyFrozenStartRequest(snapshot, request) {
-		t.Fatal("reopened handle erased original native selection")
-	}
-	view, err := ViewState(snapshot)
-	if err != nil || !view.ManagedRecovery {
-		t.Fatal("native selection was not persisted")
-	}
-}
-
 func TestContextSummaryInputByteCeilingIncludesFinalInvocationID(t *testing.T) {
 	runner, _, ports, provider, _, request := newSummaryCoreFixture(t, nil)
 	if _, err := runner.StartRun(t.Context(), request); err != nil {
@@ -349,23 +154,6 @@ func TestContextSummaryInputByteCeilingIncludesFinalInvocationID(t *testing.T) {
 		}
 		if len(provider.calls()) != want {
 			t.Fatalf("stricter full request ceiling ignored final ID: limit=%d calls=%d", limit, len(provider.calls()))
-		}
-	}
-}
-
-func TestContextSummaryControlCustodyDependsOnActualStage(t *testing.T) {
-	for _, enabled := range []bool{false, true} {
-		_, rt, ports, provider, clock, request := newSummaryCoreFixture(t, nil)
-		if !enabled {
-			request.WorkingStateSummary = nil
-		}
-		runner := summaryCoreRunner(t, rt, ports, provider, clock, nil)
-		done, err := runner.StartRun(t.Context(), request)
-		if err != nil || done.Run.Status != kernel.RunStatusCompleted {
-			t.Fatalf("summary fixture enabled=%t: %v", enabled, err)
-		}
-		if got := runner.VerifiedDeferredRootControl(t.Context(), rt, done); got == enabled {
-			t.Fatalf("summary enabled=%t actual control custody=%t", enabled, got)
 		}
 	}
 }

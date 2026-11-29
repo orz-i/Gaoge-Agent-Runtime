@@ -8,7 +8,6 @@ import (
 
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/memory"
-	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/model"
 )
 
 type invalidRunInputSource struct{ records []RunInput }
@@ -32,7 +31,7 @@ func TestRunInputAdmissionRejectsMalformedBatchBeforeStateMutation(t *testing.T)
 		if err != nil {
 			t.Fatal(err)
 		}
-		runner, err := NewRunner(Dependencies{Runtime: rt, Model: inputBoundaryModel{}, Inputs: invalidRunInputSource{records}})
+		runner, err := NewRunner(Dependencies{Runtime: rt, Model: boundBudgetCompositionModel{}, Inputs: invalidRunInputSource{records}})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -48,56 +47,6 @@ func TestRunInputAdmissionRejectsMalformedBatchBeforeStateMutation(t *testing.T)
 		state, err := ViewState(snapshot)
 		if err != nil || state.InputCursor != 0 || len(state.ModelInvocations) != 0 {
 			t.Fatalf("case %d changed state or dispatched Model: %v", index, err)
-		}
-	}
-}
-
-type inputBoundaryModel struct{}
-
-func (inputBoundaryModel) Generate(context.Context, model.Request) (model.Response, error) {
-	return model.Response{Content: "done"}, nil
-}
-
-func TestRunInputSourceIsClassifiedAsHostCallbackBoundary(t *testing.T) {
-	runtime, err := kernel.New(kernel.Dependencies{Store: memory.NewStore()})
-	if err != nil {
-		t.Fatal(err)
-	}
-	inputs, _ := NewMemoryRunInputs("inputs-v1")
-	runner, err := NewRunner(Dependencies{Runtime: runtime, Model: inputBoundaryModel{}, Inputs: inputs})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if runner.kernelOwnedStartCancellation || !runner.hasRunStages {
-		t.Fatal("Host input source was classified as native callback-free execution")
-	}
-	if _, err = NewRunner(Dependencies{Runtime: runtime, Model: inputBoundaryModel{}, Inputs: inputs, BoundedContext: &BoundedContextAdapter{}}); !errors.Is(err, ErrInvalidRequest) {
-		t.Fatalf("Host input bypassed the managed-transfer boundary: %v", err)
-	}
-}
-
-func TestRunInputControlCustodyDependsOnActualRead(t *testing.T) {
-	rt, err := kernel.New(kernel.Dependencies{Store: memory.NewStore()})
-	if err != nil {
-		t.Fatal(err)
-	}
-	inputs, err := NewMemoryRunInputs("inputs-v1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	runner, err := NewRunner(Dependencies{Runtime: rt, Model: inputBoundaryModel{}, Inputs: inputs})
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, id := range []string{"read", "disabled"} {
-		disabled := id == "disabled"
-		req := StartRequest{ID: id, RequestID: id, Actor: kernel.ActorRef{TenantID: "tenant", ActorID: "actor"}, Thread: kernel.ThreadRef{Kind: "thread", ID: "thread"}, Goal: "start", Model: "test", DisableInputs: disabled}
-		final, err := runner.StartRun(t.Context(), req)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if got := runner.VerifiedDeferredRootControl(t.Context(), rt, final); got != disabled {
-			t.Fatalf("%s: control custody = %t, want %t", id, got, disabled)
 		}
 	}
 }

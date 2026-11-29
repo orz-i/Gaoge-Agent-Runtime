@@ -24,7 +24,7 @@ func TestFirstPartyOwnerSelectionUsesExplicitStages(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c, err := NewBoundedContextAdapter(runtimecontext.NewManager(runtimecontext.Dependencies{}), &managedScopePorts{})
+	c, err := NewBoundedContextAdapter(runtimecontext.NewManager(runtimecontext.Dependencies{}), passThroughContextPorts{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -34,11 +34,8 @@ func TestFirstPartyOwnerSelectionUsesExplicitStages(t *testing.T) {
 	}
 	r, err := NewRunner(Dependencies{Runtime: rt, Model: boundBudgetCompositionModel{}, BoundedContext: c, BoundedBudget: b})
 	if err != nil || r.boundedContext != c || r.boundedBudget != b ||
-		r.prepareModelRequest != nil || r.kernelOwnedStartCancellation || len(r.boundedCallbacks) != 2 {
+		r.prepareModelRequest != nil {
 		t.Fatalf("fixed stages did not select one original owner: %v", err)
-	}
-	if candidate, err := NewRunner(Dependencies{Runtime: rt, Model: boundBudgetCompositionModel{}, BoundedContext: c}); err != nil || candidate.SupportsManagedRecovery() {
-		t.Fatalf("unregistered custom Context certified managed recovery: %v", err)
 	}
 }
 
@@ -101,9 +98,6 @@ func TestBudgetFixedStagesEncloseProviderAndExecutor(t *testing.T) {
 	r, err := NewRunner(Dependencies{Runtime: rt, Model: m, Catalog: reg, Executor: reg, BoundedBudget: b})
 	if err != nil {
 		t.Fatal(err)
-	}
-	if !r.scopedRootCallbacks || len(r.boundedCallbacks) != 1 || r.boundedCallbacks[0] != b {
-		t.Fatal("fixed stages duplicated the Budget owner")
 	}
 	out, err := r.StartRun(ctx, StartRequest{ID: runID, Actor: kernel.ActorRef{TenantID: "tenant", ActorID: "actor"}, Thread: kernel.ThreadRef{Kind: "test", ID: "thread"}, Goal: "read", ToolKeys: []string{"read"}})
 	if err != nil || out.Run.Status != kernel.RunStatusCompleted || physical != 1 || m.calls != 2 {

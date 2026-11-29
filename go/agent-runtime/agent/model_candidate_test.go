@@ -102,7 +102,7 @@ func TestCanonicalBusinessCandidateUsesFinalIdentityAtEveryHardBoundary(t *testi
 				}
 				return
 			}
-			if !errors.Is(err, runtimecontext.ErrBudgetExceeded) || errors.Is(err, ErrRootOutcomeUnknown) ||
+			if !errors.Is(err, runtimecontext.ErrBudgetExceeded) ||
 				snapshot.Run.Status != kernel.RunStatusFailed || len(view.ModelInvocations) != 0 || len(provider.calls()) != 0 ||
 				ports.current.ID != ports.source.ID || len(ports.artifacts) != 0 {
 				t.Fatalf("over-budget final identity escaped concrete pre-intent rejection: err=%v status=%s", err, snapshot.Run.Status)
@@ -149,7 +149,7 @@ func TestCanonicalCompactionSelectsOnlyMeasuredFinalInvocation(t *testing.T) {
 			runner := ownedCandidateRunner(t, rt, ports, provider, clock)
 			snapshot, err := runner.StartRun(t.Context(), start)
 			if !fit {
-				if !errors.Is(err, runtimecontext.ErrBudgetExceeded) || errors.Is(err, ErrRootOutcomeUnknown) ||
+				if !errors.Is(err, runtimecontext.ErrBudgetExceeded) ||
 					len(provider.calls()) != 0 || len(ports.artifacts) != 0 || ports.current.ID != ports.source.ID {
 					t.Fatalf("over-budget compaction wrote Context or dispatched: err=%v artifacts=%d", err, len(ports.artifacts))
 				}

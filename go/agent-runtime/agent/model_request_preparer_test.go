@@ -14,7 +14,7 @@ import (
 
 func TestContextProjectionIsSealedBeforeModelIntentAndNotRepeatedOnRestart(t *testing.T) {
 	base := memory.NewStore()
-	faults := &modelInvocationFaultStore{Store: base, eventType: "agent.model_invocation.pending", afterCommit: true}
+	faults := &modelInvocationFaultStore{Store: base, eventType: "agent.model_invocation.pending", afterCommit: true, blockReadback: true}
 	provider := &invocationRecordingModel{}
 	var prepared int
 	first, err := agent.NewRunner(agent.Dependencies{

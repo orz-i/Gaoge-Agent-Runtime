@@ -31,7 +31,7 @@ func (store *lostCreateResponseStore) Create(ctx context.Context, record kernel.
 }
 
 // A Native caller supplies a stable Run ID before first Create. When a
-// successful COMMIT loses its response and an unrelated fenced CAS follows,
+// successful COMMIT loses its response and an independent Agent step follows,
 // retrying Start with that same ID cannot mint another Run or execute Model.
 // Recovery reuses the newest authoritative revision.
 func TestNativeLostCreateResponseAndAdvancedRevisionRecoverByStableID(t *testing.T) {
@@ -62,25 +62,14 @@ func TestNativeLostCreateResponseAndAdvancedRevisionRecoverByStableID(t *testing
 	if err != nil || persisted.Run.Revision != 1 {
 		t.Fatalf("committed Create cannot be found by known ID: %+v err=%v", persisted, err)
 	}
-	lease, err := rt.AcquireExecution(t.Context(), kernel.ExecutionAcquireRequest{
-		RunID: persisted.Run.ID, OwnerID: "independent-control", LeaseDuration: time.Minute,
-	})
-	if err != nil {
-		t.Fatal(err)
+	cut := &modelInvocationFaultStore{Store: base, eventType: "agent.model_invocation.pending", afterCommit: true, blockReadback: true}
+	interrupted := newModelInvocationRunner(t, cut, modelClient)
+	if _, err = interrupted.Resume(t.Context(), persisted.Run.ID, persisted.Run.Revision); !errors.Is(err, errInjectedModelInvocationCrash) {
+		t.Fatalf("second owner did not commit the pending intent: %v", err)
 	}
-	bound, err := rt.WithExecution(lease)
-	if err != nil {
-		t.Fatal(err)
-	}
-	moved, err := bound.Apply(t.Context(), persisted.Run.ID, persisted.Run.Revision, kernel.Mutation{
-		Status: kernel.RunStatusRunning, State: persisted.State,
-		Events: []kernel.EventDraft{{Type: "test.unrelated_commit"}},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err = rt.ReleaseExecution(t.Context(), lease); err != nil {
-		t.Fatal(err)
+	moved, err := rt.Load(t.Context(), persisted.Run.ID)
+	if err != nil || moved.Run.Revision <= persisted.Run.Revision || modelClient.calls != 0 {
+		t.Fatalf("expected advanced revision before physical dispatch: %+v %v", moved.Run, err)
 	}
 	if _, err = runner.StartRun(t.Context(), request); !errors.Is(err, kernel.ErrAlreadyExists) ||
 		modelClient.calls != 0 {

@@ -115,6 +115,9 @@ func (r *Runner) executeNativeTool(ctx context.Context, source kernel.Snapshot, 
 		receiptErr = nil
 	}
 	terminal, pendingKind := qualifyToolReturn(result, receiptErr, q.Call.ID)
+	if !terminal && pendingKind == "" && callErr == nil {
+		callErr = ErrToolReceiptMismatch
+	}
 	if plan == nil && !terminal && pendingKind == "" {
 		return snapshot, true, errors.Join(ErrToolOutcomeUnknown, callErr, tools.ValidateExecutionResult(result))
 	}

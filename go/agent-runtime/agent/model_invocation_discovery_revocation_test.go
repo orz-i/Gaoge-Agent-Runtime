@@ -199,6 +199,18 @@ type modelPreparedCutStore struct {
 	*memory.Store
 	mu           sync.Mutex
 	target, seen int
+	blockRead    bool
+}
+
+func (s *modelPreparedCutStore) Load(ctx context.Context, id string) (kernel.Snapshot, error) {
+	s.mu.Lock()
+	blocked := s.blockRead
+	s.blockRead = false
+	s.mu.Unlock()
+	if blocked {
+		return kernel.Snapshot{}, errInjectedModelInvocationCrash
+	}
+	return s.Store.Load(ctx, id)
 }
 
 func (s *modelPreparedCutStore) Commit(commitCtx context.Context, commitID string, commitRev uint64, commitMutation kernel.StoreMutation, commitAuth kernel.CommitAuthority) (kernel.Snapshot, bool, error) {
@@ -212,6 +224,7 @@ func (s *modelPreparedCutStore) Commit(commitCtx context.Context, commitID strin
 		if mutationHasEvent(commitMutation.Events, "agent.model_invocation.pending") {
 			s.seen++
 			if s.seen == s.target {
+				s.blockRead = true
 				return kernel.Snapshot{}, false, errInjectedModelInvocationCrash
 			}
 		}

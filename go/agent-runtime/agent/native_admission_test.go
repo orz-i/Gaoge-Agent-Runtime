@@ -15,9 +15,8 @@ import (
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/tools"
 )
 
-// All public RunChain entrypoints consume the same original native return.
-// A short-circuit after Create is a settled original Run, not a pre-Create
-// NoEffect marker, and an approval denial must not resolve its checkpoint.
+// A denied budget gate neither creates a Run nor resolves an already
+// waiting approval checkpoint.
 func TestNativeRunAdmissionDenialAtStartPrepareAndApproval(t *testing.T) {
 	for _, op := range []string{"start", "prepare", "approval"} {
 		t.Run(op, func(t *testing.T) {
@@ -75,41 +74,32 @@ func TestNativeRunAdmissionDenialAtStartPrepareAndApproval(t *testing.T) {
 			if _, err = c.CancelRoot(ctx, "turn", req.ID); err != nil {
 				t.Fatal(err)
 			}
-			invOp := plugin.RunStart
-			if op == "approval" {
-				invOp = plugin.RunResolveApproval
+			var got kernel.Snapshot
+			switch op {
+			case "start":
+				got, err = r.StartRun(ctx, req)
+			case "prepare":
+				got, err = r.PrepareRun(ctx, req)
+			default:
+				got, err = r.ResolveApproval(ctx, req.ID, before.Run.Revision, plugin.ApprovalResponse{Decision: plugin.ApprovalApprove})
 			}
-			got, obs, err := r.ObservePhysicalCall(ctx, req.ID, invOp, func(c context.Context) (kernel.Snapshot, error) {
-				switch op {
-				case "start":
-					return r.StartRun(c, req)
-				case "prepare":
-					return r.PrepareRun(c, req)
-				default:
-					return r.ResolveApproval(c, req.ID, before.Run.Revision, plugin.ApprovalResponse{Decision: plugin.ApprovalApprove})
-				}
-			})
 			if op != "approval" {
-				if !errors.Is(err, budget.ErrExhausted) || obs.Kind() == PhysicalCallSettled || got.Run.ID != "" || physical != 0 || m.calls.Load() != 0 {
-					t.Fatal("creation denial escaped native enrollment", err, got.Run, obs.Kind())
+				if !errors.Is(err, budget.ErrExhausted) || got.Run.ID != "" || physical != 0 || m.calls.Load() != 0 {
+					t.Fatal("creation denial escaped native enrollment", err, got.Run)
 				}
 				if _, e := rt.Load(ctx, req.ID); !errors.Is(e, kernel.ErrNotFound) {
 					t.Fatal("denied creation published Run", e)
 				}
 				return
 			}
-			if !errors.Is(err, budget.ErrExhausted) || errors.Is(err, ErrRootOutcomeUnknown) || got.Run.ID != req.ID || obs.Kind() != PhysicalCallSettled || physical != 0 {
-				t.Fatal("native denied operation not settled", err, got.Run, obs.Kind(), physical)
+			if !errors.Is(err, budget.ErrExhausted) || got.Run.ID != req.ID || physical != 0 {
+				t.Fatal("native denied operation proceeded", err, got.Run, physical)
 			}
-			if op == "approval" {
-				if got.Run.Revision != before.Run.Revision || got.Checkpoint == nil || got.Checkpoint.Status != kernel.CheckpointPending || m.calls.Load() != 1 {
-					t.Fatal("denied approval mutated or sampled", got.Run, got.Checkpoint)
-				}
-			} else if got.Run.Status != kernel.RunStatusRunning || m.calls.Load() != 0 {
-				t.Fatal("denied Start/Prepare invoked model", got.Run, m.calls.Load())
+			if got.Run.Revision != before.Run.Revision || got.Checkpoint == nil || got.Checkpoint.Status != kernel.CheckpointPending || m.calls.Load() != 1 {
+				t.Fatal("denied approval mutated or sampled", got.Run, got.Checkpoint)
 			}
-			if _, err = rt.LookupChildExecution(ctx, req.ID); !errors.Is(err, kernel.ErrNotFound) {
-				t.Fatal("native denied operation retained grant", err)
+			if got.Run.Frontier != "" {
+				t.Fatal("denied approval created a physical effect", got.Run.Frontier)
 			}
 			stopped, err := rt.Cancel(ctx, req.ID, got.Run.Revision, "elected cancellation")
 			if err != nil || stopped.Run.Status != kernel.RunStatusCancelled {

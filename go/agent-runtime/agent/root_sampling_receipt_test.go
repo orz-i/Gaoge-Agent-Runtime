@@ -54,14 +54,11 @@ func TestRootFrozenSamplingRecoveryUsesOriginalPhysicalReceipt(t *testing.T) {
 		{"native", false, false}, {"context", true, false}, {"budget", false, true}, {"context_budget", true, true},
 	} {
 		for _, unknown := range []bool{false, true} {
-			name := "returned_callback"
+			name := "receipt_commit_failure"
 			if unknown {
-				name = "unknown_callback"
+				name = "provider_return_unknown"
 			}
 			t.Run(mode.name+"/"+name, func(t *testing.T) {
-				// An unknown Provider return is not an unknown native Host callback.
-				// A suspended Budget stage still lacks its accounting receipt.
-				hostUnknown := unknown && mode.budget
 				base := memory.NewStore()
 				fault := &summaryCoreFaultStore{Store: base, event: "agent.model_invocation.completed"}
 				var store kernel.Store = fault
@@ -84,9 +81,6 @@ func TestRootFrozenSamplingRecoveryUsesOriginalPhysicalReceipt(t *testing.T) {
 				}
 				ledgerStore := rt.BudgetStore()
 				budgetPorts := &frozenReceiptBudgetPorts{}
-				if hostUnknown {
-					budgetPorts.projectErr = errors.New("original Host projection interrupted")
-				}
 				shared, err := NewBoundedBudgetAdapter(ledgerStore, budgetPorts)
 				if err != nil {
 					t.Fatal(err)
@@ -113,7 +107,7 @@ func TestRootFrozenSamplingRecoveryUsesOriginalPhysicalReceipt(t *testing.T) {
 					t.Fatal(err)
 				}
 				before, err := runner.StartRun(t.Context(), start)
-				if (!unknown && !fault.fired) || !errors.Is(err, ErrRootOutcomeUnknown) || len(provider.calls()) != 1 {
+				if (!unknown && !fault.fired) || !errors.Is(err, ErrModelOutcomeUnknown) || len(provider.calls()) != 1 {
 					t.Fatalf("did not reach original fault: %v calls=%d", err, len(provider.calls()))
 				}
 				v, err := ViewState(before)
@@ -142,13 +136,9 @@ func TestRootFrozenSamplingRecoveryUsesOriginalPhysicalReceipt(t *testing.T) {
 					t.Fatalf("unconfigured ledger: %v", err)
 				}
 				plans := budgetPorts.plans
-				grant, err := rt.LookupChildExecution(t.Context(), before.Run.ID)
-				if err != nil {
-					t.Fatal(err)
-				}
-				completion, err := rt.LookupPhysicalCallbackReturn(t.Context(), grant)
-				if err != nil || completion.HostCompleted == hostUnknown {
-					t.Fatalf("wrong callback fault: %+v %v", completion, err)
+				effect, err := rt.LoadEffect(t.Context(), inv.ID)
+				if err != nil || effect.RunID != before.Run.ID || effect.Phase != kernel.EffectPending || len(effect.Outcome) != 0 {
+					t.Fatalf("missing original unknown effect: %+v %v", effect, err)
 				}
 				// Reconstruct the Runner from its original persisted State, not an
 				// in-memory plan held by the dispatching Runner.
@@ -157,9 +147,8 @@ func TestRootFrozenSamplingRecoveryUsesOriginalPhysicalReceipt(t *testing.T) {
 					t.Fatal(err)
 				}
 				after, err := runner.ReconcileModelOutcome(t.Context(), before.Run.ID, before.Run.Revision)
-				if after.Run.Revision != before.Run.Revision+1 || (hostUnknown && (!errors.Is(err, ErrRootOutcomeUnknown) || after.EventHead != before.EventHead)) ||
-					(!hostUnknown && err != nil) {
-					t.Fatalf("original receipt not recovered under correct Host fence: revision=%d err=%v", after.Run.Revision, err)
+				if err != nil || after.Run.Revision != before.Run.Revision+1 || after.EventHead != before.EventHead+1 {
+					t.Fatalf("original Effect receipt not recovered: revision=%d err=%v", after.Run.Revision, err)
 				}
 				v, err = ViewState(after)
 				if err != nil || v.ModelInvocations[0].Status != ModelInvocationCompleted || v.ModelInvocations[0].ConsumedAt != nil || !reflect.DeepEqual(v.ModelInvocations[0].Request, inv.Request) || !reflect.DeepEqual(v.ModelInvocations[0].SamplingPlan, inv.SamplingPlan) {
@@ -169,14 +158,9 @@ func TestRootFrozenSamplingRecoveryUsesOriginalPhysicalReceipt(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if hostUnknown {
-					again, err := runner.ReconcileModelOutcome(t.Context(), after.Run.ID, after.Run.Revision)
-					if !errors.Is(err, ErrRootOutcomeUnknown) || !reflect.DeepEqual(again, after) {
-						t.Fatalf("repeat recovery changed evidence: %v", err)
-					}
-				} else {
-					// The actual returned callback was retired; a repeat may not mint evidence.
-					_, _ = runner.ReconcileModelOutcome(t.Context(), after.Run.ID, after.Run.Revision)
+				again, err := runner.ReconcileModelOutcome(t.Context(), after.Run.ID, after.Run.Revision)
+				if err != nil || !reflect.DeepEqual(again, after) {
+					t.Fatalf("repeat recovery changed evidence: %v", err)
 				}
 				final, err := rt.Load(t.Context(), after.Run.ID)
 				if err != nil || !reflect.DeepEqual(final, afterStored) {
@@ -187,21 +171,15 @@ func TestRootFrozenSamplingRecoveryUsesOriginalPhysicalReceipt(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
-					if hostUnknown {
-						if !reflect.DeepEqual(current, ledger) {
-							t.Fatal("unknown Host evidence charged budget")
-						}
-					} else {
-						res := current.Reservations["model:"+inv.ID]
-						if res.Status != budget.ReservationSettled || res.PhysicalRequestHash != inv.SamplingPlan.RequestHash || current.View("").Usage.LLMCalls != 1 {
-							t.Fatal("native receipt failed to settle exact original", res)
-						}
+					res := current.Reservations["model:"+inv.ID]
+					if res.Status != budget.ReservationSettled || res.PhysicalRequestHash != inv.SamplingPlan.RequestHash || current.View("").Usage.LLMCalls != 1 {
+						t.Fatal("native receipt failed to settle exact original", res)
 					}
 				} else if !errors.Is(err, budget.ErrLedgerNotFound) {
 					t.Fatal("unmetered recovery created ledger", err)
 				}
 				wantVerifications := 1
-				if hostUnknown {
+				if !mode.budget {
 					wantVerifications = 2
 				}
 				if budgetPorts.plans != plans || len(provider.calls()) != 1 || verified != wantVerifications {

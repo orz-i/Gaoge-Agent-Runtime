@@ -96,7 +96,7 @@ func testExpiredReceiptBudgetLifecycle(t *testing.T, mode string) {
 		t.Fatal(e)
 	}
 	before, e := r.StartRun(ctx, start)
-	if !errors.Is(e, ErrRootOutcomeUnknown) || !fault.fired || len(provider.calls()) != 1 {
+	if !errors.Is(e, ErrModelOutcomeUnknown) || !fault.fired || len(provider.calls()) != 1 {
 		t.Fatalf("original receipt fixture: %v %d", e, len(provider.calls()))
 	}
 	repaired, e := r.ReconcileModelOutcome(ctx, before.Run.ID, before.Run.Revision)
@@ -113,7 +113,7 @@ func testExpiredReceiptBudgetLifecycle(t *testing.T, mode string) {
 			t.Fatalf("elect original budget cancellation: %v", e)
 		}
 		control, e := r.Resume(ctx, start.ID, repaired.Run.Revision)
-		if !errors.Is(e, budget.ErrExhausted) || kernel.ManagedDigest(control) != kernel.ManagedDigest(repaired) {
+		if !errors.Is(e, budget.ErrExhausted) || !reflect.DeepEqual(control, repaired) {
 			t.Fatalf("live cancellation not denied: %v", e)
 		}
 	}
@@ -169,7 +169,7 @@ func testExpiredReceiptBudgetLifecycle(t *testing.T, mode string) {
 		want = projectionErr
 	}
 	persisted, readErr := rt.Load(ctx, start.ID)
-	if readErr != nil || kernel.ManagedDigest(persisted) != kernel.ManagedDigest(repaired) || !errors.Is(e, want) || after.FinishedRuns[start.ID] {
+	if readErr != nil || !reflect.DeepEqual(persisted, repaired) || !errors.Is(e, want) || after.FinishedRuns[start.ID] {
 		t.Fatalf("expired receipt bypassed original budget lifecycle: %v read=%v", e, readErr)
 	}
 	if strings.HasPrefix(mode, "cancel-") && (!after.RunCancelled(start.ID) || after.View("").Usage.LLMCalls != 1) {

@@ -641,11 +641,15 @@ func (runner *Runner) startRun(ctx context.Context, request StartRequest, deferr
 		return kernel.Snapshot{}, createErr
 	}
 	invocation.RunID = created.Run.ID
-	return runner.withNativeSegment(ctx, created, func(ctx context.Context, scoped *Runner, current kernel.Snapshot) (kernel.Snapshot, error) {
+	out, err := runner.withNativeSegment(ctx, created, func(ctx context.Context, scoped *Runner, current kernel.Snapshot) (kernel.Snapshot, error) {
 		return scoped.invokeNativeRun(ctx, current, invocation, func(ctx context.Context) (kernel.Snapshot, error) {
 			return scoped.continuePreparedRun(ctx, current, deferred)
 		})
 	})
+	if IsNativeStartNoEffect(err) {
+		err = errors.Unwrap(err)
+	}
+	return out, err
 }
 
 // prepareStartState freezes the original request before Run creation.
@@ -872,7 +876,7 @@ func (runner *Runner) resolveApproval(
 			Events: []kernel.EventDraft{event},
 		}, proof)
 	if err != nil {
-		return kernel.Snapshot{}, err
+		return snapshot, err
 	}
 	if _, bound := runner.runtime.BoundExecutionLease(); runner.deferResume || bound {
 		return running, nil
@@ -1075,9 +1079,10 @@ func (runner *Runner) driveStep(ctx context.Context, snapshot kernel.Snapshot) (
 		if allowanceExhausted(state, "model") {
 			return runner.advanceCallAllowance(ctx, snapshot, state, "model")
 		}
-		snapshot, state, _, err = runner.admitRunInputs(ctx, snapshot, state, nil)
-		if err != nil {
-			return snapshot, true, err
+		var applied bool
+		snapshot, state, applied, err = runner.admitRunInputs(ctx, snapshot, state, nil)
+		if err != nil || applied {
+			return snapshot, err != nil, err
 		}
 	}
 	snapshot, state, invocation, err := runner.ensureModelInvocation(ctx, snapshot, state)

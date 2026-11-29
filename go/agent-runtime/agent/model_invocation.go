@@ -310,8 +310,9 @@ func validModelInvocations(values []ModelInvocation) bool {
 				return false
 			}
 			if invocation.Status == ModelInvocationPending {
-				if invocation.ErrorCode != "" || invocation.RetryAfter != nil &&
-					(invocation.RetryAfter.IsZero() || invocation.DispatchAttempt != 0 || invocation.ExecutionAttempt == 0) {
+				awaitRetry := invocation.ExecutionAttempt != 0 && invocation.DispatchAttempt == 0
+				if invocation.ErrorCode != "" || awaitRetry != (invocation.RetryAfter != nil) ||
+					(invocation.RetryAfter != nil && invocation.RetryAfter.IsZero()) {
 					return false
 				}
 			} else if invocation.RetryAfter != nil || invocation.CompletedAt == nil || !validModelInvocationIdentity(invocation) {

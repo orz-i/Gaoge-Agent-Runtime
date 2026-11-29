@@ -3,7 +3,6 @@ package agent
 import (
 	"context"
 	"errors"
-	"strings"
 	"testing"
 	"time"
 
@@ -26,7 +25,7 @@ func (p *receiptBudgetPorts) ResolveScope(context.Context, string) (BoundedBudge
 func (*receiptBudgetPorts) Project(context.Context, budget.Ledger) error { return nil }
 
 // Seed the original dispatched operation in the native Run transaction.
-func originalHeldFixture(t *testing.T) (*memory.Store, *kernel.Runtime, kernel.Snapshot, *Runner, tools.ExecutionRequest, kernel.OwnedToolReturn) {
+func originalHeldFixture(t *testing.T) (*memory.Store, *kernel.Runtime, kernel.Snapshot, *BoundedBudgetAdapter, tools.ExecutionRequest) {
 	t.Helper()
 	ctx := t.Context()
 	store := memory.NewStore()
@@ -63,7 +62,7 @@ func originalHeldFixture(t *testing.T) (*memory.Store, *kernel.Runtime, kernel.S
 	if e != nil {
 		t.Fatal(e)
 	}
-	return store, rt, run, &Runner{boundedBudget: a, runtime: rt}, q, kernel.OwnedToolReturn{CallID: q.Call.ID, LedgerID: "turn", RequestDigest: kernel.ManagedDigest(q)}
+	return store, rt, run, a, q
 }
 
 type unacknowledgedToolLedger struct {
@@ -156,40 +155,34 @@ func TestToolRejectionCannotAdvanceWithoutAccountingAcknowledgement(t *testing.T
 	}
 }
 
-func TestOriginalHeldToolReplayPreservesNativeReceiptBytes(t *testing.T) {
+func TestNativeToolAccountingUsesOriginalDispatchedReservation(t *testing.T) {
 	ctx := t.Context()
-	store, rt, s, r, q, b := originalHeldFixture(t)
-	result := tools.ExecutionResult{Content: []byte(`{ "a": 1 }`), Receipt: tools.Receipt{ExecutionID: q.Call.ID, Disposition: "committed", OwnerReceiptDigest: strings.Repeat("a", 64)}}
-	foreign := b
-	foreign.LedgerID = "other"
-	if _, e := r.settleOriginalHeldTool(ctx, q, foreign, result, true); e == nil {
+	store, rt, s, adapter, q := originalHeldFixture(t)
+	if _, err := adapter.planToolReturn(ctx, "other", q, true); err == nil {
 		t.Fatal("foreign ledger accepted")
 	}
 	other := q
 	other.Call.Arguments = []byte(`{"other":true}`)
-	if _, e := r.settleOriginalHeldTool(ctx, other, b, result, true); e == nil {
-		t.Fatal("changed original request accepted")
+	if _, err := adapter.planToolReturn(ctx, "turn", other, true); !errors.Is(err, ErrToolReceiptMismatch) {
+		t.Fatal("changed original request accepted", err)
 	}
-	plan, e := r.settleOriginalHeldTool(ctx, q, b, result, true)
-	if e != nil || plan == nil {
-		t.Fatal("original settlement plan", e)
+	plan, err := adapter.planToolReturn(ctx, "turn", q, true)
+	if err != nil || plan == nil {
+		t.Fatal("original settlement plan", err)
 	}
-	before, e := store.LoadBudget(ctx, "turn")
-	if e != nil || before.View(q.RunID).Usage.ToolCalls != 0 {
-		t.Fatal("plan mutated accounting", e)
+	before, err := store.LoadBudget(ctx, "turn")
+	if err != nil || before.View(q.RunID).Usage.ToolCalls != 0 {
+		t.Fatal("plan mutated accounting", err)
 	}
-	if _, e = rt.Apply(ctx, s.Run.ID, s.Run.Revision, kernel.Mutation{Status: kernel.RunStatusRunning, State: s.State, Ledger: plan}); e != nil {
-		t.Fatal(e)
+	if _, err = rt.Apply(ctx, s.Run.ID, s.Run.Revision, kernel.Mutation{Status: kernel.RunStatusRunning, State: s.State, Ledger: plan}); err != nil {
+		t.Fatal(err)
 	}
-	if plan, e = r.settleOriginalHeldTool(ctx, q, b, result, true); e != nil || plan != nil {
-		t.Fatal("original replay created another mutation", e)
+	if _, err = adapter.planToolReturn(ctx, "turn", q, true); !errors.Is(err, ErrToolReceiptMismatch) {
+		t.Fatal("replayed settlement was admitted", err)
 	}
-	result.Content = []byte(`{"a":1}`)
-	if _, e = r.settleOriginalHeldTool(ctx, q, b, result, true); !errors.Is(e, ErrToolReceiptMismatch) {
-		t.Fatal("accepted changed original receipt bytes", e)
-	}
-	l, e := store.LoadBudget(ctx, "turn")
-	if e != nil || l.View(q.RunID).Usage.ToolCalls != 1 {
-		t.Fatal("native receipt replay charged twice", e, l)
+	after, err := store.LoadBudget(ctx, "turn")
+	reservation := after.Reservations[originalToolReservation(q).ID]
+	if err != nil || after.View(q.RunID).Usage.ToolCalls != 1 || len(reservation.Receipt) != 0 {
+		t.Fatalf("expected one charge and native Effect ownership of receipt: %+v %v", reservation, err)
 	}
 }

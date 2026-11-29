@@ -75,7 +75,7 @@ func TestModelPreparerRejectsIdentityOrAuthorityMutation(t *testing.T) {
 
 func TestModelDispatchFenceSurvivesPendingIntentRestart(t *testing.T) {
 	store := memory.NewStore()
-	faults := &modelInvocationFaultStore{Store: store, eventType: "agent.model_invocation.pending", afterCommit: true}
+	faults := &modelInvocationFaultStore{Store: store, eventType: "agent.model_invocation.pending", afterCommit: true, blockReadback: true}
 	provider := &invocationRecordingModel{}
 	first, err := agent.NewRunner(agent.Dependencies{
 		Runtime: newModelInvocationRuntime(t, faults), Model: provider,
@@ -144,7 +144,7 @@ func TestModelIntentFreezesProjectedSchemaAndCatalogEvidence(t *testing.T) {
 	for _, drift := range []bool{false, true} {
 		t.Run(map[bool]string{false: "resume_exact_projection", true: "block_catalog_drift"}[drift], func(t *testing.T) {
 			store := memory.NewStore()
-			faults := &modelInvocationFaultStore{Store: store, eventType: "agent.model_invocation.pending", afterCommit: true}
+			faults := &modelInvocationFaultStore{Store: store, eventType: "agent.model_invocation.pending", afterCommit: true, blockReadback: true}
 			provider := &invocationRecordingModel{}
 			registry := mustRegistry(t, []tools.Registration{{Definition: tools.Definition{Key: manifestToolKey, Name: manifestToolName, InputSchema: json.RawMessage(`{"type":"object"}`)}, Handler: tools.HandlerFunc(func(context.Context, tools.ExecutionRequest) (tools.ExecutionResult, error) {
 				t.Fatal("unexpected execution")
@@ -224,7 +224,7 @@ func (*missingNamedBindingInvocationModel) BindingFingerprintForRequest(model.Re
 
 func TestPendingModelInvocationRejectsSameNamedChangedBindingFingerprint(t *testing.T) {
 	store := memory.NewStore()
-	faults := &modelInvocationFaultStore{Store: store, eventType: "agent.model_invocation.pending", afterCommit: true}
+	faults := &modelInvocationFaultStore{Store: store, eventType: "agent.model_invocation.pending", afterCommit: true, blockReadback: true}
 	first, err := agent.NewRunner(agent.Dependencies{
 		Runtime: newModelInvocationRuntime(t, faults), Model: &invocationRecordingModel{},
 	})
@@ -277,7 +277,7 @@ func TestNamedProviderWithoutBindingFingerprintRejectsNewModelIntent(t *testing.
 
 func TestPendingModelInvocationRejectsChangedProviderBinding(t *testing.T) {
 	store := memory.NewStore()
-	faults := &modelInvocationFaultStore{Store: store, eventType: "agent.model_invocation.pending", afterCommit: true}
+	faults := &modelInvocationFaultStore{Store: store, eventType: "agent.model_invocation.pending", afterCommit: true, blockReadback: true}
 	first, err := agent.NewRunner(agent.Dependencies{
 		Runtime: newModelInvocationRuntime(t, faults), Model: &invocationRecordingModel{},
 	})

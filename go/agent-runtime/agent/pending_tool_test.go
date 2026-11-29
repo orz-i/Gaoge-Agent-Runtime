@@ -84,7 +84,7 @@ func assertPendingToolYield(t *testing.T, snapshot kernel.Snapshot, fixture pend
 
 func assertPendingToolCompletion(t *testing.T, snapshot kernel.Snapshot, fixture pendingToolFixture) {
 	t.Helper()
-	if snapshot.Run.Status != kernel.RunStatusCompleted || fixture.handler.executions != 1 || fixture.handler.verifiedReads != 1 || fixture.model.calls != 2 || snapshot.Result == nil {
+	if snapshot.Run.Status != kernel.RunStatusCompleted || fixture.handler.executions != 1 || fixture.handler.verifiedReads != 2 || fixture.model.calls != 2 || snapshot.Result == nil {
 		t.Fatalf("resumed completion = %#v executions=%d modelCalls=%d", snapshot, fixture.handler.executions, fixture.model.calls)
 	}
 }

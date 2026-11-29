@@ -121,7 +121,7 @@ func TestRejectedCompletionReplaySurvivesRestartAndRepair(t *testing.T) {
 		{Content: corrected, ProviderReplay: correctedReplay},
 	}}
 	base := memory.NewStore()
-	faults := &modelInvocationFaultStore{Store: base, eventType: "agent.completion_corrected", afterCommit: true}
+	faults := &modelInvocationFaultStore{Store: base, eventType: "agent.completion_corrected", afterCommit: true, blockReadback: true}
 	first, err := agent.NewRunner(agent.Dependencies{Runtime: newModelInvocationRuntime(t, faults), Model: provider})
 	if err != nil {
 		t.Fatal(err)

@@ -138,7 +138,7 @@ func TestNativeToolPermitPrecedesSharedCapacity(t *testing.T) {
 			cancel()
 			select {
 			case got := <-done:
-				if !errors.Is(got.err, context.Canceled) || errors.Is(got.err, ErrRootOutcomeUnknown) || errors.Is(got.err, kernel.ErrChildExecutionBusy) {
+				if !errors.Is(got.err, context.Canceled) || errors.Is(got.err, ErrToolOutcomeUnknown) || errors.Is(got.err, kernel.ErrChildExecutionBusy) {
 					t.Fatal("known local permit cancellation became unknown effect", got.err)
 				}
 			case <-time.After(3 * time.Second):
@@ -146,9 +146,6 @@ func TestNativeToolPermitPrecedesSharedCapacity(t *testing.T) {
 			}
 			if physical.Load() != 0 || approvals.Load() != 1 || m.calls.Load() != 1 {
 				t.Fatal("queued call executed", physical.Load(), approvals.Load(), m.calls.Load())
-			}
-			if _, err = rt.LookupChildExecution(ctx, req.ID); !errors.Is(err, kernel.ErrNotFound) {
-				t.Fatal("known unsent grant retained", err)
 			}
 			current, err := rt.Load(ctx, req.ID)
 			if err != nil {

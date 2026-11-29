@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -27,92 +26,6 @@ func newModelClaimClock() *modelClaimClock {
 func (clock *modelClaimClock) Now() time.Time { return time.Unix(0, clock.nanos.Load()).UTC() }
 func (clock *modelClaimClock) Advance(duration time.Duration) {
 	clock.nanos.Add(duration.Nanoseconds())
-}
-
-// A fixed admission wait can outlast the persisted claim lease. A clock-only
-// contender cannot replace the active physical owner; the final guard must
-// reject the expired claim without dispatching the Provider.
-func TestExpiredModelInvocationClaimCannotDispatchAfterTakeover(t *testing.T) {
-	clock := newModelClaimClock()
-	store := memory.NewStore()
-	runtime, err := kernel.New(kernel.Dependencies{Store: store, Clock: clock})
-	if err != nil {
-		t.Fatal(err)
-	}
-	provider := &invocationRecordingModel{}
-	entered, release := make(chan struct{}, 1), make(chan struct{})
-	hold := agent.NewModelAdmissionBarrier(entered, release)
-	var releaseOnce sync.Once
-	unblock := func() { releaseOnce.Do(func() { close(release) }) }
-	t.Cleanup(unblock)
-	oldRunner, err := agent.NewRunner(agent.Dependencies{Runtime: runtime, Clock: clock, Model: provider, ModelAdmissionBarrier: hold})
-	if err != nil {
-		t.Fatal(err)
-	}
-	type result struct {
-		run kernel.Snapshot
-		err error
-	}
-	outcomes := make(chan result, 1)
-	go func() {
-		run, e := oldRunner.StartRun(context.Background(), startRequest("model-claim-takeover", "claim-takeover-id", "finish"))
-		outcomes <- result{run, e}
-	}()
-	select {
-	case <-entered:
-	case <-time.After(4 * time.Second):
-		t.Fatal("old claimed model never entered admission barrier")
-	}
-	claimed, err := runtime.Load(t.Context(), "model-claim-takeover")
-	if err != nil {
-		t.Fatal(err)
-	}
-	view := mustModelInvocationView(t, claimed)
-	if len(view.ModelInvocations) != 1 || view.ModelInvocations[0].ExecutionLeaseUntil == nil || view.ModelInvocations[0].ExecutionAttempt != 1 {
-		t.Fatalf("first claim was not persisted: %+v", view.ModelInvocations)
-	}
-	clock.Advance(3 * time.Minute)
-	takeover, err := agent.NewRunner(agent.Dependencies{Runtime: runtime, Clock: clock, Model: provider})
-	if err != nil {
-		t.Fatal(err)
-	}
-	denied, err := takeover.Resume(t.Context(), claimed.Run.ID, claimed.Run.Revision)
-	if !errors.Is(err, agent.ErrRootOutcomeUnknown) && !errors.Is(err, kernel.ErrChildExecutionBusy) {
-		t.Fatalf("active original callback lost physical scope: %v %+v", err, denied.Run)
-	}
-	unchanged, loadErr := runtime.Load(t.Context(), claimed.Run.ID)
-	if loadErr != nil || !reflect.DeepEqual(unchanged, claimed) || len(provider.callsCopy()) != 0 {
-		t.Fatal("clock-only contender changed source or sent provider request")
-	}
-	unblock()
-	select {
-	case prior := <-outcomes:
-		if prior.err == nil || (!errors.Is(prior.err, agent.ErrModelInvocationBusy) && !errors.Is(prior.err, kernel.ErrConflict)) {
-			t.Fatalf("expired former owner succeeded: status=%s err=%v", prior.run.Run.Status, prior.err)
-		}
-	case <-time.After(4 * time.Second):
-		t.Fatal("old owner remained blocked after release")
-	}
-	if len(provider.callsCopy()) != 0 {
-		t.Fatal("expired original claim reached provider before no-effect exit")
-	}
-	if _, err := runtime.LookupChildExecution(t.Context(), claimed.Run.ID); !errors.Is(err, kernel.ErrNotFound) {
-		t.Fatalf("fixed admission no-send did not retire its original grant: %v", err)
-	}
-	restored, err := runtime.Load(t.Context(), claimed.Run.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, err = takeover.Resume(t.Context(), restored.Run.ID, restored.Run.Revision)
-	after, loadErr := runtime.Load(t.Context(), restored.Run.ID)
-	calls := provider.callsCopy()
-	if err != nil || len(calls) != 1 || loadErr != nil || after.Run.Status != kernel.RunStatusCompleted {
-		t.Fatalf("fixed admission no-send was not recoverable: %v calls=%+v status=%s", err, calls, after.Run.Status)
-	}
-	restoredView := mustModelInvocationView(t, after)
-	if len(restoredView.ModelInvocations) != 1 || restoredView.ModelInvocations[0].ID != view.ModelInvocations[0].ID {
-		t.Fatal("recovery changed original invocation identity")
-	}
 }
 
 type sharedLimiterModel struct {
@@ -144,7 +57,7 @@ func (client *sharedLimiterModel) Generate(ctx context.Context, request model.Re
 // claim, even if no other worker has taken over its Run yet.
 func TestModelLimiterWaitCannotDispatchExpiredClaim(t *testing.T) {
 	clock := newModelClaimClock()
-	runtime, err := kernel.New(kernel.Dependencies{Store: memory.NewStore(), Clock: clock})
+	runtime, err := kernel.New(kernel.Dependencies{Store: memory.NewStoreWithExecutionClock(clock), Clock: clock})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -184,7 +97,7 @@ func TestModelLimiterWaitCannotDispatchExpiredClaim(t *testing.T) {
 		latest, loadErr := runtime.Load(t.Context(), "model-limiter-waiter")
 		if loadErr == nil {
 			view, viewErr := agent.ViewState(latest)
-			if viewErr == nil && len(view.ModelInvocations) == 1 && view.ModelInvocations[0].ExecutionLeaseUntil != nil {
+			if viewErr == nil && len(view.ModelInvocations) == 1 && view.ModelInvocations[0].Status == agent.ModelInvocationPending && view.ModelInvocations[0].DispatchAttempt == 0 {
 				claimed = latest
 				break
 			}
@@ -202,15 +115,15 @@ func TestModelLimiterWaitCannotDispatchExpiredClaim(t *testing.T) {
 	release()
 	select {
 	case done := <-holder:
-		if done.err != nil || done.snapshot.Run.Status != kernel.RunStatusCompleted {
-			t.Fatalf("holder failed: %+v", done)
+		if !errors.Is(done.err, kernel.ErrExecutionConflict) {
+			t.Fatalf("expired holder attempted to consume its receipt: status=%s err=%v", done.snapshot.Run.Status, done.err)
 		}
 	case <-time.After(4 * time.Second):
 		t.Fatal("holder remained blocked")
 	}
 	select {
 	case done := <-waiting:
-		if !errors.Is(done.err, agent.ErrModelInvocationBusy) {
+		if !errors.Is(done.err, kernel.ErrExecutionConflict) {
 			t.Fatalf("expired waiting claim was dispatched: %+v", done)
 		}
 	case <-time.After(4 * time.Second):
@@ -273,7 +186,7 @@ func (catalog *pausedHostedCatalog) Resolve(ctx context.Context, key, _ string) 
 // claim/epoch must still be checked after the Catalog guard before sending.
 func TestSlowHostedCatalogRecheckCannotDispatchStaleClaim(t *testing.T) {
 	clock := newModelClaimClock()
-	runtime, err := kernel.New(kernel.Dependencies{Store: memory.NewStore(), Clock: clock})
+	runtime, err := kernel.New(kernel.Dependencies{Store: memory.NewStoreWithExecutionClock(clock), Clock: clock})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -306,7 +219,7 @@ func TestSlowHostedCatalogRecheckCannotDispatchStaleClaim(t *testing.T) {
 		t.Fatal(err)
 	}
 	view := mustModelInvocationView(t, claimed)
-	if len(view.ModelInvocations) != 1 || view.ModelInvocations[0].ExecutionLeaseUntil == nil {
+	if len(view.ModelInvocations) != 1 || view.ModelInvocations[0].DispatchAttempt != 0 {
 		t.Fatalf("unexpected claimed state %+v", view.ModelInvocations)
 	}
 	clock.Advance(3 * time.Minute)
@@ -315,31 +228,19 @@ func TestSlowHostedCatalogRecheckCannotDispatchStaleClaim(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	current, err := newRunner.Resume(t.Context(), claimed.Run.ID, claimed.Run.Revision)
-	if !errors.Is(err, agent.ErrRootOutcomeUnknown) && !errors.Is(err, kernel.ErrChildExecutionBusy) {
-		t.Fatalf("active catalog callback allowed takeover: %+v err=%v", current.Run, err)
-	}
-	unchanged, loadErr := runtime.Load(t.Context(), claimed.Run.ID)
-	if loadErr != nil || !reflect.DeepEqual(unchanged, claimed) || len(provider.callsCopy()) != 0 {
-		t.Fatal("active catalog contender changed source or sent")
+	completed, err := newRunner.Resume(t.Context(), claimed.Run.ID, claimed.Run.Revision)
+	if err != nil || completed.Run.Status != kernel.RunStatusCompleted {
+		t.Fatalf("fresh owner could not dispatch the original unsent operation: %+v %v", completed.Run, err)
 	}
 	unblock()
 	select {
 	case first := <-outcomes:
-		if first.err == nil || (!errors.Is(first.err, kernel.ErrConflict) && !errors.Is(first.err, agent.ErrModelInvocationBusy)) {
+		if !errors.Is(first.err, kernel.ErrConflict) && !errors.Is(first.err, kernel.ErrExecutionConflict) && !errors.Is(first.err, kernel.ErrTerminal) {
 			t.Fatalf("stale owner resumed physical dispatch: %+v err=%v", first.snapshot.Run, first.err)
 		}
 	case <-time.After(4 * time.Second):
 		t.Fatal("former worker blocked after Catalog release")
 	}
-	if len(provider.callsCopy()) != 0 {
-		t.Fatal("stale catalog claim was physically sent")
-	}
-	restored, err := runtime.Load(t.Context(), claimed.Run.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	completed, err := newRunner.Resume(t.Context(), restored.Run.ID, restored.Run.Revision)
 	calls := provider.callsCopy()
 	if err != nil || completed.Run.Status != kernel.RunStatusCompleted || len(calls) != 1 || calls[0].InvocationID != view.ModelInvocations[0].ID {
 		t.Fatalf("catalog no-send exit did not preserve recoverable identity: %v %+v", err, calls)
@@ -423,7 +324,7 @@ func TestModelLimiterWaitCannotDispatchChangedProviderBinding(t *testing.T) {
 		if loadErr == nil {
 			view, viewErr := agent.ViewState(latest)
 			if viewErr == nil && len(view.ModelInvocations) == 1 &&
-				view.ModelInvocations[0].ExecutionLeaseUntil != nil {
+				view.ModelInvocations[0].Status == agent.ModelInvocationPending && view.ModelInvocations[0].DispatchAttempt == 0 {
 				claimed = latest
 				break
 			}

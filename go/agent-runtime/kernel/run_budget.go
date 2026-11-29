@@ -126,7 +126,7 @@ func PlanRunBudgetMutation(ctx context.Context, store budget.LedgerStore, curren
 		return nil, nil
 	}
 	terminal := terminalStatus(next.Status)
-	if m.Ledger == nil && !terminal {
+	if m.Ledger == nil && !terminal && !control {
 		return nil, nil
 	}
 	l, e := LoadRunBudget(ctx, store, current)
@@ -148,6 +148,9 @@ func PlanRunBudgetMutation(ctx context.Context, store budget.LedgerStore, curren
 			_, e := c.FinishRuns(ctx, l.ID, current.ID)
 			return e
 		})
+	}
+	if control && l.RunCancelled(current.ID) {
+		return nil, budget.ErrExhausted
 	}
 	if m.Ledger != nil {
 		if e = m.Ledger.Validate(l, current.ID); e != nil {
