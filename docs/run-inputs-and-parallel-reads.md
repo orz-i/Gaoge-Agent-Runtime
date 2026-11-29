@@ -41,10 +41,9 @@ binding means input is disabled for that Run. Check it against the selected
 source before offering a Host queue operation. `View.InputCursor` reports the
 last applied source sequence. Input while a Tool
 or Model outcome is unknown does not bypass reconciliation. Inputs do not reset
-completion repair or exhausted budgets. The initial delivery supports root
-Agents only; the local Handoff path explicitly disables the supervisor's input
-log when starting a logical child, even though that child is an independent
-Kernel root. Existing Runs keep their originally persisted binding.
+completion repair or exhausted budgets. The input log is root-scoped. Local children use their own selected task and
+never read the supervisor's input source. Existing Runs retain their original
+binding.
 
 ### Queueing is not an atomic terminal-delivery promise
 
@@ -69,20 +68,11 @@ Losing already-consumed Memory history is an error, not an empty successful read
 Capacity rejection is `ErrInputQueueFull`, not evidence that the Run's execution
 budget was consumed. Submission does not start a worker or wake an approval or
 budget pause; existing authorized continuation and approval controls still apply.
-The source is a trusted input-storage port, not arbitrary effectful middleware.
-The Runner reads inputs directly at its native safe point, inside the original
-Run callback. It checks execution ownership and deadline before and after the
-read and journals that read's return, not an input-application commit or the
-completion of the enclosing fixed stages. Input reads do not grant
-callback-free custody. A frame that actually reads the Host input
-source cannot claim scoped deferred-control custody; an independently retired
-child that never entered that boundary may qualify using its original proofs.
-Inputs can be combined with `ManagedRecovery` through the common Agent
-obligation proof, including optional Summary and SharedBudget. The persisted aggregate and proof retain the original input binding and
-committed cursor. Reopening must select that source; no source read occurs
-before the successor consumes the frontier at native callback entry, and no new input can rewrite its
-frozen request. CANCEL does not read or advance the queue. Active external
-effects and unresolved reservations are not made transferable by enabling Inputs.
+The source is a trusted input-storage port. Runtime reads it under the
+original execution fence. It applies contiguous pages and commits the source
+cursor before freezing the next Model request. The cursor proves which input
+was applied after a process exits. A committed Model intent retains its
+frozen request, and cancellation leaves the cursor unchanged.
 
 For durable queue delivery, implement the same read-only port over Host storage
 and retain records for the Run's recovery lifetime. Preserve these new user

@@ -42,35 +42,16 @@ reserve at least the original output ceiling. A nil policy leaves automatic
 summary disabled, with the original request and hash semantics. Registering a
 Tool or including an evidence reference does not select or authorize that Tool.
 
-Ordinary `OpenAgentSession` supports recovery after the original callback has
-returned. For takeover after a process exits inside that callback, the Kernel
-Runtime derives recovery capability from the actual `ManagedRecoveryHost`
-bound to the exact Harness Store and the built-in Context/summary bridges.
-Custom or wrapped ports cannot manufacture that proof.
-Summary is an optional stage in the same Agent recovery lifecycle.
-Ordinary and managed summary support `SharedBudget` with the native Runtime
-ledger composition. The combined managed proof is limited to the
-original first-party suspension and settled or not-yet-dispatched model
-obligations; it excludes unresolved reservations and unknown provider effects.
-A budgeted summary uses the same physical sampling admission, original ledger
-reservation, settlement and receipt recovery as business sampling. A candidate
-that cannot be admitted, or would consume the last available shared model call,
-is skipped. These planning checks do not replace the live ledger CAS.
-Reopen a budgeted summary Turn with its summary capability and original budget
-composition configured. Drain or reconcile in-flight invocations before rolling
-back to a reader that does not support a budgeted summary sampling plan. Never
-reinterpret an older unbudgeted intent as a new budgeted one. The constructor
-still does not read history, call a model, or perform Store I/O.
+Reopen the original Session with the same Summary, Context and budget
+bindings. A budgeted Summary shares the physical admission, receipt and usage
+settlement used for business sampling. When it cannot be admitted or would
+consume the last available shared Model call, the Agent skips it. The live
+Store transaction checks the final candidate before dispatch.
 
-The selected window resolver and token counter remain read-only measurement
-dependencies. Recovery may repeat these reads; they must not hide model
-generation, Tool execution or business mutations. The exact Store ports remain
-trusted storage with their original immutable-write/CAS contracts.
-The exact combined native summary proof can carry the original Host Inputs
-binding and committed cursor. No new input is read before native callback entry; queued inputs
-enter before a later business intent is frozen and cannot rewrite an already
-pending intent or turn a summary into an assistant answer. Custom or
-unqualified input callbacks do not gain recovery authority.
+The window resolver and token counter are read-only measurement dependencies.
+The Agent commits the original input binding and cursor before preparing an
+eligible new Model request. Input arriving during a frozen Summary can enter
+the later business request.
 
 ## Trigger and state ownership
 
@@ -81,7 +62,7 @@ The Context must be owned by that root Run, source-aligned,
 and contain safely removable history. Eager Tool/runtime tails, read-only or
 Handoff contexts, unsupported replay/media, insufficient input/call allowance,
 and unrepresentable WorkingState provenance do not create a summary call.
-The v2 recipe requires a lossless source Checkpoint and preserves JSON number
+The current v3 recipe requires a lossless source Checkpoint and preserves JSON number
 literals in its [archives](releases/unreleased-context-archive-fidelity.md).
 The same recipe and Checkpoint encoding are used when recovery reconstructs
 an already admitted summary.
@@ -146,38 +127,14 @@ assistant transcript, never completes RequiredToolKeys and never supplies
 business Provider continuation/replay state. A frozen business intent resumes
 without another summary or another request projection.
 
-`ManagedRecovery` freezes the original native recovery choice in the
-Run. The common AgentObligations source records summary pending, completed
-and consumed transitions in the original Kernel commit. Recovery
-parks the original physical frame, obtains the original Host recovery decision,
-enables a successor and consumes its frontier at native callback entry before resuming effects. It does
-not manufacture a callback-return receipt or expire an unknown effect by TTL.
-Claim/dispatch invalidates a pending safe point: a Provider response without a
-durable receipt remains unknown and cannot be redispatched. A new handle cannot
-retrofit this authority onto an ordinary Run; a recovery handle for a Run that
-selected it must retain the required native composition, even with nil current
-summary policy. If SharedBudget or Inputs was selected at the original safe
-point, the mixed proof freezes the ledger and the committed input cursor.
-Recovery uses the original ledger without creating or registering a new scope;
-it cannot apply new user input before the frozen summary completes. The
-first business request can consume input queued during the suspension.
+Runtime loads the original Summary Effect and sealed request. A recorded
+outcome can complete Summary installation after a restart. An unknown outcome
+retains its original admission and usage until trusted reconciliation.
+Reopening uses the original Context and ledger scope.
 
-The unified proof covers eligible summary, business and preparation phases
-of the original dispatch's first managed transfer. A second hard crash after
-a selected transfer remains blocked by the original immutable reservation;
-no continuation-chain protocol or unlimited cross-phase recovery is introduced.
-
-Absent policy, purpose and derivation fields preserve old JSON/hash behavior.
-Upgrade readers before admitting the new protocol: older readers must reject
-new summary pending/completed receipts rather than silently interpreting them
-as business completion. Old consumed receipts do not retain a reconstructible
-request; deployment compatibility also relies on the new sealed Config and
-Window fields. Existing [legacy Accepted-Turn limits](releases/unreleased-working-state.md)
-remain in force, with no automatic hash rewriting.
-
-The [Windows SQLite baseline failure](audits/2026-11-20-agent-session-stage01-review.md)
-remains separate from scoped Context/Agent/PostgreSQL verification. SQLite
-durability is not weakened and a scoped pass is not a complete Windows gate.
+Use the current storage profile described in [breaking changes](breaking-changes.md).
+The real process acceptance is in
+[working-state recovery tests](../integration/continuation-e2e/auto_working_state_recovery_real_test.go).
 
 See the [Stage 4 acceptance record](audits/2026-11-20-automatic-working-state-stage4.md)
 for the actual fault matrix, reader proof and paired fixture measurements.
