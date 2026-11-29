@@ -408,11 +408,26 @@ func (runner *Runner) dispatchHandoff(
 	if !frozen.Remote || runner.standardRemoteCoordinator() == nil {
 		return handoff.Delegation{}, ErrHandoffCancellationUnverified
 	}
-	if err := runner.originalNativeCommand(ctx, child); err != nil {
-		return handoff.Delegation{}, err
+	commandErr := runner.originalNativeCommand(ctx, child)
+	var startErr error
+	if commandErr == nil {
+		_, startErr = runner.handoffs.StartOrLoad(withoutContextCheckpoint(ctx), parent, frozen)
 	}
-	_, startErr := runner.handoffs.StartOrLoad(withoutContextCheckpoint(ctx), parent, frozen)
 	current, original, err := runner.delegationObservation(ctx, child.ExecutionRefID)
+	if errors.Is(err, kernel.ErrNotFound) {
+		decision, decisionErr := runner.nativeChildDecision(ctx, turn, child)
+		if decisionErr == nil {
+			out, projectErr := runner.projectUncreatedNativeChild(ctx, turn, child, decision)
+			if projectErr != nil {
+				return handoff.Delegation{}, projectErr
+			}
+			return out, errors.Join(handoff.ErrChildFailed, decision.Rejection())
+		}
+		err = errors.Join(err, decisionErr)
+	}
+	if commandErr != nil {
+		return handoff.Delegation{}, commandErr
+	}
 	if err != nil {
 		return handoff.Delegation{}, errors.Join(ErrExecutionOutcomeUnknown, startErr, err)
 	}

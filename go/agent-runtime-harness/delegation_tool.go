@@ -98,7 +98,7 @@ func (handler *DelegationToolHandler) Execute(ctx context.Context, request tools
 		}
 		return tools.ExecutionResult{}, err
 	}
-	if result.Delegation.NativeLocal && terminalDelegationStatus(result.Delegation.Status) {
+	if (result.Delegation.NativeLocal || result.Delegation.Remote) && terminalDelegationStatus(result.Delegation.Status) {
 		return handler.VerifyCommittedTool(ctx, request)
 	}
 	return runner.delegationToolReceipt(ctx, request, result.Delegation, "")
@@ -170,7 +170,7 @@ func (runner *Runner) delegationToolReceipt(ctx context.Context, request tools.E
 
 // VerifyCommittedTool is a trusted, READ-ONLY reconciliation port for an
 // already dispatched delegation. It consumes the exact Harness Delegation Item
-// owned by the frozen parent Call and the current child Kernel Run; it never
+// owned by the frozen parent Call and the child Run or creation decision. It never
 // invokes Delegate/StartOrLoad, Host policy, or another Tool Handler.
 func (handler *DelegationToolHandler) VerifyCommittedTool(
 	ctx context.Context, request tools.ExecutionRequest,
@@ -224,7 +224,7 @@ func (handler *DelegationToolHandler) VerifyCommittedTool(
 // result. A missing Run never substitutes a speculative failure/cancellation.
 func (r *Runner) terminalDelegationOutcome(ctx context.Context, owner Invocation, d handoff.Delegation) (handoff.Delegation, string, error) {
 	child, frozen, e := r.delegationObservation(ctx, owner.ExecutionRefID)
-	if errors.Is(e, kernel.ErrNotFound) && d.NativeLocal {
+	if errors.Is(e, kernel.ErrNotFound) && (d.NativeLocal || d.Remote) {
 		turn, e := loadVerifiedTurnIdentity(ctx, r.store, owner.TurnID)
 		if e != nil {
 			return handoff.Delegation{}, "", e

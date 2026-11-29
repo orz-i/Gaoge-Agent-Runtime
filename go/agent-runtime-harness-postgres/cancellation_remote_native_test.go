@@ -53,6 +53,7 @@ type protocolRemote struct {
 	owner            string
 	known, foreign   atomic.Bool
 	calls            atomic.Int64
+	sends            atomic.Int64
 	entered, release chan struct{}
 }
 
@@ -113,7 +114,11 @@ func (p *protocolRemote) StartRun(ctx context.Context, q agent.StartRequest) (ke
 		return s, err
 	}
 	mutation := kernel.Mutation{Status: kernel.RunStatusRunning, State: p.encode(s, state, 2, kernel.RunStatusRunning)}
-	return handoff.CommitRemoteEffect(ctx, p.runtime, s, mutation, protocolKey, "test.native.remote", input)
+	s, err = handoff.CommitRemoteEffect(ctx, p.runtime, s, mutation, protocolKey, "test.native.remote", input)
+	if err == nil {
+		p.sends.Add(1)
+	}
+	return s, err
 }
 func (p *protocolRemote) LoadRun(ctx context.Context, id string) (kernel.Snapshot, error) {
 	s, err := p.runtime.Load(ctx, id)
@@ -186,6 +191,7 @@ type remoteProtocolStore struct {
 	claimOnce                sync.Once
 	reopen                   func() kernel.Store
 	relations                *runrelation.Registry
+	beforeRemoteCreate       func(context.Context, kernel.Record) error
 }
 
 func (s *remoteProtocolStore) setGenerationReopen(reopen func() kernel.Store) { s.reopen = reopen }
@@ -207,6 +213,15 @@ type remoteProtocolKernel struct {
 	cut *remoteProtocolStore
 }
 
+func (s *remoteProtocolKernel) Create(ctx context.Context, record kernel.Record, events []kernel.EventDraft) (kernel.Snapshot, error) {
+	if record.Run.Kind == handoff.RemoteAgentRunKind && s.cut.beforeRemoteCreate != nil {
+		if err := s.cut.beforeRemoteCreate(ctx, record); err != nil {
+			return kernel.Snapshot{}, err
+		}
+	}
+	return s.generationKernelPorts.Create(ctx, record, events)
+}
+
 func (s *remoteProtocolKernel) Commit(ctx context.Context, id string, revision uint64, m kernel.StoreMutation, a kernel.CommitAuthority) (kernel.Snapshot, bool, error) {
 	p := s.cut
 	stage := ""
@@ -218,6 +233,8 @@ func (s *remoteProtocolKernel) Commit(ctx context.Context, id string, revision u
 			stage = "return"
 		case "test.remote.receipt":
 			stage = "receipt"
+		case "tool.receipt_recovered":
+			stage = "tool-return"
 		}
 	}
 	if stage == "admission" && p.claimReady != nil {
@@ -294,6 +311,82 @@ func (f remoteFixture) assertNoHostAuthority(t *testing.T) {
 	items, err := f.store.ListItems(t.Context(), f.started.Turn.ID, 0, 500)
 	if err != nil || hasLegacyCancellationItem(items) {
 		t.Fatalf("remote operation elected Host authority: %v", err)
+	}
+}
+
+func TestCancellationProtocolBeforeShadowCreateReturnsExactParentToolReceipt(t *testing.T) {
+	for _, backend := range generationBackends {
+		for _, phase := range []string{"initial-return", "tool-return-before"} {
+			t.Run(backend+"/"+phase, func(t *testing.T) {
+				ctx := t.Context()
+				peer := &protocolRemote{owner: "original-protocol"}
+				cut := &remoteProtocolStore{phase: phase, remote: peer}
+				m := &generationModel{}
+				runner, store, rt, native, req := newGenerationHarnessBackend(t, backend, m, func(base generationStore) generationStore {
+					cut.generationStore = base
+					return cut
+				})
+				const reason = "cancel before the protocol sends"
+				var childID string
+				cut.beforeRemoteCreate = func(ctx context.Context, record kernel.Record) error {
+					if childID != "" {
+						t.Fatal("parent recovery retried remote Create")
+					}
+					childID = record.Run.ID
+					owner, err := store.GetInvocationByExecutionRefID(ctx, childID)
+					if err != nil {
+						t.Fatal(err)
+					}
+					_, err = runner.CancelInvocation(ctx, owner.ID, reason)
+					if err != nil {
+						t.Fatalf("cancellation failed before remote Create: %v", err)
+					}
+					return nil
+				}
+				started, startErr := runner.StartAgentTurn(ctx, req)
+				root, ok := harness.TopLevelInvocation(started)
+				if !ok || childID == "" || len(started.Subtasks) != 1 || started.Subtasks[0].RunID != childID || started.Subtasks[0].Status != "cancelled" {
+					t.Fatalf("missing original cancellation projection: %+v (%v)", started.Subtasks, startErr)
+				}
+				decision, err := rt.LoadCreationDecision(ctx, childID)
+				if err != nil || decision.Status != kernel.RunStatusCancelled || decision.Reason != reason || decision.LogicalParentRunID != root.ExecutionRefID {
+					t.Fatalf("missing original native cancellation: %+v (%v)", decision, err)
+				}
+				toolID := "tool:" + root.ExecutionRefID + ":delegate"
+				if phase == "tool-return-before" {
+					pending, err := rt.LoadEffect(ctx, toolID)
+					if !errors.Is(startErr, errRemotePhaseCut) || !cut.hit || err != nil || pending.Phase != kernel.EffectPending || len(pending.Outcome) != 0 {
+						t.Fatalf("original parent return was not interrupted: %+v (%v, %v)", pending, startErr, err)
+					}
+					parent, err := rt.Load(ctx, root.ExecutionRefID)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if _, err = native.Resume(ctx, parent.Run.ID, parent.Run.Revision); err != nil {
+						t.Fatalf("resuming exact parent Tool receipt: %v", err)
+					}
+				} else if startErr != nil {
+					t.Fatalf("parent Tool did not return the native cancellation: %v", startErr)
+				}
+				received, err := rt.LoadEffect(ctx, toolID)
+				var outcome struct {
+					Result tools.ExecutionResult `json:"result"`
+				}
+				var content struct {
+					ChildRunID string         `json:"childRunID"`
+					Status     handoff.Status `json:"status"`
+				}
+				if err != nil || (received.Phase != kernel.EffectRecorded && received.Phase != kernel.EffectConsumed) ||
+					json.Unmarshal(received.Outcome, &outcome) != nil || outcome.Result.Receipt.ExecutionID != "delegate" ||
+					outcome.Result.Receipt.OwnerReceiptDigest != kernel.Digest(decision) || json.Unmarshal(outcome.Result.Content, &content) != nil ||
+					content.ChildRunID != childID || content.Status != handoff.StatusCancelled {
+					t.Fatalf("parent receipt did not bind the exact native cancellation: %+v (%v)", received, err)
+				}
+				if _, err = rt.Load(ctx, childID); !errors.Is(err, kernel.ErrNotFound) || peer.sends.Load() != 0 || peer.calls.Load() != 0 {
+					t.Fatalf("uncreated child issued a remote effect: shadow=%v sends=%d cancels=%d", err, peer.sends.Load(), peer.calls.Load())
+				}
+			})
+		}
 	}
 }
 
