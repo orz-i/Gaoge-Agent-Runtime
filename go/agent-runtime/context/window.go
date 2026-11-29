@@ -133,41 +133,6 @@ func (manager *Manager) CompactToolPressure(
 	}, nil
 }
 
-// CompactToolResults compacts only Tool output messages that exceed the configured byte limit.
-// The replacement is deterministic, so re-evaluating the same transcript is idempotent.
-func (manager *Manager) CompactToolResults(
-	scopeID string,
-	generation int,
-	messages []model.Message,
-	maxBytes int,
-) (ToolCompactionResult, error) {
-	scopeID = strings.TrimSpace(scopeID)
-	if scopeID == "" || generation <= 0 || maxBytes < 256 {
-		return ToolCompactionResult{}, ErrInvalidInput
-	}
-	result := ToolCompactionResult{Messages: model.CloneMessages(messages)}
-	for index := range result.Messages {
-		message := &result.Messages[index]
-		if message.Role != model.RoleTool || len([]byte(model.TextValue(message.Content))) <= maxBytes {
-			continue
-		}
-		artifact, err := NewArtifact(
-			ArtifactToolResult,
-			scopeID,
-			generation,
-			strings.TrimSpace(message.ToolCallID),
-			model.TextValue(message.Content),
-			nil,
-		)
-		if err != nil {
-			return ToolCompactionResult{}, err
-		}
-		message.Content = model.TextParts(compactedToolResultReference(artifact, maxBytes))
-		result.Artifacts = append(result.Artifacts, artifact)
-	}
-	return result, nil
-}
-
 func splitWindowInstructions(instructions string, messages []model.Message) (string, []model.Message) {
 	instructions = strings.TrimSpace(instructions)
 	if instructions != "" && len(messages) > 0 && messages[0].Role == model.RoleSystem &&
@@ -195,7 +160,7 @@ func portableCompactionSplit(messages []model.Message, preserveRecentTurns int) 
 		}
 	}
 	// Fewer than the requested number of user turns leaves no removable old-turn boundary.
-	// Oversized current-turn Tool output is handled separately by CompactToolResults; an oversized
+	// Oversized current-turn Tool output is handled separately by CompactToolPressure; an oversized
 	// user input therefore fails the hard budget instead of silently discarding protected history.
 	return 0
 }
@@ -291,26 +256,11 @@ func truncateSummary(value string, maxTokens int) string {
 	return validUTF8Prefix(value, maxBytes-1) + "…"
 }
 
-func compactedToolResultReference(artifact Artifact, maxBytes int) string {
-	header := compactedToolResultMarker(artifact)
-	const headOpen = "<head>\n"
-	const headCloseTailOpen = "\n</head>\n<tail>\n"
-	const tailClose = "\n</tail>"
-	overhead := len(header) + len(headOpen) + len(headCloseTailOpen) + len(tailClose)
-	if overhead > maxBytes {
-		return validUTF8Prefix(header, maxBytes)
-	}
-	remaining := maxBytes - overhead
-	headBytes := remaining / 2
-	tailBytes := remaining - headBytes
-	head := validUTF8Prefix(artifact.Content, headBytes)
-	tail := validUTF8Suffix(artifact.Content, tailBytes)
-	return header + headOpen + head + headCloseTailOpen + tail + tailClose
-}
-
 func compactedToolResultMarker(artifact Artifact) string {
+	// Fixed-width length (the archive ceiling is 4 MiB) ensures an
+	// already-compacted marker cannot shrink into another archive.
 	return fmt.Sprintf(
-		"[tool_result_compacted artifact_id=%s sha256=%s bytes=%d]\n",
+		"[tool_result_compacted artifact_id=%s sha256=%s bytes=%07d]\n",
 		artifact.ID,
 		artifact.ContentHash,
 		len([]byte(artifact.Content)),
@@ -329,20 +279,6 @@ func validUTF8Prefix(value string, maxBytes int) string {
 		end--
 	}
 	return value[:end]
-}
-
-func validUTF8Suffix(value string, maxBytes int) string {
-	if maxBytes <= 0 {
-		return ""
-	}
-	if len(value) <= maxBytes {
-		return value
-	}
-	start := len(value) - maxBytes
-	for start < len(value) && !utf8.ValidString(value[start:]) {
-		start++
-	}
-	return value[start:]
 }
 
 // Window is the exact active model history for one checkpoint generation.
@@ -487,13 +423,6 @@ type PortableCompaction struct {
 	Window          Window
 	Artifacts       []Artifact
 	RemovedMessages int
-}
-
-// ToolCompactionResult is the exact transcript after oversized Tool outputs were sealed as
-// durable Artifacts and replaced inline with bounded head/tail references.
-type ToolCompactionResult struct {
-	Messages  []model.Message
-	Artifacts []Artifact
 }
 
 // ToolPressureCompaction is an explicit rollover candidate used when the active transcript is
@@ -1177,7 +1106,7 @@ func StaticFingerprint(values ...string) string {
 
 func ModelWindowFingerprint(value ModelWindow) string {
 	value.TokenCountContext = TokenCountContext{}
-	encoded, _ := canonicalJSON(value)
+	encoded, _ := canonicalLosslessJSON(value)
 	return hashBytes(encoded)
 }
 
@@ -1539,22 +1468,6 @@ func cloneAssessment(value *Assessment) *Assessment {
 	}
 	clone := *value
 	return &clone
-}
-
-func canonicalJSON(value any) ([]byte, error) {
-	encoded, err := json.Marshal(value)
-	if err != nil {
-		return nil, errors.Join(ErrInvalidInput, err)
-	}
-	var normalized any
-	if err = json.Unmarshal(encoded, &normalized); err != nil {
-		return nil, errors.Join(ErrInvalidInput, err)
-	}
-	encoded, err = json.Marshal(normalized)
-	if err != nil {
-		return nil, errors.Join(ErrInvalidInput, err)
-	}
-	return encoded, nil
 }
 
 func cloneJSON(value json.RawMessage) json.RawMessage { return append(json.RawMessage(nil), value...) }

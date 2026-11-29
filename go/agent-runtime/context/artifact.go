@@ -10,9 +10,8 @@ import (
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/jsoncontract"
 )
 
-// ArtifactEncodingLosslessJSON identifies archives that cannot be encoded with
-// the historical float64 codec without changing their JSON number literals.
-// The empty encoding retains the old on-disk identity.
+// ArtifactEncodingLosslessJSON is the sole structured archive codec.
+// Empty encoding is reserved for text-only artifacts.
 const ArtifactEncodingLosslessJSON = "lossless-json-v1"
 
 // Artifact seals durable content removed from the inline active window.
@@ -29,9 +28,8 @@ type Artifact struct {
 	Encoding      string          `json:"encoding,omitempty"`
 }
 
-// NewArtifact seals exact text or canonical JSON with the original number
-// literals. Compatible JSON retains the historical identity, including for
-// already admitted summary recipes. Ambiguous JSON is never normalized away.
+// NewArtifact seals exact text or canonical JSON with original number
+// literals. Ambiguous JSON is rejected and no float64 identity is accepted.
 func NewArtifact(kind ArtifactKind, scopeID string, generation int, sourceID string, content string, contentJSON json.RawMessage) (Artifact, error) {
 	artifact := Artifact{Kind: kind, ScopeID: scopeID, Generation: generation, SourceID: sourceID, Content: content, ContentJSON: contentJSON}
 	if err := normalizeArtifact(&artifact, "", 0, true); err != nil {
@@ -73,8 +71,7 @@ func normalizeArtifact(value *Artifact, scopeID string, generation int, mint boo
 	if err := checkArtifactPayloadSize(*value); err != nil {
 		return err
 	}
-	// These are the legacy sorted envelope keys, with an additional domain
-	// tag for lossless JSON. Never pass the new payload through float64.
+	// Domain-separated text and structured content have one identity each.
 	payload, err := json.Marshal(struct {
 		Content     string          `json:"content,omitempty"`
 		ContentJSON json.RawMessage `json:"contentJSON,omitempty"`
@@ -107,37 +104,15 @@ func normalizeArtifactJSON(value *Artifact, mint bool) error {
 		value.ContentJSON = nil
 		return nil
 	}
+	canonical, err := canonicalArchiveJSON(raw)
+	if err != nil {
+		return err
+	}
 	if mint {
-		exact, err := canonicalArchiveJSON(raw)
-		if err != nil {
-			return err
-		}
-		value.ContentJSON = exact
-		if legacy, err := canonicalJSON(json.RawMessage(exact)); err != nil || !bytes.Equal(legacy, exact) { //nolint:unconvert // Preserve RawMessage JSON semantics through the interface.
-			value.Encoding = ArtifactEncodingLosslessJSON
-		}
+		value.ContentJSON, value.Encoding = canonical, ArtifactEncodingLosslessJSON
 		return nil
 	}
-	var canonical []byte
-	var err error
-	switch value.Encoding {
-	case "":
-		canonical, err = canonicalJSON(raw)
-	case ArtifactEncodingLosslessJSON:
-		canonical, err = canonicalArchiveJSON(raw)
-		if err != nil {
-			return ErrInvalidInput
-		}
-		legacy, legacyErr := canonicalJSON(raw)
-		if legacyErr == nil && bytes.Equal(legacy, raw) {
-			return ErrInvalidInput // Do not mint a second identity for legacy-safe content.
-		}
-	default:
-		return ErrInvalidInput
-	}
-	// Stored artifacts must already be canonical. In particular an old
-	// digest for 9007199254740992 cannot authenticate substituted .993 bytes.
-	if err != nil || !bytes.Equal(canonical, raw) {
+	if value.Encoding != ArtifactEncodingLosslessJSON || !bytes.Equal(canonical, raw) {
 		return ErrInvalidInput
 	}
 	return nil

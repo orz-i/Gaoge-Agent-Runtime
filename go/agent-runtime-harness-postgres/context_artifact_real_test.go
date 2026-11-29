@@ -40,7 +40,7 @@ func TestRealPostgresContextArtifactPreservesLegacyAndLosslessEncoding(t *testin
 		t.Fatal(err)
 	}
 	for _, test := range []struct{ body, encoding string }{
-		{`{"id":9007199254740992,"name":"🌱"}`, ""},
+		{`{"id":9007199254740992,"name":"🌱"}`, runtimecontext.ArtifactEncodingLosslessJSON},
 		{`{"id":9007199254740993,"name":"🌱"}`, runtimecontext.ArtifactEncodingLosslessJSON},
 	} {
 		artifact, err := runtimecontext.NewArtifact(runtimecontext.ArtifactCompaction, "test-scope", 2, "test-source", "", json.RawMessage(test.body))

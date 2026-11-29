@@ -170,12 +170,16 @@ func TestCheckpointLosslessEncodingRejectsAmbiguousRawJSON(t *testing.T) {
 	}
 }
 
-func TestLosslessArtifactEncodingIsReservedForLegacyIncompatibleJSON(t *testing.T) {
+func TestLosslessArtifactEncodingIsRequiredForAllStructuredJSON(t *testing.T) {
 	value := Artifact{
 		Kind: ArtifactCompaction, ScopeID: "scope", Generation: 1,
 		ContentJSON: json.RawMessage(`{"n":1}`), Encoding: ArtifactEncodingLosslessJSON,
 	}
+	if err := normalizeArtifactJSON(&value, false); err != nil {
+		t.Fatal("rejected canonical structured JSON", err)
+	}
+	value.Encoding = ""
 	if err := normalizeArtifactJSON(&value, false); err == nil {
-		t.Fatal("accepted a second encoding identity for legacy-compatible JSON")
+		t.Fatal("accepted retired structured encoding")
 	}
 }
