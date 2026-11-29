@@ -5,7 +5,8 @@ The counting and task baseline is `7c7e498d3f6e0c29edec2c0be523ea5ba23d8214`.
 This record follows the [architecture decision](../adr/0020-agent-centric-runtime-hard-cut.md)
 and the [consumer migration contract](../breaking-changes.md#pr-164-agent-centric-runtime).
 The [Tool Effect follow-up](#tool-effect-identity-follow-up) records the v18
-candidate and its focused reacceptance.
+candidate and its focused reacceptance. The [final v18 reacceptance](#final-v18-reacceptance)
+binds the subsequent receipt and Kernel corrections to a single candidate.
 
 ## Execution and reduction
 
@@ -204,3 +205,87 @@ read-only module cache after a public proxy TLS timeout. The cache held the
 GitHub-origin modules verified at the candidate and Go checked the pinned
 module sums. The adaptation patch is against Gaoge PR #110's source. The
 verified pin and schema edits were applied in the isolated copy.
+
+## Final v18 reacceptance
+
+The implementation and test candidate is `f73ad026fcc3fdd8a7bdd1519713df469068a14c`.
+Memory now copies Effect input and outcome bytes at the write and read boundaries.
+External-input delivery and verification reject the reserved no-send outcome
+under equivalent JSON encodings. A recorded receipt can settle the original
+Effect after a lost acknowledgement. A retry reads that receipt and dispatches
+zero new callbacks. Only the existing explicit no-send path can open another
+attempt for the same input.
+
+A generic `waiting_input` or `paused_budget` Run with execution epoch zero
+can resume using its current revision. The native Agent and remote-shadow
+guards, leased Run fencing, and terminal transitions retain their existing
+authority checks. The budget pause fixture now acquires a lease and proves
+that the sealed allowance CAS revokes it while the Run stays nonterminal.
+The same Store contract runs on Memory, SQLite, and real PostgreSQL.
+
+The Git-tracked production count is 26,857 Runtime and 14,309 Harness lines.
+The combined 41,166 lines are 18,064 below the 59,230 baseline (30.50%) and
+295 below the gate. Across `go/`, the count is 79,222 lines, down from 102,480.
+
+The exact candidate passed Runtime race tests and the three-Store race
+regressions for Tool identity and external input. The generic recovery
+cases additionally passed on each Store, including an independent Memory
+race run. Real-engine runs passed the PostgreSQL Harness, Redis and
+continuation subprocess suites. Build, vet, lint, tidy, formatting of all
+1,201 tracked Go files, Go vulnerability scan, TypeScript static and coverage
+checks, pnpm audit, Python baseline tests, the clean local release consumer
+cohort, and the local OpenTelemetry Collector check passed on this candidate.
+The 15-module Go union covered 31,435 of 39,853 statements (78.88%, above
+the 70% floor). The four pure Go module profiles came from WSL, including
+`task-agent`. The other eleven came from Windows, where the SQLite CGO
+fixtures could run.
+
+The isolated Gaoge replay used PR #110 commit
+`0ab87d3b1e7749c0aa5d3813a721e11cd8c10566` with the v18 adaptation and
+a full-SHA Runtime pin. Its 513 frozen inputs were verified across both
+platforms. WSL Cloud passed 134 top-level tests with PostgreSQL 16.15 and
+Redis 8.10.1 with AOF. Five subprocess helper entries are accounted for by
+the test inventory. The first attempt reached its 15-minute suite limit.
+The retry ran the whole interrupted test and all remaining entries.
+Windows Local and Embedded passed 65 top-level tests with two expected
+skips. The original device-commit-order parent passed in a serial retry
+after device IPC and polling timeouts in the first attempt. A standalone
+Embedded Go consumer also compiled and ran. The replay inventories and
+unions were verified against `go test -list`.
+
+All ten Go modules were checked against their exact Git HTTPS origins and
+pinned checksums. Public checksum verification succeeded for seven modules.
+The public service repeatedly returned upstream GitHub connectivity errors
+for the Harness PostgreSQL, Redis and Provider Transport modules. The
+isolated adaptation applies cleanly to the official Gaoge branch, which
+still pins the v17 implementation. The cutover requires a fresh desktop
+profile and PostgreSQL schema. The verified patch SHA256 is
+`fd877b50fa46c9bbc8425d56ce83b60f707458a20ba258ce557077e64042d958`.
+
+After the downstream run, an independent technical review of the same
+candidate closed the Tool key collision, PostgreSQL key length, raw
+Memory receipt and unleased generic Run findings. It traced the lost-ack
+and reserved-outcome cases through admission, receipt and consumption and
+found no new blocking defect in these paths. The review also traced Harness
+commands to the Agent and checked for the removed execution entry points.
+The independent reviewers participated in neither production fix.
+
+The Windows SQLite and PostgreSQL Runtime modules and the PostgreSQL
+Harness module passed full race runs when run separately. Concurrent
+Windows validation exposed a 60 ms lease fixture in the two Runtime
+modules. The PostgreSQL failure also reproduced on v17. The expanded
+Windows race run still has an evidence gap in `task-agent`. Its isolated
+Go fixture reached internal deadlines before Agent execution, and the
+package hit the overall timeout. The same module passed its ordinary
+coverage suite on WSL. The original before/after WAL and outcome
+comparisons in this record remain tied to the earlier v17 candidate.
+
+PR #164 was open in Draft with no check runs on the audited SHA. The
+existing strict `main` rules still require `Unit, race, lint, and release
+consumers`, `PostgreSQL and Redis integration`, `analyze (go, manual)`,
+`analyze (javascript-typescript, none)` and `review`. The corresponding
+GitHub workflows remain disabled under the local-validation decision.
+The local technical finding closes the scoped defects. AC-09 complete
+local qualification, authorized member acceptance and the AC-11 closeout
+remain open. Merge still requires explicit user authorization.
+[PR #164](https://github.com/orz-i/Gaoge-Agent-Runtime/pull/164)
