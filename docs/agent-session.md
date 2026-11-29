@@ -409,8 +409,9 @@ read-only reopen, tenant isolation), `admission_integrity_test.go` (original
 admission integrity) and `http_integration_test.go` (HTTP/worker boundary).
 The historical consumer was exercised in an isolated checkout with explicit
 test model bounds. Production needs the authorized model binding's actual
-window and output reservation. The current Gaoge monorepo has additional
-migration work recorded in the
+window and output reservation. The current Gaoge adaptation uses this
+Session contract with the native Scheduler and original outcome ports. Its
+verification and handoff status are recorded in the
 [local cutover audit](audits/pr-164-local-cutover.md#actual-downstream-and-review).
 
 ## Verify locally

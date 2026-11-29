@@ -57,8 +57,9 @@ POSIX file modes. Policy metadata tests used WSL and the Windows CLI fixture.
 The 15-module Go statement coverage union is 79.09% against the 70% floor.
 TypeScript coverage is 87.45% for statements and 91.66% for lines. The Go
 coverage union used the passing WSL profile for `task-agent` after the
-concurrent Windows run hit that suite's deadline. The Provider profile came
-from the earlier verified tree with identical Provider source and tests.
+concurrent Windows run hit that suite's deadline. The Provider profile was
+regenerated with race and coverage enabled on the implementation SHA. All
+15 profiles in the union use that SHA.
 
 Local external-service runs passed the PostgreSQL and Redis integrations,
 continuation process tests and OTLP export to an OpenTelemetry Collector.
@@ -77,8 +78,11 @@ repository's statement coverage reporter with its existing threshold.
 The race matrix passed across all Go modules. The Windows `task-agent`
 retry used `go test -race ./... -count=1 -timeout=20m` and completed in
 887 seconds. The initial parallel attempt hit the default package timeout.
-Unchanged race and integration inputs reused earlier passing runs. The
-candidate reran the affected SQLite package, updated fixtures and profiles.
+Both the fresh detached verification checkout and reused race and coverage
+records use the implementation SHA. Previous different-SHA race, static,
+consumer and external-service records were replaced by fixed-SHA runs.
+Formatting used the same Go files in batches to fit the Windows command-line
+limit in the detached checkout.
 
 ## Task outcomes and writes
 
@@ -100,22 +104,61 @@ The median Go allocation bytes rose from 662,252,360 to 1,795,167,600 (2.71×).
 revisions used identical fixture code and response lengths. Elapsed times
 varied under the local verification workload.
 
+The Memory `examples/long-run` fixture ran both exact revisions on Windows
+amd64 with Go 1.27.4, `-payload-bytes=1024` and `-replay-bytes=0`.
+
+| Steps | Cumulative logical state bytes | Cumulative serialized Memory state bytes |
+| ---: | ---: | ---: |
+| 100 | 88,126,596 → 77,234,883 | 88,126,596 → 937,157 (−98.94%) |
+| 200 | 349,809,882 → 306,736,982 | 349,809,882 → 1,873,761 (−99.46%) |
+
+Each run rebuilt the Runner on the same Memory Store after a lost receipt
+acknowledgement, with 101 or 201 Model calls and exactly one execution for
+each Tool call. Serialized state counts the full baseline state and the
+candidate hot state plus appended history. Effects, budget, event and
+allocator bytes are outside that metric. Both candidate samples showed
+higher sampled heap and longer elapsed time.
+
 ## Actual downstream and review
 
-Both downstream probes resolved 14 Go modules to the exact GitHub origin
-commit using temporary module files. The actual `512d3bf` Gaoge-Agent-Server
-worked in an isolated checkout after a small Session API migration. Its race
-suite passed real HTTP, actor and tenant scope, read-only reopen and real
-PostgreSQL subprocess interruption before the receipt and after Runtime
-completion but before Host projection. The active Gaoge monorepo at `3fbfc8c1`
-failed to compile at its import of `agent-runtime/adapters/continuation`.
-The current Host also uses the retired Managed and physical control APIs.
-Its migration needs native Scheduler registration, original Model and Tool
-outcome reconciliation, Host-only approval and selection, and a fresh desktop
-storage profile. The formal downstream trees and pins were left intact.
+The historical `512d3bf` Gaoge-Agent-Server passed real HTTP, actor and tenant
+scope, read-only reopen and PostgreSQL subprocess recovery after a small
+Session migration. The unmodified Gaoge monorepo at `3fbfc8c1` failed to
+compile against the candidate at `agent-runtime/adapters/continuation`.
+
+Gaoge commit `0ab87d3b1e7749c0aa5d3813a721e11cd8c10566` switches that Host to
+the native Agent, Scheduler and original outcome ports. Its effective Go
+module graph resolves the Runtime cohort to `459e14cd30d2737b507722cdfd0d4515878e6233`
+at the GitHub origin. All 75 changed paths and all 511 recorded test input
+files match the independently tested snapshot byte for byte. Its fingerprint
+before commit was `53acb50a958219949082c369f17fa13e7f9ff52548cc9de2a56ae35ef015f9ee`.
+[Gaoge PR #110](https://github.com/orz-i/Gaoge/pull/110) carries that commit.
+
+The supplied WSL Cloud run passed 134 tests with real PostgreSQL and Redis.
+The independent Go 1.27.4 WSL replay passed 133 of those cases and then passed
+the remaining gateway test, including its 12 protocol subcases, after
+restoring the omitted, unchanged backend fixture in the isolated copy. The
+combined result covers all 134 cases. Five top-level skips are subprocess
+helpers invoked by parent tests. The matrix covers server restart, SSE drain,
+child Agents, approval, cancellation, resumption, quota and original receipts.
+The independent WSL run used ordinary tests because its environment lacked a
+C compiler for Go race instrumentation.
+
+Targeted Windows Local runs passed encrypted SQLite reopen, process recovery,
+allowance and child Agents. An independent Windows smoke run on the bound
+snapshot passed six tests, including Agent execution, read-only reopen,
+desktop profile refusal and both Embedded public consumers. Embedded
+Standalone executed a scripted HTTP Model and checked usage. Embedded
+Managed public API tests covered authorization, admission, pending reads and
+cancellation. Model completion through that public Managed entry remains
+unverified. A broader Windows race run had failures. Those cases passed in
+WSL and some platform failures also reproduced on the old baseline. Cutover
+uses a fresh PostgreSQL schema and desktop profile while preserving old data
+for its original writer.
 
 An independently run local technical review gave GO for the exact candidate,
 including focused race checks for lost child Interaction acknowledgements,
 uncreated remote child cancellation and 100 repeats of both late-receipt
-fixtures. This is a technical peer result. The current downstream migration
-and formal member acceptance are open. PR #164 remains a draft.
+fixtures. This is a technical peer result. The adapted downstream now has
+commit-bound local evidence. Formal member acceptance and merge authorization
+remain open. PR #164 remains a draft.
