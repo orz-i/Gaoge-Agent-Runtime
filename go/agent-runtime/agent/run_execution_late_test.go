@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/agent"
@@ -38,6 +39,11 @@ func (m *lateModel) Generate(ctx context.Context, req model.Request) (model.Resp
 }
 
 func TestNativeLateKnownModelResponseIsReceiptedNotRepeated(t *testing.T) {
+	synctest.Test(t, assertNativeLateKnownModelResponse)
+}
+
+func assertNativeLateKnownModelResponse(t *testing.T) {
+	t.Helper()
 	rt, err := kernel.New(kernel.Dependencies{Store: memory.NewStore()})
 	if err != nil {
 		t.Fatal(err)
@@ -68,6 +74,11 @@ func TestNativeLateKnownModelResponseIsReceiptedNotRepeated(t *testing.T) {
 }
 
 func TestNativeLateKnownToolReceiptIsPersistedNotRepeated(t *testing.T) {
+	synctest.Test(t, assertNativeLateKnownToolReceipt)
+}
+
+func assertNativeLateKnownToolReceipt(t *testing.T) {
+	t.Helper()
 	rt, err := kernel.New(kernel.Dependencies{Store: memory.NewStore()})
 	if err != nil {
 		t.Fatal(err)
