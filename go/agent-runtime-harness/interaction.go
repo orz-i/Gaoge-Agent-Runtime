@@ -133,8 +133,8 @@ type InteractionResolution struct {
 	Turn        Turn
 }
 
-func interactionID(turnID, invocationID, key string) string {
-	return stableID("hinteraction", strings.TrimSpace(turnID), strings.TrimSpace(invocationID), strings.TrimSpace(key))
+func interactionID(owner Invocation, key string) string {
+	return stableID("hinteraction", owner.TurnID, owner.ID, owner.ExecutionRefID, strings.TrimSpace(key))
 }
 
 func validInteraction(value Interaction) bool {
@@ -224,7 +224,7 @@ func (runner *Runner) RequestInteraction(
 	}
 	now := runner.clock.Now().UTC()
 	candidate := Interaction{
-		ID: interactionID(turn.ID, invocation.ID, request.Key), TurnID: turn.ID, InvocationID: invocation.ID,
+		ID: interactionID(invocation, request.Key), TurnID: turn.ID, InvocationID: invocation.ID,
 		ParentItemID: strings.TrimSpace(request.ParentItemID), Key: strings.TrimSpace(request.Key), Kind: request.Kind,
 		ApplicationRef: applicationRef, ArtifactRefs: artifactRefs,
 		Schema: append(json.RawMessage(nil), request.Schema...), Presentation: append(json.RawMessage(nil), request.Presentation...),
@@ -401,7 +401,7 @@ func (runner *Runner) loadResolvedInteractionOwners(
 		return Turn{}, Invocation{}, err
 	}
 	invocation, err := runner.store.GetInvocation(ctx, interaction.InvocationID)
-	if err != nil || invocation.TurnID != turn.ID {
+	if err != nil || invocation.TurnID != turn.ID || interaction.ID != interactionID(invocation, interaction.Key) {
 		return Turn{}, Invocation{}, errors.Join(ErrConflict, err)
 	}
 	return turn, invocation, nil
@@ -435,7 +435,8 @@ func (runner *Runner) resolvedInteractionClaimPending(ctx context.Context, turnI
 		if err != nil || owner.TurnID != turnID {
 			return false, errors.Join(ErrConflict, err)
 		}
-		if terminalInvocationStatus(owner.Status) {
+		if terminalInvocationStatus(owner.Status) || owner.Attempt > 1 && interaction.ID != interactionID(owner, interaction.Key) {
+			// A retry rotates the native Run while preserving the product Invocation.
 			continue
 		}
 		verified, err := runner.readInteractionResponse(ctx, interaction, owner)

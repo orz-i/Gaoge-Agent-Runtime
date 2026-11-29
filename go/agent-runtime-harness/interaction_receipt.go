@@ -18,7 +18,7 @@ func interactionEffectInput(interaction Interaction, invocation Invocation) (jso
 }
 
 func (runner *Runner) readInteractionResponse(ctx context.Context, interaction Interaction, owner Invocation) (bool, error) {
-	if interaction.InvocationID != owner.ID || interaction.TurnID != owner.TurnID {
+	if interaction.InvocationID != owner.ID || interaction.TurnID != owner.TurnID || interaction.ID != interactionID(owner, interaction.Key) {
 		return false, ErrConflict
 	}
 	input, err := interactionEffectInput(interaction, owner)
