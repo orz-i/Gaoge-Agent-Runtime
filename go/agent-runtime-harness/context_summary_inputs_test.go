@@ -27,7 +27,7 @@ func (inputs *summaryRejectedInputs) ReadRunInputs(context.Context, kernel.Run, 
 
 func TestContextSummaryNativeBindsHostInputsWithRealBridges(t *testing.T) {
 	store := harness.NewMemoryStore()
-	runtime, err := kernel.New(kernel.Dependencies{Store: memory.NewStore(), ManagedRecoveryHost: store})
+	runtime, err := kernel.New(kernel.Dependencies{Store: memory.NewStore()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -36,11 +36,7 @@ func TestContextSummaryNativeBindsHostInputsWithRealBridges(t *testing.T) {
 		resolved++
 		return runtimecontext.ModelWindow{ContextTokens: 65536, ReservedOutputTokens: 128}, nil
 	}
-	bounded, err := harness.NewBoundedContextAdapter(store, runtimecontext.NewManager(runtimecontext.Dependencies{}), resolve, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	summary, err := harness.NewContextSummaryAdapter(store, runtime, bounded, resolve)
+	summary, err := harness.NewContextSummaryAdapter(store, runtime, runtimecontext.NewManager(runtimecontext.Dependencies{}), resolve)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -58,7 +54,7 @@ func TestContextSummaryNativeBindsHostInputsWithRealBridges(t *testing.T) {
 	inputs := &summaryRejectedInputs{}
 	dependencies.Inputs = inputs
 	if _, err = agent.NewRunner(dependencies); err != nil {
-		t.Fatalf("exact managed Host input composition rejected: %v", err)
+		t.Fatalf("native Host input composition rejected: %v", err)
 	}
 	if inputs.bindingCalls != 1 || inputs.reads != 0 || resolved != 0 || len(client.requests) != 0 {
 		t.Fatal("construction read a queue or called Provider")

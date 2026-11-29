@@ -13,19 +13,23 @@ import (
 
 // NewContextSummaryAdapter connects the native summary lifecycle to the existing
 // Harness ownership, immutable Context storage and checkpoint CAS. It grants no
-// Provider or execution authority to a Host callback. The same bounded adapter
-// must also own Run hydration in the Agent composition.
-func NewContextSummaryAdapter(store Store, runtime *kernel.Runtime, bounded *agent.BoundedContextAdapter, resolve ModelWindowResolver) (*agent.ContextSummaryAdapter, error) {
-	if store == nil || runtime == nil || bounded == nil || resolve == nil {
+// Provider or execution authority to a Host callback. Both stages use the
+// same Store and model window resolver.
+func NewContextSummaryAdapter(store Store, runtime *kernel.Runtime, manager *runtimecontext.Manager, resolve ModelWindowResolver) (*agent.ContextSummaryAdapter, error) {
+	if store == nil || runtime == nil || manager == nil || resolve == nil {
 		return nil, ErrInvalidRequest
 	}
-	return agent.NewContextSummaryAdapter(bounded, contextSummaryPorts{store: store, runtime: runtime, resolve: resolve})
+	ports := boundedContextPorts{store: store, resolve: resolve}
+	bounded, err := agent.NewBoundedContextAdapter(manager, ports)
+	if err != nil {
+		return nil, err
+	}
+	return agent.NewContextSummaryAdapter(bounded, contextSummaryPorts{boundedContextPorts: ports, runtime: runtime})
 }
 
 type contextSummaryPorts struct {
-	store   Store
+	boundedContextPorts
 	runtime *kernel.Runtime
-	resolve ModelWindowResolver
 }
 
 func summaryTurn(turn Turn) agent.SummaryTurn {
@@ -108,7 +112,7 @@ func (p contextSummaryPorts) ownedRoot(ctx context.Context, runID string) (Turn,
 }
 
 func (p contextSummaryPorts) PlanSummary(ctx context.Context, incoming model.Request, source kernel.Snapshot) (agent.ContextSummaryPlan, error) {
-	plan, err := (boundedContextPorts{store: p.store, resolve: p.resolve}).Plan(ctx, incoming)
+	plan, err := p.Plan(ctx, incoming)
 	if err != nil {
 		return agent.ContextSummaryPlan{}, err
 	}

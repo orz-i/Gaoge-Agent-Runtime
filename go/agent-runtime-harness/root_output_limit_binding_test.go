@@ -64,9 +64,8 @@ func (s *rootPolicyCreateCutStore) Create(ctx context.Context, record kernel.Rec
 			}
 			continue
 		}
-		// The two changed optional policy fields precede managedRecovery /
-		// toolKeys in runState. Insert a newly present field at that position.
-		if key == "managedRecovery" || key == "toolKeys" {
+		// Insert a newly present policy field before the Tool declarations.
+		if key == "toolKeys" {
 			for _, field := range []string{"maxModelOutputTokens", "workingStateSummary"} {
 				if v, ok := s.policy[field]; ok && !written[field] {
 					encoded, err := json.Marshal(v)
@@ -185,49 +184,55 @@ func TestRootModelOutputCeilingRejectsDifferentStartProjection(t *testing.T) {
 
 func TestRootModelOutputCeilingRejectsDifferentRunBeforeResume(t *testing.T) {
 	for _, pending := range []bool{false, true} {
-		for _, managed := range []bool{false, true} {
-			name := "prepared"
-			if pending {
-				name = "pending-intent"
-			}
-			if managed {
-				name += "/managed"
-			}
-			t.Run(name, func(t *testing.T) {
-				f := newRootOutputBindingFixture(t, 128, 512, pending)
-				client := &agentSessionModel{}
-				options := agentSessionOptions(t, f.runs, f.store, client)
-				options.Session.HostThread, options.Session.Actor, options.Session.Thread = f.original.HostThread, f.original.Actor, f.original.Thread
-				options.Session.Transcript = nil
-				options.Session.Config.MaxModelOutputTokens = 512 // Current handle cannot replace original cap 128.
-				options.Context.ResolveWindow = func(context.Context, model.Request) (runtimecontext.ModelWindow, error) {
-					return runtimecontext.ModelWindow{ContextTokens: 16384, ReservedOutputTokens: 512}, nil
-				}
-				if managed {
-					rt, err := kernel.New(kernel.Dependencies{Store: f.runs, ManagedRecoveryHost: f.store})
-					if err != nil {
-						t.Fatal(err)
-					}
-					options.Runtime = rt
-				}
-				before, err := options.Runtime.Load(t.Context(), f.invocation.ExecutionRefID)
-				if err != nil {
-					t.Fatal(err)
-				}
-				session, err := harness.OpenAgentSession(options)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if _, err = session.Resume(t.Context(), "original"); !errors.Is(err, harness.ErrConflict) || len(client.requests) != 0 {
-					t.Fatalf("mismatched frozen Config/Run resumed: err=%v generations=%d", err, len(client.requests))
-				}
-				after, err := options.Runtime.Load(t.Context(), f.invocation.ExecutionRefID)
-				if err != nil || after.Run.Revision != before.Run.Revision {
-					t.Fatalf("rejected cap mismatch changed Run revision: before=%d after=%d err=%v", before.Run.Revision, after.Run.Revision, err)
-				}
-			})
+		name := "prepared"
+		if pending {
+			name = "pending-intent"
 		}
+		t.Run(name, func(t *testing.T) {
+			f := newRootOutputBindingFixture(t, 128, 512, pending)
+			client := &agentSessionModel{}
+			options := agentSessionOptions(t, f.runs, f.store, client)
+			options.Session.HostThread, options.Session.Actor, options.Session.Thread = f.original.HostThread, f.original.Actor, f.original.Thread
+			options.Session.Transcript = nil
+			options.Session.Config.MaxModelOutputTokens = 512 // Current handle cannot replace original cap 128.
+			options.Context.ResolveWindow = func(context.Context, model.Request) (runtimecontext.ModelWindow, error) {
+				return runtimecontext.ModelWindow{ContextTokens: 16384, ReservedOutputTokens: 512}, nil
+			}
+			before, err := options.Runtime.Load(t.Context(), f.invocation.ExecutionRefID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			session, err := harness.OpenAgentSession(options)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err = session.Resume(t.Context(), "original"); !errors.Is(err, harness.ErrConflict) || len(client.requests) != 0 {
+				t.Fatalf("mismatched frozen Config/Run resumed: err=%v generations=%d", err, len(client.requests))
+			}
+			after, err := options.Runtime.Load(t.Context(), f.invocation.ExecutionRefID)
+			if err != nil || after.Run.Revision != before.Run.Revision {
+				t.Fatalf("rejected cap mismatch changed Run revision: before=%d after=%d err=%v", before.Run.Revision, after.Run.Revision, err)
+			}
+		})
 	}
+}
+
+type protectiveCancelReadFaultStore struct {
+	harness.Store
+	failMode string
+}
+
+func (s *protectiveCancelReadFaultStore) GetConfigSnapshot(ctx context.Context, id string) (harness.ConfigSnapshot, error) {
+	if s.failMode == "config" {
+		return harness.ConfigSnapshot{}, harness.ErrNotFound
+	}
+	return s.Store.GetConfigSnapshot(ctx, id)
+}
+func (s *protectiveCancelReadFaultStore) GetSession(ctx context.Context, id string) (harness.Session, error) {
+	if s.failMode == "session" {
+		return harness.Session{}, harness.ErrNotFound
+	}
+	return s.Store.GetSession(ctx, id)
 }
 
 func TestRootModelOutputCeilingMismatchStillAllowsProtectiveCancel(t *testing.T) {

@@ -1086,7 +1086,10 @@ func (runner *Runner) driveStep(ctx context.Context, snapshot kernel.Snapshot) (
 		if allowanceExhausted(state, "model") {
 			return runner.advanceCallAllowance(ctx, snapshot, state, "model")
 		}
-
+		snapshot, state, _, err = runner.admitRunInputs(ctx, snapshot, state, nil)
+		if err != nil {
+			return snapshot, true, err
+		}
 	}
 	snapshot, state, invocation, err := runner.ensureModelInvocation(ctx, snapshot, state)
 	if err != nil {

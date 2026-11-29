@@ -36,10 +36,7 @@ func validSummaryComposition(d Dependencies) bool {
 		d.PrepareModelRequest != nil {
 		return false
 	}
-	if d.BoundedBudget == nil {
-		return d.BoundedContext == nil || d.BoundedContext == summary.bounded
-	}
-	return d.BoundedContext == summary.bounded
+	return d.BoundedContext == nil || d.BoundedContext == summary.bounded
 }
 
 func cloneContextSummaryBinding(value *ContextSummaryBinding) *ContextSummaryBinding {

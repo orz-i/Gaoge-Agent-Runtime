@@ -74,7 +74,7 @@ func TestSummaryOriginAuthorizesScopeAndOwnerBeforeNativeRead(t *testing.T) {
 			case "foreign Actor":
 				owner.Run.Actor.ActorID = "another-authorized-actor"
 			}
-			ports := contextSummaryPorts{store: store, runtime: runtime}
+			ports := contextSummaryPorts{boundedContextPorts: boundedContextPorts{store: store}, runtime: runtime}
 			state := &runtimecontext.WorkingState{Version: 1, Source: runtimecontext.WorkingStateSource{
 				CheckpointID: "ctxc_" + strings.Repeat("a", 32), ContentHash: strings.Repeat("b", 64), CoveredThroughSourceID: "source", CoveredPathHash: strings.Repeat("c", 64)},
 				Derivation: &runtimecontext.WorkingStateDerivation{Kind: runtimecontext.WorkingStateDerivationSummary, RunID: root.ExecutionRefID,

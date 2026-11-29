@@ -86,7 +86,7 @@ type AgentSessionOptions struct {
 	// explicitly granted archive reader) into bounded exploration.
 	ExploreReads bool
 	// Inputs optionally binds an authenticated, Host-owned user input log.
-	// Managed recovery retains the original binding and committed cursor.
+	// The original Run retains the input binding and committed cursor.
 	Inputs  agent.RunInputSource
 	Session SessionOptions
 	Context AgentSessionContextOptions
@@ -254,10 +254,6 @@ func OpenAgentSession(options AgentSessionOptions) (*SessionClient, error) {
 		}
 		return window, nil
 	}
-	bounded, err := NewBoundedContextAdapter(options.Store, manager, resolveWindow, nil)
-	if err != nil {
-		return nil, err
-	}
 	approvals, err := interaction.New(options.Runtime)
 	if err != nil {
 		return nil, err
@@ -265,8 +261,7 @@ func OpenAgentSession(options AgentSessionOptions) (*SessionClient, error) {
 	dependencies := agent.Dependencies{
 		Runtime: options.Runtime, Model: options.Model, Catalog: registry, Executor: registry,
 		HostedTools: options.HostedTools, ToolDiscovery: options.ToolDiscovery,
-		Approvals:      interactionadapter.New(approvals),
-		BoundedContext: bounded, Inputs: options.Inputs,
+		Approvals: interactionadapter.New(approvals), Inputs: options.Inputs,
 		Limits: config.Limits, Execution: options.Execution, RunExecution: options.RunExecution,
 	}
 	if len(exploration) != 0 {
@@ -311,7 +306,7 @@ func OpenAgentSession(options AgentSessionOptions) (*SessionClient, error) {
 	}
 	// One bounded native composition also serves reopened Turns. Only the
 	// original frozen policy can request a summary, not this handle's defaults.
-	dependencies.ContextSummary, err = NewContextSummaryAdapter(options.Store, options.Runtime, bounded, resolveWindow)
+	dependencies.ContextSummary, err = NewContextSummaryAdapter(options.Store, options.Runtime, manager, resolveWindow)
 	if err != nil {
 		return nil, err
 	}

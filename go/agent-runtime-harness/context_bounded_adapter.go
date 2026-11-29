@@ -41,9 +41,6 @@ type boundedContextPorts struct {
 	relations ContextRunRelationSource
 }
 
-// The native selector checks this private bridge's exact Go type before
-// reading its actual Store. A public marker alone grants no recovery proof.
-
 func (p boundedContextPorts) Hydrate(ctx context.Context, invocation plugin.RunInvocation) (context.Context, agent.BoundedContextHydration, error) {
 	hydrated, err := p.hydrate(ctx, invocation.RunID)
 	if err != nil {

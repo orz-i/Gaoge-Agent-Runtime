@@ -1,31 +1,12 @@
 package harness_test
 
 import (
-	"context"
 	"errors"
 	"testing"
 
 	harness "github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-harness"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
 )
-
-type protectiveCancelReadFaultStore struct {
-	harness.Store
-	failMode string
-}
-
-func (s *protectiveCancelReadFaultStore) GetConfigSnapshot(ctx context.Context, id string) (harness.ConfigSnapshot, error) {
-	if s.failMode == "config" {
-		return harness.ConfigSnapshot{}, harness.ErrNotFound
-	}
-	return s.Store.GetConfigSnapshot(ctx, id)
-}
-func (s *protectiveCancelReadFaultStore) GetSession(ctx context.Context, id string) (harness.Session, error) {
-	if s.failMode == "session" {
-		return harness.Session{}, harness.ErrNotFound
-	}
-	return s.Store.GetSession(ctx, id)
-}
 
 func TestProtectiveCancelKeepsNativeAgentStoppingUnderReadFailure(t *testing.T) {
 	for _, mode := range []string{"config", "session"} {
