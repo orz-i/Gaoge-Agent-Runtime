@@ -13,8 +13,6 @@ import (
 	"gorm.io/gorm/clause"
 )
 
-var _ kernel.ManagedRecoveryStore = (*KernelStore)(nil)
-
 func pgManagedAuthority(tx *gorm.DB) (kernel.ManagedAuthority, error) {
 	var r models.KernelManagedAuthorityRecord
 	if e := tx.Where("key = ?", "managed-recovery-authority/v1").First(&r).Error; e != nil {

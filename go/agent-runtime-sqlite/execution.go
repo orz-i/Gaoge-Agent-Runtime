@@ -13,8 +13,6 @@ import (
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
 )
 
-var _ kernel.ExecutionStore = (*Store)(nil)
-
 func sqliteExecutionNow(ctx context.Context, tx *sql.Tx) (int64, error) {
 	var ms int64
 	// Use SQLite's own clock inside the write transaction, never an

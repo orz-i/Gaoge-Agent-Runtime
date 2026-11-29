@@ -199,8 +199,6 @@ func TestManagedTransferWireRejectsRetiredAuthority(t *testing.T) {
 
 type managedConfiguredKernel struct {
 	Store
-	ManagedRecoveryStore
-	PhysicalExecutionStore
 	transfer ManagedTransfer
 	enable   PhysicalAdmissionResult
 }

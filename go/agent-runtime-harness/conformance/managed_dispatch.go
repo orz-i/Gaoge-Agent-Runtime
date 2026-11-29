@@ -468,9 +468,9 @@ func ManagedPhysicalDispatch(t *testing.T, factory func(*testing.T) (kernel.Stor
 				if e == nil || !fault.dead || len(client.requests) != 2 {
 					t.Fatalf("actual successor finish cut: %v calls=%d", e, len(client.requests))
 				}
-				observed, e := base.(kernel.ManagedRecoveryStore).LoadManagedRecovery(ctx, root.ExecutionRefID)
-				receipt, retErr := base.(kernel.PhysicalExecutionStore).LoadOwnedRetirement(ctx, fault.grant.ID)
-				grant, grantErr := base.(kernel.PhysicalExecutionStore).LookupChildExecution(ctx, root.ExecutionRefID)
+				observed, e := base.LoadManagedRecovery(ctx, root.ExecutionRefID)
+				receipt, retErr := base.LoadOwnedRetirement(ctx, fault.grant.ID)
+				grant, grantErr := base.LookupChildExecution(ctx, root.ExecutionRefID)
 				if e != nil {
 					t.Fatal(e)
 				}

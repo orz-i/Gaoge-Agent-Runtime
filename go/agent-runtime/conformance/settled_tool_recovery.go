@@ -73,7 +73,7 @@ func RunSettledToolRecovery(t *testing.T, factory func(*testing.T) (kernel.Store
 				event = "tool.completed"
 			}
 			injected := errors.New("settled Tool result CAS cut")
-			fault := &ea1AgentReceiptFault{Store: backing, LedgerStore: ledger, ExecutionStore: backing.(kernel.ExecutionStore), ExecutionQuarantineStore: backing.(kernel.ExecutionQuarantineStore), PhysicalExecutionStore: backing.(kernel.PhysicalExecutionStore), event: event, injected: injected}
+			fault := &ea1AgentReceiptFault{Store: backing, LedgerStore: ledger, event: event, injected: injected}
 			rt := ea1StartRuntime(t, fault)
 			observer := ea1StartRuntime(t, peer)
 			m := &settledToolModel{strict: variant == "strict-rejection"}
@@ -204,7 +204,7 @@ func RunSettledToolRecovery(t *testing.T, factory func(*testing.T) (kernel.Store
 				// The old split recovery CAS cannot exist. Exercise ACK loss
 				// at native receipt consumption instead; receipt-CAS ACK loss
 				// itself is covered by runNativeToolBudget/receipt-ack.
-				cut := &ea1AgentReceiptFault{Store: freshStore, LedgerStore: freshLedger, ExecutionStore: freshStore.(kernel.ExecutionStore), ExecutionQuarantineStore: freshStore.(kernel.ExecutionQuarantineStore), PhysicalExecutionStore: freshStore.(kernel.PhysicalExecutionStore), event: event, after: true, injected: injected}
+				cut := &ea1AgentReceiptFault{Store: freshStore, LedgerStore: freshLedger, event: event, after: true, injected: injected}
 				r = makeRunner(ea1StartRuntime(t, cut), cut, "original-ledger", true)
 				if _, err = r.Resume(ctx, request.ID, before.Run.Revision); !errors.Is(err, injected) || cut.failures != 1 {
 					t.Fatal("missing native consumption ACK loss", err)

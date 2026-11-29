@@ -53,7 +53,7 @@ func (s *ea1ChildResumeSettlementStore) RecordPhysicalCallbackReturn(ctx context
 	if s.mode == "P3" {
 		return s.fault
 	}
-	e := s.PhysicalExecutionStore.RecordPhysicalCallbackReturn(ctx, g, rev, outcome, p)
+	e := s.Store.RecordPhysicalCallbackReturn(ctx, g, rev, outcome, p)
 	if e == nil {
 		s.marks++
 		if s.mode == "P4" {
@@ -66,7 +66,7 @@ func (s *ea1ChildResumeSettlementStore) FinishChildExecution(ctx context.Context
 	if s.mode == "P4" {
 		return s.fault
 	}
-	e := s.PhysicalExecutionStore.FinishChildExecution(ctx, g, p)
+	e := s.Store.FinishChildExecution(ctx, g, p)
 	if e == nil {
 		s.finishes++
 	}
@@ -322,7 +322,7 @@ func ea1ChildSettlementElection(t *testing.T, reopen func() (kernel.Store, kerne
 	}
 	ea1ChildRecoveryPhaseControls(t, ar, current, parent, grandparent, g)
 	if approval == nil {
-		if e = a.(kernel.ExecutionStore).CheckExecution(t.Context(), request.ID, &lease); !errors.Is(e, kernel.ErrExecutionConflict) || !errors.Is(e, kernel.ErrChildExecutionBusy) {
+		if e = a.CheckExecution(t.Context(), request.ID, &lease); !errors.Is(e, kernel.ErrExecutionConflict) || !errors.Is(e, kernel.ErrChildExecutionBusy) {
 			t.Fatal("atomic admission permitted execution before original entry", e)
 		}
 	}

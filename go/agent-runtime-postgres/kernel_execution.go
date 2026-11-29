@@ -15,8 +15,6 @@ import (
 	"gorm.io/gorm/clause"
 )
 
-var _ kernel.ExecutionStore = (*KernelStore)(nil)
-
 // pgStoreNow trusts the DB server clock for PostgreSQL authority; the GORM
 // SQLite dialect is used solely by the adapter conformance test fixture.
 func pgStoreNow(tx *gorm.DB) (time.Time, error) {

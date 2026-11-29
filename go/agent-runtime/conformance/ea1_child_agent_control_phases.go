@@ -210,7 +210,7 @@ func (f *ea1ChildControlFixture) fence() {
 	if !g.MatchesExecution(f.store.acquired) || f.store.acquired.Epoch <= f.setupLease.Epoch {
 		t.Fatal("child approval lost its original atomic lease policy")
 	}
-	if e := f.peerStore.(kernel.ExecutionStore).CheckExecution(ctx, s.Run.ID, &f.store.acquired); !errors.Is(e, kernel.ErrExecutionRequired) {
+	if e := f.peerStore.CheckExecution(ctx, s.Run.ID, &f.store.acquired); !errors.Is(e, kernel.ErrExecutionRequired) {
 		t.Fatalf("waiting approval allowed native dispatch: %v", e)
 	}
 	if len(f.physical.requests) != 1 || len(f.physical.toolRequests) != 0 {

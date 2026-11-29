@@ -60,8 +60,6 @@ func (s *Store) LoadManagedRecovery(ctx context.Context, runID string) (kernel.M
 	return s.observeManagedLocked(value)
 }
 
-var _ kernel.ManagedRecoveryStore = (*Store)(nil)
-
 func (s *Store) nativeEntryGateLocked(runID string) error {
 	native := s.runs[runID].execution
 	pending := false

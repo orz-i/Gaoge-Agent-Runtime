@@ -14,14 +14,32 @@ import (
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/tools"
 )
 
-// Keep host-implemented ports explicit: embedding the SDK interface would hide
-// new required methods and would not protect external implementations.
+// Keep the full Kernel Store contract explicit so SDK additions cannot hide
+// new mandatory transaction methods from external implementations.
 type storeContract interface {
 	Create(context.Context, kernel.Record, []kernel.EventDraft) (kernel.Snapshot, error)
 	DecideBeforeCreate(context.Context, kernel.RunCreationDecision) (kernel.RunCreationDecision, error)
 	LoadCreationDecision(context.Context, string) (kernel.RunCreationDecision, error)
 	Load(context.Context, string) (kernel.Snapshot, error)
 	Commit(context.Context, string, uint64, kernel.StoreMutation, kernel.CommitAuthority) (kernel.Snapshot, bool, error)
+	AcquireExecution(context.Context, kernel.ExecutionAcquireRequest) (kernel.ExecutionLease, error)
+	RenewExecution(context.Context, kernel.ExecutionRenewRequest) (kernel.ExecutionLease, error)
+	ReleaseExecution(context.Context, kernel.ExecutionLease) error
+	CheckExecution(context.Context, string, *kernel.ExecutionLease) error
+	LoadOwnedRetirement(context.Context, string) (kernel.OwnedRetirementReceipt, error)
+	LookupOwnedRetirementForRun(context.Context, string) (kernel.OwnedRetirementReceipt, error)
+	LookupChildExecution(context.Context, string) (kernel.ChildExecutionGrant, error)
+	FinishChildExecution(context.Context, kernel.ChildExecutionGrant, kernel.ChildExecutionSettlement) error
+	RecordPhysicalCallbackReturn(context.Context, kernel.ChildExecutionGrant, uint64, kernel.PhysicalCallbackOutcome, kernel.PhysicalCallbackReturn) error
+	LookupPhysicalCallbackReturn(context.Context, kernel.ChildExecutionGrant) (kernel.PhysicalCallbackCompletion, error)
+	BeginPhysicalExecution(context.Context, kernel.PhysicalAdmission) (kernel.PhysicalAdmissionResult, error)
+	CheckOwnedPhysicalEntry(context.Context, kernel.ChildExecutionGrant, kernel.ExecutionLease, kernel.Snapshot) (kernel.OwnedPhysicalEntryWindow, error)
+	VerifyExecutionCustody(context.Context, kernel.Snapshot, kernel.ExecutionCustody) error
+	QuarantineExecution(context.Context, kernel.ExecutionQuarantine) error
+	RepairExecutionQuarantine(context.Context, kernel.ExecutionQuarantine) error
+	ManagedRecoveryAuthority(context.Context) (kernel.ManagedAuthority, error)
+	LoadManagedRecovery(context.Context, string) (kernel.ManagedTransfer, error)
+	LoadManagedRecoveryByID(context.Context, string) (kernel.ManagedTransfer, error)
 	ListEvents(context.Context, string, int64, int) ([]kernel.Event, error)
 	ClaimTransitions(context.Context, kernel.TransitionClaimRequest) ([]kernel.TransitionClaim, error)
 	AckTransition(context.Context, kernel.TransitionLeaseRequest) error
@@ -89,26 +107,7 @@ var (
 	_ func(*agent.Runner) bool = (*agent.Runner).SupportsManagedRecovery
 )
 
-// A separately linked Host implements only the narrow, immutable first-party
-// AgentTask ownership proof. Missing methods must fail the external SDK build.
-// External clients can see a pending original child Grant but cannot create
-// the Agent's internal settlement proof. Store backends must check the opaque
-// marker inside their own authoritative commit transaction.
-type childPhysicalStoreContract interface {
-	LoadOwnedRetirement(context.Context, string) (kernel.OwnedRetirementReceipt, error)
-	LookupOwnedRetirementForRun(context.Context, string) (kernel.OwnedRetirementReceipt, error)
-	BeginPhysicalExecution(context.Context, kernel.PhysicalAdmission) (kernel.PhysicalAdmissionResult, error)
-	LookupChildExecution(context.Context, string) (kernel.ChildExecutionGrant, error)
-	RecordPhysicalCallbackReturn(context.Context, kernel.ChildExecutionGrant, uint64, kernel.PhysicalCallbackOutcome, kernel.PhysicalCallbackReturn) error
-	LookupPhysicalCallbackReturn(context.Context, kernel.ChildExecutionGrant) (kernel.PhysicalCallbackCompletion, error)
-	CheckOwnedPhysicalEntry(context.Context, kernel.ChildExecutionGrant, kernel.ExecutionLease, kernel.Snapshot) (kernel.OwnedPhysicalEntryWindow, error)
-	FinishChildExecution(context.Context, kernel.ChildExecutionGrant, kernel.ChildExecutionSettlement) error
-}
-
 var (
-	_ kernel.PhysicalExecutionStore                                                      = (childPhysicalStoreContract)(nil)
-	_ childPhysicalStoreContract                                                         = (kernel.PhysicalExecutionStore)(nil)
-	_ childPhysicalStoreContract                                                         = (*memory.Store)(nil)
 	_                                                                                    = (*kernel.Runtime).AdmitPhysicalExecution
 	_ func(*kernel.Runtime, context.Context, string) (kernel.ChildExecutionGrant, error) = (*kernel.Runtime).LookupChildExecution
 	_ func(*agent.Runner, context.Context, string) error                                 = (*agent.Runner).ReconcilePhysicalExecution

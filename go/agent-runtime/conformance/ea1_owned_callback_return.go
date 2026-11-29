@@ -16,9 +16,7 @@ import (
 // classification after a real successful recovery, bypassing no authority.
 type ea1OwnedRecoveryCapture struct {
 	kernel.Store
-	kernel.ExecutionStore
 
-	kernel.PhysicalExecutionStore
 	mutation kernel.StoreMutation
 	permit   kernel.OwnedPhysicalRecovery
 }
@@ -46,7 +44,7 @@ func RunEA1OwnedCallbackReturn(t *testing.T, factory func(*testing.T) (kernel.St
 			if e != nil {
 				t.Fatal(e)
 			}
-			captured := &ea1OwnedRecoveryCapture{Store: peer, ExecutionStore: peer.(kernel.ExecutionStore), PhysicalExecutionStore: peer.(kernel.PhysicalExecutionStore)}
+			captured := &ea1OwnedRecoveryCapture{Store: peer}
 			observer, e := kernel.New(kernel.Dependencies{Store: captured})
 			if e != nil {
 				t.Fatal(e)
@@ -68,7 +66,7 @@ func RunEA1OwnedCallbackReturn(t *testing.T, factory func(*testing.T) (kernel.St
 				t.Fatal(e)
 			}
 			// Wait on the authoritative Store clock, not a client-side TTL guess.
-			checker := peer.(kernel.ExecutionStore)
+			checker := peer
 			until := time.Now().Add(3 * time.Second)
 			for {
 				e = checker.CheckExecution(t.Context(), initial.Run.ID, &lease)

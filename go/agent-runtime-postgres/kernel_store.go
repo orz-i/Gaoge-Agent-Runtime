@@ -155,8 +155,6 @@ var (
 	errPersistedKernelEventJSON = errors.New("persisted kernel event data is invalid JSON")
 )
 
-var _ kernel.Store = (*KernelStore)(nil)
-
 // NewKernelStore creates the PostgreSQL Kernel adapter without exposing the legacy Store.
 func NewKernelStore(db *gorm.DB) *KernelStore {
 	return &KernelStore{db: db}
@@ -905,3 +903,5 @@ func translateKernelError(err error) error {
 func translateKernelApplyError(err error) error {
 	return translateKernelError(err)
 }
+
+var _ kernel.Store = (*KernelStore)(nil)

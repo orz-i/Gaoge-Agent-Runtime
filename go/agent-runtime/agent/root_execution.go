@@ -149,9 +149,6 @@ func (runner *Runner) withNativeSegment(ctx context.Context, snapshot kernel.Sna
 	if parented {
 		rt = rt.WithoutPhysicalGrant()
 	}
-	if !runner.runtime.SupportsPhysicalExecution() {
-		return snapshot, kernel.ErrExecutionRequired
-	}
 	if !parented {
 		if _, err := rt.LookupChildExecution(ctx, snapshot.Run.ID); err == nil {
 			return snapshot, ErrRootOutcomeUnknown

@@ -31,17 +31,12 @@ func ea1AgentUnknownReceipts(t *testing.T, factory func(*testing.T) (kernel.Stor
 	for _, kind := range []string{"model", "tool"} {
 		t.Run(kind, func(t *testing.T) {
 			backing, reopen := factory(t)
-			native, ok := backing.(kernel.ExecutionStore)
-			if !ok {
-				t.Fatal("missing native ExecutionStore")
-			}
 			event := "agent.model_invocation.completed"
 			if kind == "tool" {
 				event = "tool.completed"
 			}
 			injected := errors.New("test-only physical response received but original receipt not committed")
-			fault := &ea1AgentReceiptFault{Store: backing, ExecutionStore: native, PhysicalExecutionStore: backing.(kernel.PhysicalExecutionStore),
-				ExecutionQuarantineStore: backing.(kernel.ExecutionQuarantineStore), event: event, injected: injected}
+			fault := &ea1AgentReceiptFault{Store: backing, event: event, injected: injected}
 			rt, err := kernel.New(kernel.Dependencies{Store: fault})
 			if err != nil {
 				t.Fatal(err)
@@ -120,8 +115,8 @@ func ea1AgentUnknownReceipts(t *testing.T, factory func(*testing.T) (kernel.Stor
 			if lease.RunID != request.ID || lease.OwnerID != "first-owner" {
 				t.Fatal("fault did not observe native original lease")
 			}
-			ea1AwaitNativeExpiry(t, native, fault.renewals.latest(t, lease))
-			if err = native.CheckExecution(t.Context(), request.ID, &lease); !errors.Is(err, kernel.ErrExecutionConflict) {
+			ea1AwaitNativeExpiry(t, backing, fault.renewals.latest(t, lease))
+			if err = backing.CheckExecution(t.Context(), request.ID, &lease); !errors.Is(err, kernel.ErrExecutionConflict) {
 				t.Fatalf("old native owner still valid after real expiry: %v", err)
 			}
 			var grant kernel.ChildExecutionGrant
@@ -189,10 +184,7 @@ func ea1AgentUnknownReceipts(t *testing.T, factory func(*testing.T) (kernel.Stor
 type ea1AgentReceiptFault struct {
 	kernel.Store
 	budget.LedgerStore
-	kernel.ExecutionStore
 
-	kernel.ExecutionQuarantineStore
-	kernel.PhysicalExecutionStore
 	event    string
 	after    bool
 	injected error
@@ -226,7 +218,7 @@ func (s *ea1AgentReceiptFault) Commit(commitCtx context.Context, commitID string
 }
 
 func (s *ea1AgentReceiptFault) RenewExecution(ctx context.Context, req kernel.ExecutionRenewRequest) (kernel.ExecutionLease, error) {
-	renewed, err := s.ExecutionStore.RenewExecution(ctx, req)
+	renewed, err := s.Store.RenewExecution(ctx, req)
 	if err == nil {
 		s.renewals.record(req.Lease, renewed)
 	}

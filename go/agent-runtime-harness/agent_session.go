@@ -227,7 +227,7 @@ func OpenAgentSession(options AgentSessionOptions) (*SessionClient, error) {
 	}
 	if options.Runtime.HasManagedRecoveryHost() {
 		host, ok := options.Store.(kernel.ManagedRecoveryHostStore)
-		if !ok || !options.Runtime.SupportsManagedRecovery() || !options.Runtime.UsesManagedRecoveryHost(host) {
+		if !ok || !options.Runtime.UsesManagedRecoveryHost(host) {
 			return nil, ErrInvalidRequest
 		}
 	}

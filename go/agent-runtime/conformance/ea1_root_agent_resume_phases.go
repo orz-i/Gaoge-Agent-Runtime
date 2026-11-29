@@ -203,7 +203,7 @@ func ea1RootResumeBarrier(t *testing.T, factory func(*testing.T) (kernel.Store, 
 			if e != nil || same != g {
 				t.Fatal("competing control changed scope")
 			}
-			e = f.peer.(kernel.ExecutionStore).CheckExecution(ctx, f.request.ID, &lease)
+			e = f.peer.CheckExecution(ctx, f.request.ID, &lease)
 			if hostEntered && e != nil || !hostEntered && (!errors.Is(e, kernel.ErrExecutionConflict) || !errors.Is(e, kernel.ErrChildExecutionBusy)) {
 				t.Fatalf("original entry qualification changed: %v", e)
 			}
@@ -271,7 +271,7 @@ func ea1RootUnknownResume(t *testing.T, factory func(*testing.T) (kernel.Store, 
 	if kind == "tool" {
 		event = "tool.completed"
 	}
-	fault := &ea1AgentReceiptFault{Store: f.store, ExecutionStore: f.store, ExecutionQuarantineStore: f.store, PhysicalExecutionStore: f.store, event: event, injected: injected}
+	fault := &ea1AgentReceiptFault{Store: f.store, event: event, injected: injected}
 	rt := ea1StartRuntime(t, fault)
 	f.physical.rt = rt
 	runner := f.runner(rt, "resume-owner", true)
@@ -333,11 +333,11 @@ func ea1RootUnknownResume(t *testing.T, factory func(*testing.T) (kernel.Store, 
 	}
 	if cancel {
 		ea1CancelRejected(t, f.observer, before, g, kernel.ErrChildExecutionBusy)
-		if e = f.peer.(kernel.ExecutionStore).CheckExecution(t.Context(), f.request.ID, &lease); e != nil {
+		if e = f.peer.CheckExecution(t.Context(), f.request.ID, &lease); e != nil {
 			t.Fatalf("rejected Cancel revoked original native owner: %v", e)
 		}
 	}
-	ea1AwaitNativeExpiry(t, f.peer.(kernel.ExecutionStore), f.store.renewals.latest(t, lease))
+	ea1AwaitNativeExpiry(t, f.peer, f.store.renewals.latest(t, lease))
 	fresh := f.reopen()
 	freshRT := ea1StartRuntime(t, fresh)
 	f.physical.rt = freshRT
@@ -345,7 +345,7 @@ func ea1RootUnknownResume(t *testing.T, factory func(*testing.T) (kernel.Store, 
 	// above was awaited against the real authoritative Store clock.
 	f.clockOffset = 3 * time.Minute
 	next := f.runner(freshRT, "fresh-owner", true)
-	if e = fresh.(kernel.ExecutionStore).CheckExecution(t.Context(), f.request.ID, &lease); !errors.Is(e, kernel.ErrExecutionConflict) {
+	if e = fresh.CheckExecution(t.Context(), f.request.ID, &lease); !errors.Is(e, kernel.ErrExecutionConflict) {
 		t.Fatalf("Store native TTL not expired: %v", e)
 	}
 	for range 2 {
@@ -376,7 +376,7 @@ func ea1RootUnknownResume(t *testing.T, factory func(*testing.T) (kernel.Store, 
 		if a != m || b != n {
 			t.Fatal("unknown Resume replayed physical callback")
 		}
-		if err = fresh.(kernel.ExecutionStore).CheckExecution(t.Context(), f.request.ID, &lease); !errors.Is(err, kernel.ErrExecutionConflict) {
+		if err = fresh.CheckExecution(t.Context(), f.request.ID, &lease); !errors.Is(err, kernel.ErrExecutionConflict) {
 			t.Fatal("recovery revived original epoch")
 		}
 	}

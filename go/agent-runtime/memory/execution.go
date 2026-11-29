@@ -19,9 +19,6 @@ type memoryExecutionState struct {
 	quarantineCode string
 }
 
-var _ kernel.ExecutionStore = (*Store)(nil)
-var _ kernel.ExecutionQuarantineStore = (*Store)(nil)
-
 // NewStoreWithExecutionClock supplies a deterministic Store-owned clock for
 // fault tests. The default NewStore uses the host monotonic wall-clock source.
 func NewStoreWithExecutionClock(clock kernel.Clock) *Store {
@@ -184,3 +181,5 @@ func (store *Store) CheckExecution(ctx context.Context, runID string, lease *ker
 	}
 	return nil
 }
+
+var _ kernel.Store = (*Store)(nil)

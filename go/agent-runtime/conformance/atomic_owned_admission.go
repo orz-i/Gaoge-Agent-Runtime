@@ -99,7 +99,7 @@ func runAtomicOwnedAdmission(t *testing.T, factory func(*testing.T) ManagedRecov
 				if e = r.RequireExecution(ctx, source.Run.ID); e != nil {
 					t.Fatalf("entered runtime not native owner: %v", e)
 				}
-				if _, e = b.Peer.(kernel.PhysicalExecutionStore).CheckOwnedPhysicalEntry(ctx, g, v.Lease, source); !errors.Is(e, kernel.ErrExecutionConflict) {
+				if _, e = b.Peer.CheckOwnedPhysicalEntry(ctx, g, v.Lease, source); !errors.Is(e, kernel.ErrExecutionConflict) {
 					t.Fatalf("repeated entry admitted: %v", e)
 				}
 				if e = peer.ReleaseExecution(ctx, v.Lease); !errors.Is(e, kernel.ErrChildExecutionBusy) {

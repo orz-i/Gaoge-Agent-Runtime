@@ -34,7 +34,7 @@ func originalToolApprovalRecovery(t *testing.T, factory func(*testing.T) (kernel
 			ctx := t.Context()
 			backing, peer, reopen := factory(t)
 			observer := ea1StartRuntime(t, peer)
-			fault := &ea1AgentReceiptFault{Store: backing, LedgerStore: newToolTestLedger(t, backing), ExecutionStore: backing.(kernel.ExecutionStore), ExecutionQuarantineStore: backing.(kernel.ExecutionQuarantineStore), PhysicalExecutionStore: backing.(kernel.PhysicalExecutionStore), event: "tool.receipt_recovered", injected: errors.New("original approved Tool CAS cut")}
+			fault := &ea1AgentReceiptFault{Store: backing, LedgerStore: newToolTestLedger(t, backing), event: "tool.receipt_recovered", injected: errors.New("original approved Tool CAS cut")}
 			if mode == "unmetered-recovery" {
 				fault.event = "tool.completed"
 			}
@@ -191,7 +191,7 @@ func originalToolApprovalRecovery(t *testing.T, factory func(*testing.T) (kernel
 				}
 				var staged kernel.Snapshot
 				if mode == "lost-recovery-ack" {
-					under := &ea1AgentReceiptFault{Store: fresh, LedgerStore: l, ExecutionStore: fresh.(kernel.ExecutionStore), ExecutionQuarantineStore: fresh.(kernel.ExecutionQuarantineStore), PhysicalExecutionStore: fresh.(kernel.PhysicalExecutionStore), injected: fault.injected}
+					under := &ea1AgentReceiptFault{Store: fresh, LedgerStore: l, injected: fault.injected}
 					cut := &ea1RootRecoveryFault{ea1AgentReceiptFault: under, phase: "P3"}
 					r = makeRunner(ea1StartRuntime(t, cut), cut, false)
 					if _, err = r.ReconcileToolOutcome(ctx, req.ID, before.Run.Revision, "original-call"); !errors.Is(err, fault.injected) {

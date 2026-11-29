@@ -19,7 +19,7 @@ import (
 // After an exact trusted repair, redelivery acquires a fresh Store epoch.
 func TestNativeQuarantineBlocksContinuationUntilVerifiedRepair(t *testing.T) {
 	base := memory.NewStore()
-	store := &claimantAfterCreateStore{Store: base, ExecutionStore: base}
+	store := &claimantAfterCreateStore{Store: base}
 	rt, err := kernel.New(kernel.Dependencies{Store: store})
 	if err != nil {
 		t.Fatal(err)

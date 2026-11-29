@@ -114,7 +114,7 @@ type ea1ControlFixture struct {
 func ea1NewControlFixture(t *testing.T, factory func(*testing.T) (kernel.Store, kernel.Store, func() kernel.Store), external bool) *ea1ControlFixture {
 	backing, peer, reopen := factory(t)
 	s := ea1AgentAdmissionWrap(t, backing)
-	fault := &ea1AgentReceiptFault{Store: s, ExecutionStore: s, ExecutionQuarantineStore: s, PhysicalExecutionStore: s}
+	fault := &ea1AgentReceiptFault{Store: s}
 	rt := ea1StartRuntime(t, fault)
 	approvals, e := interaction.New(rt)
 	if e != nil {
@@ -351,7 +351,7 @@ func ea1ControlFence(t *testing.T, f *ea1ControlFixture, before kernel.Snapshot,
 		t.Fatalf("Release escaped: %v", e)
 	}
 	unchanged()
-	e = f.peer.(kernel.ExecutionStore).CheckExecution(t.Context(), before.Run.ID, &lease)
+	e = f.peer.CheckExecution(t.Context(), before.Run.ID, &lease)
 	if !entered {
 		if !errors.Is(e, kernel.ErrExecutionConflict) || !errors.Is(e, kernel.ErrChildExecutionBusy) {
 			t.Fatalf("control changed pending entry: %v", e)
@@ -482,7 +482,7 @@ func ea1ApprovalUnknown(t *testing.T, factory func(*testing.T) (kernel.Store, ke
 		}
 	}
 	if before.Run.Status == kernel.RunStatusRunning {
-		ea1AwaitNativeExpiry(t, f.peer.(kernel.ExecutionStore), f.store.renewals.latest(t, l))
+		ea1AwaitNativeExpiry(t, f.peer, f.store.renewals.latest(t, l))
 	} else {
 		ea1AwaitControlExpiry(t, f.store.renewals.latest(t, l))
 	}
@@ -596,13 +596,13 @@ func ea1ToolWaitPhase(t *testing.T, factory func(*testing.T) (kernel.Store, kern
 		t.Fatalf("unknown verified wait accepted: %v", e)
 	}
 	unchanged(f.rt)
-	ea1AwaitNativeExpiry(t, f.peer.(kernel.ExecutionStore), f.store.renewals.latest(t, l))
+	ea1AwaitNativeExpiry(t, f.peer, f.store.renewals.latest(t, l))
 	fresh := f.reopen()
 	freshRT := ea1StartRuntime(t, fresh)
 	f.physical.rt = freshRT
 	f.offset = 3 * time.Minute
 	next := f.runner(freshRT, true, false)
-	if e = fresh.(kernel.ExecutionStore).CheckExecution(t.Context(), f.request.ID, &l); !errors.Is(e, kernel.ErrExecutionConflict) {
+	if e = fresh.CheckExecution(t.Context(), f.request.ID, &l); !errors.Is(e, kernel.ErrExecutionConflict) {
 		t.Fatal("real native lease not expired")
 	}
 	_, e = next.ResumeToolWait(t.Context(), f.request.ID, before.Run.Revision, wait.Generation)

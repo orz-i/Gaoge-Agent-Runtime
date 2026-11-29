@@ -186,7 +186,7 @@ func runRetirementACKWindows(t *testing.T, factory func(*testing.T) ManagedRecov
 		t.Fatalf("missing final receipt: %v", e)
 	}
 	retirementSame(t, fresh, f.source, acknowledged)
-	check := freshStore.(kernel.ExecutionStore)
+	check := freshStore
 	if e = check.CheckExecution(t.Context(), f.source.Run.ID, &f.lease); owned && !errors.Is(e, kernel.ErrExecutionConflict) || !owned && e != nil {
 		t.Fatalf("native ownership disposition: %v", e)
 	}
@@ -448,7 +448,7 @@ func runRetiredGrantIDReuse(t *testing.T, factory func(*testing.T) ManagedRecove
 	if _, e = rt.LookupChildExecution(ctx, v.Run.ID); !errors.Is(e, kernel.ErrNotFound) {
 		t.Fatalf("rejected admission left an active grant: %v", e)
 	}
-	retained, e := f.backend.Reopen().(kernel.PhysicalExecutionStore).LoadOwnedRetirement(ctx, f.grant.ID)
+	retained, e := f.backend.Reopen().LoadOwnedRetirement(ctx, f.grant.ID)
 	if e != nil || retained.Identity() != r.Identity() || !retained.Valid() {
 		t.Fatalf("original retirement changed: %v", e)
 	}

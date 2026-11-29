@@ -146,10 +146,6 @@ func (runtime *Runtime) FinishChildExecution(ctx context.Context, grant ChildExe
 	if runtime == nil || ctx == nil || grant.ID == "" || grant.ChildRunID == "" || grant.ExpectedRevision == 0 {
 		return ErrInvalidInput
 	}
-	store, ok := runtime.store.(PhysicalExecutionStore)
-	if !ok {
-		return ErrExecutionRequired
-	}
 	snapshot, err := runtime.Load(ctx, grant.ChildRunID)
 	if err != nil {
 		return err
@@ -158,7 +154,7 @@ func (runtime *Runtime) FinishChildExecution(ctx context.Context, grant ChildExe
 	if !permit.Matches(grant, snapshot) {
 		return ErrExecutionConflict
 	}
-	return store.FinishChildExecution(ctx, grant, permit)
+	return runtime.store.FinishChildExecution(ctx, grant, permit)
 }
 
 // LookupChildExecution returns the exact original Store-backed unresolved
@@ -168,9 +164,5 @@ func (runtime *Runtime) LookupChildExecution(ctx context.Context, childID string
 	if runtime == nil || ctx == nil || strings.TrimSpace(childID) == "" {
 		return ChildExecutionGrant{}, ErrInvalidInput
 	}
-	store, ok := runtime.store.(PhysicalExecutionStore)
-	if !ok {
-		return ChildExecutionGrant{}, ErrExecutionRequired
-	}
-	return store.LookupChildExecution(ctx, childID)
+	return runtime.store.LookupChildExecution(ctx, childID)
 }

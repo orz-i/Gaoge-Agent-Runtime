@@ -15,21 +15,13 @@ func (r *Runtime) ManagedRecoveryAuthority(ctx context.Context) (ManagedAuthorit
 	if r == nil {
 		return ManagedAuthority{}, ErrInvalidInput
 	}
-	s, ok := r.store.(ManagedRecoveryStore)
-	if !ok {
-		return ManagedAuthority{}, ErrExecutionRequired
-	}
-	return s.ManagedRecoveryAuthority(ctx)
+	return r.store.ManagedRecoveryAuthority(ctx)
 }
 func (r *Runtime) LoadManagedRecovery(ctx context.Context, id string) (ManagedTransfer, error) {
 	if r == nil {
 		return ManagedTransfer{}, ErrInvalidInput
 	}
-	s, ok := r.store.(ManagedRecoveryStore)
-	if !ok {
-		return ManagedTransfer{}, ErrExecutionRequired
-	}
-	return s.LoadManagedRecovery(ctx, id)
+	return r.store.LoadManagedRecovery(ctx, id)
 }
 
 // BindManagedDispatch performs original Host reads. The resulting context is
@@ -177,9 +169,9 @@ func (r *Runtime) AdmitManagedContinuation(ctx context.Context, p ManagedAdmissi
 	return r.admitPhysical(ctx, source, admission)
 }
 
-// ManagedRecoveryAbsent is only a compatibility helper for non-opted-in Runs.
+// ManagedRecoveryAbsent reports whether no managed transfer is persisted.
 func ManagedRecoveryAbsent(err error) bool {
-	return errors.Is(err, ErrNotFound) || errors.Is(err, ErrExecutionRequired)
+	return errors.Is(err, ErrNotFound)
 }
 
 // VerifyManagedApproval reads the exact original native journal decision;
@@ -196,18 +188,17 @@ func (r *Runtime) VerifyManagedApproval(ctx context.Context, b ManagedHostBindin
 }
 
 func (r *Runtime) LoadManagedResult(ctx context.Context, id string, expected ManagedRecoveryAuthorization) (Snapshot, error) {
-	store, ok := r.store.(ManagedRecoveryStore)
-	if !ok {
-		return Snapshot{}, ErrExecutionRequired
+	if r == nil {
+		return Snapshot{}, ErrInvalidInput
 	}
-	t, e := store.LoadManagedRecoveryByID(ctx, id)
+	t, e := r.store.LoadManagedRecoveryByID(ctx, id)
 	if e != nil {
 		return Snapshot{}, e
 	}
 	if !t.Resolved() || t.Selection != expected {
 		return Snapshot{}, ErrExecutionConflict
 	}
-	a, e := store.ManagedRecoveryAuthority(ctx)
+	a, e := r.store.ManagedRecoveryAuthority(ctx)
 	if e != nil {
 		return Snapshot{}, e
 	}
@@ -251,19 +242,10 @@ func (r *Runtime) LoadManagedResult(ctx context.Context, id string, expected Man
 }
 
 func (r *Runtime) LoadManagedRecoveryByID(ctx context.Context, id string) (ManagedTransfer, error) {
-	s, ok := r.store.(ManagedRecoveryStore)
-	if !ok {
-		return ManagedTransfer{}, ErrExecutionRequired
-	}
-	return s.LoadManagedRecoveryByID(ctx, id)
-}
-
-func (r *Runtime) SupportsManagedRecovery() bool {
 	if r == nil {
-		return false
+		return ManagedTransfer{}, ErrInvalidInput
 	}
-	_, ok := r.store.(ManagedRecoveryStore)
-	return ok
+	return r.store.LoadManagedRecoveryByID(ctx, id)
 }
 
 // HasManagedRecoveryHost reports immutable construction, not a recovery grant.

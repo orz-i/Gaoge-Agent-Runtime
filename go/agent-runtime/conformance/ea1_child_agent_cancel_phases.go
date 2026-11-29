@@ -100,13 +100,13 @@ func (s *ea1ChildCancelStore) Commit(commitCtx context.Context, commitID string,
 
 func (s *ea1ChildCancelStore) RecordPhysicalCallbackReturn(ctx context.Context, g kernel.ChildExecutionGrant, rev uint64, outcome kernel.PhysicalCallbackOutcome, p kernel.PhysicalCallbackReturn) error {
 	if g.ChildRunID != s.runID {
-		return s.PhysicalExecutionStore.RecordPhysicalCallbackReturn(ctx, g, rev, outcome, p)
+		return s.Store.RecordPhysicalCallbackReturn(ctx, g, rev, outcome, p)
 	}
 	s.markAttempts++
 	if s.mode == "P3" {
 		return s.fault
 	}
-	e := s.PhysicalExecutionStore.RecordPhysicalCallbackReturn(ctx, g, rev, outcome, p)
+	e := s.Store.RecordPhysicalCallbackReturn(ctx, g, rev, outcome, p)
 	if e == nil {
 		s.marks++
 		if s.mode == "P4" {
@@ -119,7 +119,7 @@ func (s *ea1ChildCancelStore) FinishChildExecution(ctx context.Context, g kernel
 	if s.mode == "P4" {
 		return s.fault
 	}
-	e := s.PhysicalExecutionStore.FinishChildExecution(ctx, g, p)
+	e := s.Store.FinishChildExecution(ctx, g, p)
 	if e == nil {
 		s.finishes++
 	}
@@ -325,7 +325,7 @@ func ea1ChildCancelUnknownWithModelReadDelay(
 	}
 	if native {
 		lease := f.store.acquired
-		if e = a.(kernel.ExecutionStore).CheckExecution(t.Context(), f.request.ID, &lease); !errors.Is(e, kernel.ErrExecutionConflict) {
+		if e = a.CheckExecution(t.Context(), f.request.ID, &lease); !errors.Is(e, kernel.ErrExecutionConflict) {
 			t.Fatal("original native token revived", e)
 		}
 	}

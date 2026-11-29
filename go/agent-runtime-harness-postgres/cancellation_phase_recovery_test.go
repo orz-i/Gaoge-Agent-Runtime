@@ -52,10 +52,6 @@ func (s *cancellationPhaseCut) AppendItem(ctx context.Context, item harness.Item
 // first terminal control COMMIT. Accounting is part of this transaction.
 type generationKernelPorts interface {
 	kernel.Store
-	kernel.ExecutionStore
-	kernel.PhysicalExecutionStore
-	kernel.ExecutionCustodyStore
-	kernel.ExecutionQuarantineStore
 	budget.LedgerStore
 }
 type generationControlCut struct {

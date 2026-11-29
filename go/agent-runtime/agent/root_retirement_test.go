@@ -164,7 +164,6 @@ func TestRootRetirementPreservesBorrowedLease(t *testing.T) {
 
 type retirementHiddenStore struct {
 	kernel.Store
-	kernel.ExecutionStore
 
 	creates int
 }
@@ -177,7 +176,7 @@ func (s *retirementHiddenStore) Create(ctx context.Context, r kernel.Record, e [
 func TestPhysicalExecutionCapabilityRequiredBeforeCreate(t *testing.T) {
 	for _, explicit := range []bool{false, true} {
 		base := memory.NewStore()
-		store := &retirementHiddenStore{Store: base, ExecutionStore: base}
+		store := &retirementHiddenStore{Store: base}
 		rt, err := kernel.New(kernel.Dependencies{Store: store})
 		if err != nil {
 			t.Fatal(err)

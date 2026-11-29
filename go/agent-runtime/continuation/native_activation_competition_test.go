@@ -19,7 +19,6 @@ import (
 
 type claimantAfterCreateStore struct {
 	kernel.Store
-	kernel.ExecutionStore
 	lease kernel.ExecutionLease
 }
 
@@ -58,7 +57,7 @@ func (m *blockedModelInvocation) Generate(ctx context.Context, _ model.Request) 
 // candidates for the same Store-owned epoch, NOT independent Model permits.
 func TestNativeDirectAndContinuationWorkerCompeteUnderSameLease(t *testing.T) {
 	base := memory.NewStore()
-	store := &claimantAfterCreateStore{Store: base, ExecutionStore: base}
+	store := &claimantAfterCreateStore{Store: base}
 	rt, err := kernel.New(kernel.Dependencies{Store: store})
 	if err != nil {
 		t.Fatal(err)

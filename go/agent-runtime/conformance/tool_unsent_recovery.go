@@ -38,7 +38,7 @@ func (f *unsentRecoveryFault) CheckExecution(ctx context.Context, id string, lea
 		f.checkPending = false
 		return kernel.ErrExecutionConflict
 	}
-	return f.ExecutionStore.CheckExecution(ctx, id, lease)
+	return f.Store.CheckExecution(ctx, id, lease)
 }
 func (f *unsentRecoveryFault) Commit(ctx context.Context, id string, rev uint64, m kernel.StoreMutation, auth kernel.CommitAuthority) (kernel.Snapshot, bool, error) {
 	for _, ev := range m.Events {
@@ -108,7 +108,7 @@ func toolUnsentRecovery(t *testing.T, factory func(*testing.T) (kernel.Store, ke
 			const scope, root, id = "unsent-ledger", "unsent-root", "tool:unsent-root:original-call"
 			unmetered := mode == "park-cas" || mode == "unmetered-dispatch-ack" || mode == "unmetered-cancel-intent-ack"
 			cut := errors.New("original native dispatch interrupted")
-			fault := &unsentRecoveryFault{ea1AgentReceiptFault: &ea1AgentReceiptFault{Store: base, LedgerStore: ledger, ExecutionStore: base.(kernel.ExecutionStore), ExecutionQuarantineStore: base.(kernel.ExecutionQuarantineStore), PhysicalExecutionStore: base.(kernel.PhysicalExecutionStore), injected: cut}, ackEvent: "tool.dispatch_intent"}
+			fault := &unsentRecoveryFault{ea1AgentReceiptFault: &ea1AgentReceiptFault{Store: base, LedgerStore: ledger, injected: cut}, ackEvent: "tool.dispatch_intent"}
 			m := &settledToolModel{}
 			physical, policies, reads := 0, 0, 0
 			reg, err := tools.NewRegistry([]tools.Registration{{Definition: tools.Definition{Key: "read", Name: "read", InputSchema: json.RawMessage(`{"type":"object"}`)}, Handler: tools.HandlerFunc(func(_ context.Context, q tools.ExecutionRequest) (tools.ExecutionResult, error) {

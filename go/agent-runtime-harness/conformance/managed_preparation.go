@@ -19,7 +19,7 @@ import (
 
 type preparationKernelPorts interface {
 	noEntryKernelPorts
-	kernel.ManagedRecoveryStore
+	kernel.Store
 	budget.LedgerStore
 }
 type preparationHostPorts interface {
@@ -158,9 +158,9 @@ func preparationMessages(r model.Request) string {
 func AwaitManagedOriginalLeaseExpiry(t *testing.T, store kernel.Store, source kernel.Snapshot, transfer kernel.ManagedTransfer, maxWait time.Duration) {
 	t.Helper()
 	ports, ok := store.(interface {
-		kernel.ExecutionStore
-		kernel.PhysicalExecutionStore
-		kernel.ManagedRecoveryStore
+		kernel.Store
+		kernel.Store
+		kernel.Store
 	})
 	if !ok || source.Run.Status != kernel.RunStatusRunning || transfer.SafePoint.Host.RunID != source.Run.ID ||
 		!transfer.Valid() ||

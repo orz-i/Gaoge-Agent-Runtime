@@ -13,11 +13,6 @@ import (
 
 type retirementKernelPorts interface {
 	kernel.Store
-	kernel.ExecutionStore
-
-	kernel.PhysicalExecutionStore
-
-	kernel.ExecutionCustodyStore
 }
 
 var errBeforeRetirementACK = errors.New("process died before retirement ACK commit")

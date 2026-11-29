@@ -57,7 +57,7 @@ func (s *ea1ChildStartStore) RecordPhysicalCallbackReturn(ctx context.Context, g
 	if s.beforeMark != nil {
 		s.beforeMark(g)
 	}
-	err := s.PhysicalExecutionStore.RecordPhysicalCallbackReturn(ctx, g, rev, outcome, p)
+	err := s.Store.RecordPhysicalCallbackReturn(ctx, g, rev, outcome, p)
 	if err == nil {
 		s.marks++
 	}
@@ -80,7 +80,7 @@ type ea1ChildStartFixture struct {
 
 func ea1NewChildStart(t *testing.T, factory func(*testing.T) (kernel.Store, kernel.Store, func() kernel.Store), withTool, deadline bool) *ea1ChildStartFixture {
 	backing, peer, reopen := factory(t)
-	fault := &ea1AgentReceiptFault{Store: backing, ExecutionStore: backing.(kernel.ExecutionStore), ExecutionQuarantineStore: backing.(kernel.ExecutionQuarantineStore), PhysicalExecutionStore: backing.(kernel.PhysicalExecutionStore), injected: errors.New("original child receipt unavailable")}
+	fault := &ea1AgentReceiptFault{Store: backing}
 	f := &ea1ChildStartFixture{t: t, store: &ea1ChildStartStore{ea1ElectionStore: &ea1ElectionStore{ea1AgentReceiptFault: fault}}, peer: ea1StartRuntime(t, peer), peerStore: peer, reopen: reopen}
 	f.rt = ea1StartRuntime(t, f.store)
 	f.request = agent.StartRequest{ID: "actual-start-child", ParentRunID: "middle", OriginFingerprint: agent.FrozenOriginFingerprint([]byte(`{"source":"original-child"}`)), RequestID: "original-child-effect", Actor: kernel.ActorRef{TenantID: "tenant", ActorID: "owner"}, Thread: kernel.ThreadRef{Kind: "conversation", ID: "thread"}, Goal: "original Child Start", Instructions: "Preserve child source", Model: "fixture-model", ModelOptions: json.RawMessage(`{"temperature":0.1}`), Limits: agent.Limits{MaxLLMCalls: 2, MaxToolCalls: 1}}
@@ -200,7 +200,7 @@ func (f *ea1ChildStartFixture) fence(s kernel.Snapshot, g kernel.ChildExecutionG
 	}
 	lease := f.store.acquired
 	if live && lease.LeaseID != "" && s.Run.Status == kernel.RunStatusRunning {
-		before := f.peerStore.(kernel.ExecutionStore).CheckExecution(ctx, s.Run.ID, &lease)
+		before := f.peerStore.CheckExecution(ctx, s.Run.ID, &lease)
 		if (entered && before != nil) || (!entered && (!errors.Is(before, kernel.ErrExecutionConflict) || !errors.Is(before, kernel.ErrChildExecutionBusy))) {
 			t.Fatalf("original child native owner not active: %v", before)
 		}
@@ -213,7 +213,7 @@ func (f *ea1ChildStartFixture) fence(s kernel.Snapshot, g kernel.ChildExecutionG
 			t.Fatalf("native only child Apply: %v", e)
 		}
 		f.unchanged(f.peer, s, g)
-		e = f.peerStore.(kernel.ExecutionStore).CheckExecution(ctx, s.Run.ID, &lease)
+		e = f.peerStore.CheckExecution(ctx, s.Run.ID, &lease)
 		if (entered && e != nil) || (!entered && (!errors.Is(e, kernel.ErrExecutionConflict) || !errors.Is(e, kernel.ErrChildExecutionBusy))) {
 			t.Fatalf("denial revoked original child epoch: %v", e)
 		}
@@ -436,7 +436,7 @@ func ea1ChildStartPhase(t *testing.T, factory func(*testing.T) (kernel.Store, ke
 			f.unchanged(f.peer, s, g)
 			wrong := g
 			wrong.ID += "-foreign"
-			if e := f.peerStore.(kernel.PhysicalExecutionStore).FinishChildExecution(ctx, wrong, kernel.ChildExecutionSettlement{}); !errors.Is(e, kernel.ErrExecutionConflict) {
+			if e := f.peerStore.FinishChildExecution(ctx, wrong, kernel.ChildExecutionSettlement{}); !errors.Is(e, kernel.ErrExecutionConflict) {
 				t.Fatalf("foreign grant retired callback: %v", e)
 			}
 			f.unchanged(f.peer, s, g)
@@ -472,7 +472,7 @@ func ea1ChildStartPhase(t *testing.T, factory func(*testing.T) (kernel.Store, ke
 			t.Fatal("receipt fault not reached")
 		}
 		f.receipts(s, kind == "tool")
-		ea1AwaitNativeExpiry(t, f.peerStore.(kernel.ExecutionStore), f.store.renewals.latest(t, f.store.acquired))
+		ea1AwaitNativeExpiry(t, f.peerStore, f.store.renewals.latest(t, f.store.acquired))
 		freshStore := f.reopen()
 		freshRT := ea1StartRuntime(t, freshStore)
 		f.physical.rt = freshRT
@@ -493,7 +493,7 @@ func ea1ChildStartPhase(t *testing.T, factory func(*testing.T) (kernel.Store, ke
 		}
 		f.unchanged(freshRT, s, g)
 		f.receipts(s, kind == "tool")
-		if e := freshStore.(kernel.ExecutionStore).CheckExecution(ctx, s.Run.ID, &f.store.acquired); !errors.Is(e, kernel.ErrExecutionConflict) {
+		if e := freshStore.CheckExecution(ctx, s.Run.ID, &f.store.acquired); !errors.Is(e, kernel.ErrExecutionConflict) {
 			t.Fatalf("original child lease did not expire: %v", e)
 		}
 		return

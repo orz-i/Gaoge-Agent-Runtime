@@ -29,8 +29,6 @@ type Store struct {
 	db *sql.DB
 }
 
-var _ kernel.Store = (*Store)(nil)
-
 // Open is the fail-closed **existing database only** entry point.
 // A missing DB never becomes a new empty Run Store. Use CreateNew for an
 // explicit first initialization; migration and recovery must use Open.
@@ -307,3 +305,5 @@ func conflictOrDatabaseError(err error) error {
 		return err
 	}
 }
+
+var _ kernel.Store = (*Store)(nil)

@@ -7,8 +7,6 @@ import (
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
 )
 
-var _ kernel.ExecutionCustodyStore = (*Store)(nil)
-
 // The SQLite immediate transaction reads the same original authority as
 // Memory and PostgreSQL; lease expiry never supplies a physical return.
 func (s *Store) VerifyExecutionCustody(ctx context.Context, expected kernel.Snapshot, requirement kernel.ExecutionCustody) error {

@@ -19,23 +19,12 @@ const (
 	CustodyReturned        ExecutionCustody = "returned"
 )
 
-// ExecutionCustodyStore verifies the original Run, lease, active grant and
-// retirement facts in the same native read transaction. Subsequent control
-// writes must still arbitrate their own CAS against new admissions.
-type ExecutionCustodyStore interface {
-	VerifyExecutionCustody(context.Context, Snapshot, ExecutionCustody) error
-}
-
 func (r *Runtime) VerifyExecutionCustody(ctx context.Context, expected Snapshot, requirement ExecutionCustody) error {
 	if r == nil || ctx == nil || expected.Run.ID == "" || !requirement.Valid() ||
 		(requirement == CustodyCompletedTool && expected.Run.Status != RunStatusCompleted) {
 		return ErrInvalidInput
 	}
-	store, ok := r.store.(ExecutionCustodyStore)
-	if !ok {
-		return ErrExecutionRequired
-	}
-	return store.VerifyExecutionCustody(ctx, expected, requirement)
+	return r.store.VerifyExecutionCustody(ctx, expected, requirement)
 }
 
 func (c ExecutionCustody) Valid() bool {

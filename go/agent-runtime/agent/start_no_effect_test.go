@@ -80,7 +80,7 @@ func TestPR72NativeStartPreparerCannotForwardNestedNoEffectAuthority(t *testing.
 
 func TestPR72NativeStartCommittedCreateLostReplyIsNotNoEffect(t *testing.T) {
 	base := memory.NewStore()
-	wrapped := &lostCreateResponseStore{Store: base, ExecutionStore: base}
+	wrapped := &lostCreateResponseStore{Store: base}
 	rt, err := kernel.New(kernel.Dependencies{Store: wrapped})
 	if err != nil {
 		t.Fatal(err)

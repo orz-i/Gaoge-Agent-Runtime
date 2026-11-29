@@ -8,8 +8,6 @@ import (
 	"gorm.io/gorm"
 )
 
-var _ kernel.ExecutionCustodyStore = (*KernelStore)(nil)
-
 func (s *KernelStore) VerifyExecutionCustody(ctx context.Context, expected kernel.Snapshot, requirement kernel.ExecutionCustody) error {
 	if s == nil || s.db == nil || ctx == nil || expected.Run.ID == "" || !requirement.Valid() {
 		return kernel.ErrInvalidInput

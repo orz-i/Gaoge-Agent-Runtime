@@ -124,7 +124,7 @@ func RunExecutionBudgetSuite(t *testing.T, factory func(*testing.T) ExecutionBud
 		if e != nil {
 			t.Fatal(e)
 		}
-		lease, e := f.Store.(kernel.ExecutionStore).AcquireExecution(ctx, kernel.ExecutionAcquireRequest{RunID: id, OwnerID: "owner", LeaseDuration: time.Minute})
+		lease, e := f.Store.AcquireExecution(ctx, kernel.ExecutionAcquireRequest{RunID: id, OwnerID: "owner", LeaseDuration: time.Minute})
 		if e != nil {
 			t.Fatal(e)
 		}
@@ -207,7 +207,7 @@ func RunExecutionBudgetSuite(t *testing.T, factory func(*testing.T) ExecutionBud
 		if after.Run.Revision != s.Run.Revision || l.Revision != before.Revision || l.RunCancelled(id) {
 			t.Fatal("rejected cancellation revoked budget")
 		}
-		x := f.Store.(kernel.ExecutionStore)
+		x := f.Store
 		if e = x.ReleaseExecution(t.Context(), lease); e != nil {
 			t.Fatal(e)
 		}
@@ -272,7 +272,7 @@ func RunExecutionBudgetSuite(t *testing.T, factory func(*testing.T) ExecutionBud
 		if e != nil {
 			t.Fatal(e)
 		}
-		x := f.Store.(kernel.ExecutionStore)
+		x := f.Store
 		lease, e := x.AcquireExecution(ctx, kernel.ExecutionAcquireRequest{RunID: childRun.ID, OwnerID: "child-owner", LeaseDuration: time.Minute})
 		if e != nil {
 			t.Fatal(e)
@@ -347,7 +347,7 @@ func RunExecutionBudgetSuite(t *testing.T, factory func(*testing.T) ExecutionBud
 		s = prepare(t, f, lease, s)
 		_, before := load(t, f)
 		ctx := t.Context()
-		x := f.Store.(kernel.ExecutionStore)
+		x := f.Store
 		lease, e := x.RenewExecution(ctx, kernel.ExecutionRenewRequest{Lease: lease, LeaseDuration: 50 * time.Millisecond})
 		if e != nil {
 			t.Fatal(e)

@@ -166,9 +166,10 @@ type EventJournal interface {
 	ListEvents(context.Context, string, int64, int) ([]Event, error)
 }
 
-// Store persists the minimal Run root, opaque feature state, Event journal, and
-// committed-transition outbox. The outbox append is part of Create/Commit's
-// transaction boundary; projector claim/ack is deliberately separate.
+// Store is the mandatory transactional execution boundary for Run state,
+// ownership, physical effects, quarantine and recovery. Implementations must
+// preserve the native atomicity of each method rather than advertise optional
+// capability ports.
 type Store interface {
 	Create(context.Context, Record, []EventDraft) (Snapshot, error)
 	DecideBeforeCreate(context.Context, RunCreationDecision) (RunCreationDecision, error)
@@ -176,6 +177,32 @@ type Store interface {
 	Load(context.Context, string) (Snapshot, error)
 	// Commit returns the committed snapshot and whether control revoked an owner.
 	Commit(context.Context, string, uint64, StoreMutation, CommitAuthority) (Snapshot, bool, error)
+	AcquireExecution(context.Context, ExecutionAcquireRequest) (ExecutionLease, error)
+	RenewExecution(context.Context, ExecutionRenewRequest) (ExecutionLease, error)
+	ReleaseExecution(context.Context, ExecutionLease) error
+	// CheckExecution is a Store-time, pre-dispatch authorization check.
+	// nil token allows only a Run never claimed by execution fencing.
+	// It does not promise physical exactly-once effects after a check.
+	CheckExecution(context.Context, string, *ExecutionLease) error
+	// Begin succeeds only for the exact committed private attempt. An
+	// uncertain commit may be reconciled; a definite rejection is no grant.
+	// Entry consumes the epoch atomically, and return/retirement cannot send.
+	LoadOwnedRetirement(context.Context, string) (OwnedRetirementReceipt, error)
+	LookupOwnedRetirementForRun(context.Context, string) (OwnedRetirementReceipt, error)
+	LookupChildExecution(context.Context, string) (ChildExecutionGrant, error)
+	FinishChildExecution(context.Context, ChildExecutionGrant, ChildExecutionSettlement) error
+	RecordPhysicalCallbackReturn(context.Context, ChildExecutionGrant, uint64, PhysicalCallbackOutcome, PhysicalCallbackReturn) error
+	LookupPhysicalCallbackReturn(context.Context, ChildExecutionGrant) (PhysicalCallbackCompletion, error)
+	BeginPhysicalExecution(context.Context, PhysicalAdmission) (PhysicalAdmissionResult, error)
+	CheckOwnedPhysicalEntry(context.Context, ChildExecutionGrant, ExecutionLease, Snapshot) (OwnedPhysicalEntryWindow, error)
+	VerifyExecutionCustody(context.Context, Snapshot, ExecutionCustody) error
+	// Quarantine fences the current revision atomically; repair requires
+	// the original trusted identity, never a Queue ACK.
+	QuarantineExecution(context.Context, ExecutionQuarantine) error
+	RepairExecutionQuarantine(context.Context, ExecutionQuarantine) error
+	ManagedRecoveryAuthority(context.Context) (ManagedAuthority, error)
+	LoadManagedRecovery(context.Context, string) (ManagedTransfer, error)
+	LoadManagedRecoveryByID(context.Context, string) (ManagedTransfer, error)
 	EventJournal
 	TransitionOutbox
 }

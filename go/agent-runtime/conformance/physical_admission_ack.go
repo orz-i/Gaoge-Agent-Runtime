@@ -52,7 +52,7 @@ func (s *admissionACKStore) CheckOwnedPhysicalEntry(ctx context.Context, g kerne
 	if s.mode == "entry-unavailable" || strings.HasPrefix(s.mode, "no-entry-") {
 		return kernel.OwnedPhysicalEntryWindow{}, errAdmissionTransport
 	}
-	window, err := s.PhysicalExecutionStore.CheckOwnedPhysicalEntry(ctx, g, l, source)
+	window, err := s.Store.CheckOwnedPhysicalEntry(ctx, g, l, source)
 	if err == nil && s.mode == "cancelled-at-entry" {
 		s.cancel()
 	}
@@ -71,7 +71,7 @@ func (s *admissionACKStore) CheckOwnedPhysicalEntry(ctx context.Context, g kerne
 }
 
 func (s *admissionACKStore) RecordPhysicalCallbackReturn(ctx context.Context, g kernel.ChildExecutionGrant, revision uint64, o kernel.PhysicalCallbackOutcome, p kernel.PhysicalCallbackReturn) error {
-	err := s.PhysicalExecutionStore.RecordPhysicalCallbackReturn(ctx, g, revision, o, p)
+	err := s.Store.RecordPhysicalCallbackReturn(ctx, g, revision, o, p)
 	if err == nil && s.mode == "no-entry-record-ack" {
 		return errAdmissionTransport
 	}
@@ -82,7 +82,7 @@ func (s *admissionACKStore) FinishChildExecution(ctx context.Context, g kernel.C
 	if s.mode == "no-entry-finish-unavailable" {
 		return errAdmissionTransport
 	}
-	err := s.PhysicalExecutionStore.FinishChildExecution(ctx, g, p)
+	err := s.Store.FinishChildExecution(ctx, g, p)
 	if err == nil && s.mode == "no-entry-finish-ack" {
 		return errAdmissionTransport
 	}
@@ -164,7 +164,7 @@ func (s *admissionACKStore) LookupChildExecution(ctx context.Context, id string)
 			return kernel.ChildExecutionGrant{}, errAdmissionTransport
 		}
 	}
-	return s.PhysicalExecutionStore.LookupChildExecution(ctx, id)
+	return s.Store.LookupChildExecution(ctx, id)
 }
 
 // RunPhysicalAdmissionACKSuite verifies the same write-capable admission

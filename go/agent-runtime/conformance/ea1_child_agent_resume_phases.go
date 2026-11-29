@@ -198,7 +198,7 @@ func ea1ChildResumePhase(t *testing.T, factory func(*testing.T) (kernel.Store, k
 	}
 	// All Resume cutpoints follow native acquisition.
 	// A real expiry must not authorize replay or invent a callback-return marker.
-	ea1AwaitNativeExpiry(t, f.peerStore.(kernel.ExecutionStore), f.store.renewals.latest(t, f.store.acquired))
+	ea1AwaitNativeExpiry(t, f.peerStore, f.store.renewals.latest(t, f.store.acquired))
 	freshStore := f.reopen()
 	freshRT := ea1StartRuntime(t, freshStore)
 	f.physical.rt = freshRT
@@ -218,7 +218,7 @@ func ea1ChildResumePhase(t *testing.T, factory func(*testing.T) (kernel.Store, k
 		t.Fatalf("unknown Resume replay after TTL: %v want %v", e, expected)
 	}
 	f.unchanged(freshRT, s, g)
-	if e := freshStore.(kernel.ExecutionStore).CheckExecution(ctx, s.Run.ID, &f.store.acquired); !errors.Is(e, kernel.ErrExecutionConflict) {
+	if e := freshStore.CheckExecution(ctx, s.Run.ID, &f.store.acquired); !errors.Is(e, kernel.ErrExecutionConflict) {
 		t.Fatalf("original Resume lease not expired: %v", e)
 	}
 	f.receipts(s, kind == "tool")

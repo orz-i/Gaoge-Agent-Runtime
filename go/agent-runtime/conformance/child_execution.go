@@ -82,7 +82,7 @@ func RunChildExecutionSuite(t *testing.T, create func(*testing.T) kernel.Store) 
 		if _, err = AdmitChildFixture(t.Context(), rt, child.Run.ID, child.Run.Revision); !errors.Is(err, kernel.ErrChildExecutionBusy) {
 			t.Fatalf("concurrent second physical Grant was accepted: %v", err)
 		}
-		store := underlying.(kernel.PhysicalExecutionStore)
+		store := underlying
 		if err = rt.FinishChildExecution(t.Context(), grant, nil); !errors.Is(err, kernel.ErrExecutionConflict) {
 			t.Fatalf("outside SDK Feature could retire Grant without trusted proof: %v", err)
 		}
@@ -95,7 +95,7 @@ func RunChildExecutionSuite(t *testing.T, create func(*testing.T) kernel.Store) 
 		if err = store.FinishChildExecution(t.Context(), grant, kernel.ChildExecutionSettlement{}); !errors.Is(err, kernel.ErrExecutionConflict) {
 			t.Fatalf("original Grant was retired before physical callback completion: %v", err)
 		}
-		if markErr := underlying.(kernel.PhysicalExecutionStore).RecordPhysicalCallbackReturn(t.Context(), grant, grant.ExpectedRevision, kernel.PhysicalCallbackOutcome{HostCompleted: true}, kernel.PhysicalCallbackReturn{}); !errors.Is(markErr, kernel.ErrExecutionConflict) {
+		if markErr := underlying.RecordPhysicalCallbackReturn(t.Context(), grant, grant.ExpectedRevision, kernel.PhysicalCallbackOutcome{HostCompleted: true}, kernel.PhysicalCallbackReturn{}); !errors.Is(markErr, kernel.ErrExecutionConflict) {
 			t.Fatalf("untrusted direct Store Mark succeeded: %v", markErr)
 		}
 		latest, loadErr := rt.Load(t.Context(), child.Run.ID)

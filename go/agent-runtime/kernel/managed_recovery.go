@@ -353,17 +353,6 @@ type ManagedRecoverySourceRequest struct {
 	Qualification          ManagedFrontierQualification
 }
 
-// ManagedRecoveryStore operations use the existing Run/native-lease/grant
-// transaction (Memory mutex, SQLite write transaction, PG row locks).
-// Ordinary execution observes only the active native Grant and entry epoch.
-// T0 is carried by StoreMutation.ManagedSafePoint, not a separate commit.
-// A changed Run revision makes the recorded safe point stale without a write.
-type ManagedRecoveryStore interface {
-	ManagedRecoveryAuthority(context.Context) (ManagedAuthority, error)
-	LoadManagedRecovery(context.Context, string) (ManagedTransfer, error)
-	LoadManagedRecoveryByID(context.Context, string) (ManagedTransfer, error)
-}
-
 // ManagedAdmissionProof is minted from the configured Host's read-only
 // authorization on first admission, or the native selection on re-admission.
 // It is not deserializable caller authority.

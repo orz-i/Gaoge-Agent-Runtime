@@ -158,7 +158,7 @@ func ea1RootCancelActive(t *testing.T, factory func(*testing.T) (kernel.Store, k
 			t.Fatal("scope replaced")
 		}
 		ea1CancelRejected(t, f.observer, before, g, kernel.ErrChildExecutionBusy)
-		e = f.peer.(kernel.ExecutionStore).CheckExecution(ctx, f.request.ID, &f.store.acquired)
+		e = f.peer.CheckExecution(ctx, f.request.ID, &f.store.acquired)
 		if entered && e != nil || !entered && (!errors.Is(e, kernel.ErrExecutionConflict) || !errors.Is(e, kernel.ErrChildExecutionBusy)) {
 			t.Fatal("Cancel changed original entry qualification", e)
 		}

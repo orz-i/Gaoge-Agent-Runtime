@@ -229,21 +229,13 @@ func (r *Runtime) RecordPhysicalCallbackReturn(ctx context.Context, g ChildExecu
 	if r == nil || ctx == nil || !g.Identity().Valid() || g.ExpectedRevision == 0 || revision == 0 {
 		return ErrInvalidInput
 	}
-	store, ok := r.store.(PhysicalExecutionStore)
-	if !ok {
-		return ErrExecutionRequired
-	}
-	return store.RecordPhysicalCallbackReturn(ctx, g, revision, o, PhysicalCallbackReturn{proof: proof})
+	return r.store.RecordPhysicalCallbackReturn(ctx, g, revision, o, PhysicalCallbackReturn{proof: proof})
 }
 func (r *Runtime) LookupPhysicalCallbackReturn(ctx context.Context, g ChildExecutionGrant) (PhysicalCallbackCompletion, error) {
 	if r == nil || ctx == nil || !g.Identity().Valid() || g.ExpectedRevision == 0 {
 		return PhysicalCallbackCompletion{}, ErrInvalidInput
 	}
-	store, ok := r.store.(PhysicalExecutionStore)
-	if !ok {
-		return PhysicalCallbackCompletion{}, ErrExecutionRequired
-	}
-	c, err := store.LookupPhysicalCallbackReturn(ctx, g)
+	c, err := r.store.LookupPhysicalCallbackReturn(ctx, g)
 	if err != nil {
 		return PhysicalCallbackCompletion{}, err
 	}

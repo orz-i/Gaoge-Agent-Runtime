@@ -30,7 +30,7 @@ func summaryNativeBridge(value any, name string, runtime *kernel.Runtime) bool {
 // qualifies to take over a returned or suspended native continuation.
 func validManagedStores(d Dependencies) bool {
 	a := d.BoundedContext
-	return d.Runtime != nil && d.Runtime.SupportsManagedRecovery() && d.Runtime.HasManagedRecoveryHost() &&
+	return d.Runtime != nil && d.Runtime.HasManagedRecoveryHost() &&
 		a != nil && summaryNativeBridge(a.ports, "boundedContextPorts", d.Runtime) &&
 		(d.ContextSummary == nil || summaryNativeBridge(d.ContextSummary.ports, "contextSummaryPorts", d.Runtime)) &&
 		(d.BoundedBudget == nil || (d.Runtime.UsesLedgerStore(d.BoundedBudget.store) && summaryNativeBridge(d.BoundedBudget.ports, "boundedBudgetPorts", d.Runtime)))

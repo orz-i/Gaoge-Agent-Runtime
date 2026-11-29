@@ -182,7 +182,7 @@ func (runner *Runner) cleanupReturnedRootChildren(ctx context.Context, turn Turn
 // any native grant/retirement keeps its existing projection semantics.
 func (runner *Runner) reconcileTerminalRootRetirement(ctx context.Context, current kernel.Snapshot) error {
 	rt := runner.runtime
-	if !rt.SupportsPhysicalExecution() || current.Run.Kind != agent.RunKind || current.Run.ParentRunID != "" {
+	if current.Run.Kind != agent.RunKind || current.Run.ParentRunID != "" {
 		return nil
 	}
 	if _, err := rt.LookupChildExecution(ctx, current.Run.ID); errors.Is(err, kernel.ErrNotFound) {

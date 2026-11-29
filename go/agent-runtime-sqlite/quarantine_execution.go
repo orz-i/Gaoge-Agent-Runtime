@@ -10,8 +10,6 @@ import (
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
 )
 
-var _ kernel.ExecutionQuarantineStore = (*Store)(nil)
-
 func validSQLiteQuarantine(value kernel.ExecutionQuarantine) bool {
 	return value.RunID != "" && strings.TrimSpace(value.RunID) == value.RunID &&
 		value.Revision > 0 && value.Revision <= math.MaxInt64 &&

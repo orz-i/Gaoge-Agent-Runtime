@@ -10,8 +10,6 @@ import (
 	"gorm.io/gorm"
 )
 
-var _ kernel.PhysicalExecutionStore = (*KernelStore)(nil)
-
 func pgPhysicalGrant(r models.KernelEffectRecord) kernel.ChildExecutionGrant {
 	return kernel.ChildExecutionGrant{ID: r.GrantID, ChildRunID: r.ChildRunID, ExpectedRevision: r.StartRevision,
 		ExecutionOwnerID: r.ExecutionOwnerID, ExecutionLeaseID: r.ExecutionLeaseID, ExecutionEpoch: r.ExecutionEpoch, AdmissionSourceHash: r.AdmissionSourceHash, AdmissionOperation: r.AdmissionOperation}

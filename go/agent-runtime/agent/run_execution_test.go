@@ -22,7 +22,6 @@ func (m *nativeLeaseFixtureModel) Generate(_ context.Context, _ model.Request) (
 
 type stealerOnCreateStore struct {
 	kernel.Store
-	kernel.ExecutionStore
 	stolen kernel.ExecutionLease
 }
 
@@ -42,21 +41,8 @@ func (s *stealerOnCreateStore) Create(ctx context.Context, record kernel.Record,
 	return snapshot, nil
 }
 
-type legacyStoreView struct{ kernel.Store }
-
-func TestRunExecutionRejectsUnsupportedOrUnsafeConfig(t *testing.T) {
+func TestRunExecutionRejectsUnsafeConfig(t *testing.T) {
 	m := &nativeLeaseFixtureModel{}
-	legacy, err := kernel.New(kernel.Dependencies{Store: &legacyStoreView{Store: memory.NewStore()}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if legacy.SupportsExecution() {
-		t.Fatal("opaque legacy Store advertised execution safety")
-	}
-	if _, err = agent.NewRunner(agent.Dependencies{Runtime: legacy, Model: m,
-		RunExecution: &agent.RunExecution{OwnerID: "owner", LeaseDuration: 3 * time.Minute}}); !errors.Is(err, agent.ErrInvalidRequest) {
-		t.Fatalf("opt-in native leasing accepted a Store without ExecutionStore: %v", err)
-	}
 	rt, err := kernel.New(kernel.Dependencies{Store: memory.NewStore()})
 	if err != nil {
 		t.Fatal(err)
@@ -77,7 +63,7 @@ func TestRunExecutionRejectsUnsupportedOrUnsafeConfig(t *testing.T) {
 
 func TestNativeStartRunClaimConflictLeavesRecoverableRun(t *testing.T) {
 	base := memory.NewStore()
-	wrapper := &stealerOnCreateStore{Store: base, ExecutionStore: base}
+	wrapper := &stealerOnCreateStore{Store: base}
 	rt, err := kernel.New(kernel.Dependencies{Store: wrapper})
 	if err != nil {
 		t.Fatal(err)

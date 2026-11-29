@@ -7,8 +7,6 @@ import (
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
 )
 
-var _ kernel.PhysicalExecutionStore = (*Store)(nil)
-
 // ownedGrantLocked is always called under the Store's authoritative mutex.
 func (s *Store) ownedGrantLocked(runID string) (memoryEffect, bool) {
 	for id := range s.effectOwners[runID] {

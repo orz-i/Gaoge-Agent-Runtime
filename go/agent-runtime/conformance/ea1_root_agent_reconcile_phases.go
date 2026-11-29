@@ -69,12 +69,12 @@ func (s *ea1RootRecoveryFault) FinishChildExecution(ctx context.Context, g kerne
 			s.heldSource = source
 			return s.injected
 		}
-		if e := s.PhysicalExecutionStore.FinishChildExecution(ctx, g, p); e != nil {
+		if e := s.Store.FinishChildExecution(ctx, g, p); e != nil {
 			return e
 		}
 		return s.injected
 	}
-	return s.PhysicalExecutionStore.FinishChildExecution(ctx, g, p)
+	return s.Store.FinishChildExecution(ctx, g, p)
 }
 
 type ea1RootRecoveryPhysical struct {
@@ -101,7 +101,7 @@ func ea1RootReconcilePhase(t *testing.T, factory func(*testing.T) (kernel.Store,
 	if kind == "tool" {
 		event = "tool.completed"
 	}
-	initial := &ea1AgentReceiptFault{Store: backing, ExecutionStore: backing.(kernel.ExecutionStore), ExecutionQuarantineStore: backing.(kernel.ExecutionQuarantineStore), PhysicalExecutionStore: backing.(kernel.PhysicalExecutionStore), event: event, injected: injected}
+	initial := &ea1AgentReceiptFault{Store: backing, event: event, injected: injected}
 	fault := &ea1RootRecoveryFault{ea1AgentReceiptFault: initial}
 	rt := ea1StartRuntime(t, fault)
 	competitor := ea1StartRuntime(t, peer)
@@ -246,14 +246,14 @@ func ea1RootReconcilePhase(t *testing.T, factory func(*testing.T) (kernel.Store,
 			t.Fatal("foreign recovery reached lookup")
 		}
 		unchanged(rt)
-		if e := backing.(kernel.ExecutionStore).CheckExecution(t.Context(), request.ID, &lease); e != nil {
+		if e := backing.CheckExecution(t.Context(), request.ID, &lease); e != nil {
 			t.Fatalf("preflight revoked original authority: %v", e)
 		}
 		return
 	}
 	if phase == "P1" {
 		verify = func() {
-			if e := peer.(kernel.ExecutionStore).CheckExecution(t.Context(), request.ID, &lease); e != nil {
+			if e := peer.CheckExecution(t.Context(), request.ID, &lease); e != nil {
 				t.Fatalf("original owner not active during receipt-only lookup: %v", e)
 			}
 			_, e := competitor.Apply(t.Context(), request.ID, before.Run.Revision, kernel.Mutation{Status: kernel.RunStatusRunning, State: before.State, Checkpoint: before.Checkpoint})
@@ -261,7 +261,7 @@ func ea1RootReconcilePhase(t *testing.T, factory func(*testing.T) (kernel.Store,
 				t.Fatalf("unbound Apply escaped native authority gate: %v", e)
 			}
 			unchanged(competitor)
-			if e = peer.(kernel.ExecutionStore).CheckExecution(t.Context(), request.ID, &lease); e != nil {
+			if e = peer.CheckExecution(t.Context(), request.ID, &lease); e != nil {
 				t.Fatalf("unbound Apply revoked original owner: %v", e)
 			}
 			// Original native identity is valid, but WithExecution alone cannot
@@ -275,7 +275,7 @@ func ea1RootReconcilePhase(t *testing.T, factory func(*testing.T) (kernel.Store,
 				t.Fatalf("native-only Apply escaped physical recovery fence: %v", e)
 			}
 			unchanged(competitor)
-			if e = peer.(kernel.ExecutionStore).CheckExecution(t.Context(), request.ID, &lease); e != nil {
+			if e = peer.CheckExecution(t.Context(), request.ID, &lease); e != nil {
 				t.Fatalf("native-only Apply revoked original owner: %v", e)
 			}
 			_, e = competitor.Cancel(t.Context(), request.ID, before.Run.Revision, "competing cancel")
@@ -293,7 +293,7 @@ func ea1RootReconcilePhase(t *testing.T, factory func(*testing.T) (kernel.Store,
 				t.Fatalf("Release escaped: %v", e)
 			}
 			unchanged(competitor)
-			if e = peer.(kernel.ExecutionStore).CheckExecution(t.Context(), request.ID, &lease); e != nil {
+			if e = peer.CheckExecution(t.Context(), request.ID, &lease); e != nil {
 				t.Fatalf("competing control revoked original owner: %v", e)
 			}
 		}
@@ -312,12 +312,12 @@ func ea1RootReconcilePhase(t *testing.T, factory func(*testing.T) (kernel.Store,
 			t.Fatal("unknown accepted")
 		}
 		unchanged(rt)
-		ea1AwaitNativeExpiry(t, peer.(kernel.ExecutionStore), initial.renewals.latest(t, lease))
+		ea1AwaitNativeExpiry(t, peer, initial.renewals.latest(t, lease))
 		fresh := reopen()
 		freshRT := ea1StartRuntime(t, fresh)
 		physical.rt = freshRT
 		next := runnerFor(freshRT, "fresh-owner")
-		if e := fresh.(kernel.ExecutionStore).CheckExecution(t.Context(), request.ID, &lease); !errors.Is(e, kernel.ErrExecutionConflict) {
+		if e := fresh.CheckExecution(t.Context(), request.ID, &lease); !errors.Is(e, kernel.ErrExecutionConflict) {
 			t.Fatalf("Store lease did not expire: %v", e)
 		}
 		_, err = reconcile(next, before.Run.Revision, "original-tool-call")
@@ -389,7 +389,7 @@ func ea1RootReconcilePhase(t *testing.T, factory func(*testing.T) (kernel.Store,
 		if _, err = rt.LookupChildExecution(t.Context(), request.ID); !errors.Is(err, kernel.ErrNotFound) {
 			t.Fatalf("single-fault success retained active grant: %v", err)
 		}
-		if err = backing.(kernel.ExecutionStore).CheckExecution(t.Context(), request.ID, &lease); !errors.Is(err, kernel.ErrExecutionConflict) {
+		if err = backing.CheckExecution(t.Context(), request.ID, &lease); !errors.Is(err, kernel.ErrExecutionConflict) {
 			t.Fatalf("single-fault success retained owned lease: %v", err)
 		}
 	} else if phase == "P4" {
@@ -432,7 +432,7 @@ func ea1RootReconcilePhase(t *testing.T, factory func(*testing.T) (kernel.Store,
 		t.Fatalf("original scope not retired: %v", e)
 	}
 	ea1CompBarrierUnchanged(t, freshRT, committed)
-	if e = fresh.(kernel.ExecutionStore).CheckExecution(t.Context(), request.ID, &lease); !errors.Is(e, kernel.ErrExecutionConflict) {
+	if e = fresh.CheckExecution(t.Context(), request.ID, &lease); !errors.Is(e, kernel.ErrExecutionConflict) {
 		t.Fatalf("retired scope retained original native authority: %v", e)
 	}
 	finalReceipt, e := freshRT.LoadOwnedRetirement(t.Context(), grant.ID)

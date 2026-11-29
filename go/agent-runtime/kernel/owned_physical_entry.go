@@ -27,12 +27,8 @@ func (r *Runtime) CheckOwnedPhysicalEntry(ctx context.Context, expected Snapshot
 	if err := ctx.Err(); err != nil {
 		return false, err
 	}
-	store, ok := r.store.(PhysicalExecutionStore)
-	if !ok {
-		return false, ErrExecutionRequired
-	}
 	started := time.Now()
-	window, err := store.CheckOwnedPhysicalEntry(ctx, *r.physicalGrant, *r.execution, expected)
+	window, err := r.store.CheckOwnedPhysicalEntry(ctx, *r.physicalGrant, *r.execution, expected)
 	if err != nil {
 		return false, err
 	}

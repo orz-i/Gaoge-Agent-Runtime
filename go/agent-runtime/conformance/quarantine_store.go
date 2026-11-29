@@ -22,9 +22,6 @@ func RunKernelQuarantineSuite(t *testing.T, factory ExecutionStoreFactory) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !rt.SupportsExecutionQuarantine() {
-			t.Fatal("Store has no authoritative execution quarantine capability")
-		}
 		makeRun := func(id string) kernel.Snapshot {
 			t.Helper()
 			run, createErr := rt.Create(ctx, kernel.CreateRequest{

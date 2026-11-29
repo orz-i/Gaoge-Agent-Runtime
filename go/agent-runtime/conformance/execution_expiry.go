@@ -69,7 +69,7 @@ func (r *ea1LeaseRenewals) latest(t *testing.T, original kernel.ExecutionLease) 
 	return latest
 }
 
-func ea1AwaitNativeExpiry(t *testing.T, store kernel.ExecutionStore, lease kernel.ExecutionLease) {
+func ea1AwaitNativeExpiry(t *testing.T, store kernel.Store, lease kernel.ExecutionLease) {
 	t.Helper()
 	if delay := time.Until(lease.ExpiresAt); delay > 5*time.Second {
 		t.Fatalf("unexpected native lease duration: %s", delay)
@@ -82,7 +82,7 @@ func ea1AwaitNativeExpiry(t *testing.T, store kernel.ExecutionStore, lease kerne
 // source. ExpiresAt is only a scheduling hint, including a historical safe
 // point's expiry: the same bearer may have been renewed without a state CAS.
 // Never renew, release, acquire, or convert another error into expiry.
-func AwaitNativeExecutionExpiry(t *testing.T, store kernel.ExecutionStore, lease kernel.ExecutionLease, maxWait time.Duration) {
+func AwaitNativeExecutionExpiry(t *testing.T, store kernel.Store, lease kernel.ExecutionLease, maxWait time.Duration) {
 	t.Helper()
 	if lease.RunID == "" || lease.OwnerID == "" || lease.LeaseID == "" || lease.Epoch == 0 || lease.ExpiresAt.IsZero() {
 		t.Fatalf("missing original native lease: %+v", lease)

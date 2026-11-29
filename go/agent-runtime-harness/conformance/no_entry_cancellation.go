@@ -13,11 +13,6 @@ import (
 
 type noEntryKernelPorts interface {
 	kernel.Store
-	kernel.ExecutionStore
-
-	kernel.PhysicalExecutionStore
-
-	kernel.ExecutionCustodyStore
 }
 
 var errNoEntryCut = errors.New("entry observation unavailable")

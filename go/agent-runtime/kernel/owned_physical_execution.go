@@ -29,25 +29,6 @@ func (g ChildExecutionGrant) MatchesExecution(l ExecutionLease) bool {
 // admission can recover an exact committed attempt.
 var ErrPhysicalAdmissionCommitUnknown = errors.New("kernel physical admission commit is uncertain")
 
-// PhysicalExecutionStore is the shared admission, return, consumption and
-// receipt-only recovery contract for all first-party physical operations. Begin returns nil only for the original committed
-// admission; a definite rejection cannot grant execution, even if the same
-// public Grant ID is already present. Only an actual COMMIT failure may be
-// returned through this attempt's PhysicalAdmission.CommitOutcome.
-// Observations and receipt-only recovery never grant fresh dispatch authority.
-// CheckOwnedPhysicalEntry atomically consumes the original Grant entry epoch
-// before acknowledging callback entry, including Managed successors; no replay.
-type PhysicalExecutionStore interface {
-	LoadOwnedRetirement(context.Context, string) (OwnedRetirementReceipt, error)
-	LookupOwnedRetirementForRun(context.Context, string) (OwnedRetirementReceipt, error)
-	LookupChildExecution(context.Context, string) (ChildExecutionGrant, error)
-	FinishChildExecution(context.Context, ChildExecutionGrant, ChildExecutionSettlement) error
-	RecordPhysicalCallbackReturn(context.Context, ChildExecutionGrant, uint64, PhysicalCallbackOutcome, PhysicalCallbackReturn) error
-	LookupPhysicalCallbackReturn(context.Context, ChildExecutionGrant) (PhysicalCallbackCompletion, error)
-	BeginPhysicalExecution(context.Context, PhysicalAdmission) (PhysicalAdmissionResult, error)
-	CheckOwnedPhysicalEntry(context.Context, ChildExecutionGrant, ExecutionLease, Snapshot) (OwnedPhysicalEntryWindow, error)
-}
-
 // PhysicalAdmission binds the original source proof to one private
 // invocation, not merely to a caller-configurable public Grant ID. The
 // commitment is retained in the existing AdmissionSourceHash field; the
@@ -183,13 +164,6 @@ func (r *Runtime) BoundExecutionLease() (ExecutionLease, bool) {
 	}
 	return *r.execution, true
 }
-func (r *Runtime) SupportsPhysicalExecution() bool {
-	if r == nil {
-		return false
-	}
-	_, ok := r.store.(PhysicalExecutionStore)
-	return ok
-}
 
 const ownedDispatchGrantPrefix = "owneddispatch_"
 const ownedNativeCommandGrantPrefix = ownedDispatchGrantPrefix + "native_"
@@ -233,9 +207,6 @@ func (r *Runtime) AdmitPhysicalExecution(ctx context.Context, s Snapshot, q Exec
 	p := PhysicalAdmission{proof: proof, operation: operation, dispatchID: dispatchID, acquire: q}
 	if parented && dispatchID != "" {
 		return nil, zero, ErrExecutionConflict
-	}
-	if !r.SupportsPhysicalExecution() || !r.SupportsExecution() {
-		return nil, zero, ErrExecutionRequired
 	}
 	if bound {
 		if l.RunID != id || q != (ExecutionAcquireRequest{}) {
@@ -289,12 +260,8 @@ func (r *Runtime) admitPhysical(ctx context.Context, s Snapshot, p PhysicalAdmis
 	if r == nil || ctx == nil {
 		return nil, zero, ErrInvalidInput
 	}
-	store, ok := r.store.(PhysicalExecutionStore)
-	if !ok {
-		return nil, zero, ErrExecutionRequired
-	}
 	id, gid := s.Run.ID, p.Candidate().Grant.ID
-	v, e := store.BeginPhysicalExecution(ctx, p)
+	v, e := r.store.BeginPhysicalExecution(ctx, p)
 	if e != nil {
 		if !p.commitUncertain(e) {
 			return nil, zero, e
@@ -306,7 +273,7 @@ func (r *Runtime) admitPhysical(ctx context.Context, s Snapshot, p PhysicalAdmis
 		}
 		readCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 		defer cancel()
-		stored, readErr := store.LookupChildExecution(readCtx, id)
+		stored, readErr := r.store.LookupChildExecution(readCtx, id)
 		if readErr != nil || stored != v.Grant || readCtx.Err() != nil {
 			return nil, zero, errors.Join(e, readErr, readCtx.Err())
 		}
@@ -397,9 +364,6 @@ func (r *Runtime) applyOwnedPhysicalPurpose(ctx context.Context, g ChildExecutio
 
 	if r == nil || ctx == nil || revision == 0 || (evidence && m.Ledger != nil) || hasReservedApplyEvidence(m.Events) {
 		return Snapshot{}, ErrInvalidInput
-	}
-	if !r.SupportsPhysicalExecution() {
-		return Snapshot{}, ErrExecutionRequired
 	}
 	s, e := r.Load(ctx, g.ChildRunID)
 	if e != nil {

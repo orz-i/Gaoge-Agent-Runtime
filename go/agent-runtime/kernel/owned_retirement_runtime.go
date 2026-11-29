@@ -8,11 +8,7 @@ func (r *Runtime) LoadOwnedRetirement(ctx context.Context, id string) (OwnedReti
 	if r == nil || ctx == nil || id == "" {
 		return OwnedRetirementReceipt{}, ErrInvalidInput
 	}
-	s, ok := r.store.(PhysicalExecutionStore)
-	if !ok {
-		return OwnedRetirementReceipt{}, ErrExecutionRequired
-	}
-	v, e := s.LoadOwnedRetirement(ctx, id)
+	v, e := r.store.LoadOwnedRetirement(ctx, id)
 	if e != nil {
 		return v, e
 	}
@@ -25,11 +21,7 @@ func (r *Runtime) LookupOwnedRetirementForRun(ctx context.Context, runID string)
 	if r == nil || ctx == nil || runID == "" {
 		return OwnedRetirementReceipt{}, ErrInvalidInput
 	}
-	s, ok := r.store.(PhysicalExecutionStore)
-	if !ok {
-		return OwnedRetirementReceipt{}, ErrExecutionRequired
-	}
-	v, e := s.LookupOwnedRetirementForRun(ctx, runID)
+	v, e := r.store.LookupOwnedRetirementForRun(ctx, runID)
 	if e != nil {
 		return v, e
 	}

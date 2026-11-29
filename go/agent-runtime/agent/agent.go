@@ -575,13 +575,7 @@ func NewRunner(dependencies Dependencies) (*Runner, error) {
 		return nil, errors.Join(ErrInvalidRequest, err)
 	}
 	var runExecution *RunExecution
-	if !dependencies.Runtime.SupportsExecution() || !dependencies.Runtime.SupportsPhysicalExecution() {
-		return nil, ErrInvalidRequest
-	}
 	if dependencies.RunExecution != nil {
-		if !dependencies.Runtime.SupportsExecution() {
-			return nil, ErrInvalidRequest
-		}
 		if !validRunExecution(*dependencies.RunExecution, execution) {
 			return nil, ErrInvalidRequest
 		}

@@ -15,7 +15,6 @@ var errLostCreateCommitResponse = errors.New("Create COMMIT succeeded, but respo
 
 type lostCreateResponseStore struct {
 	kernel.Store
-	kernel.ExecutionStore
 	lost bool
 }
 
@@ -37,7 +36,7 @@ func (store *lostCreateResponseStore) Create(ctx context.Context, record kernel.
 // Recovery reuses the newest authoritative revision.
 func TestNativeLostCreateResponseAndAdvancedRevisionRecoverByStableID(t *testing.T) {
 	base := memory.NewStore()
-	wrapped := &lostCreateResponseStore{Store: base, ExecutionStore: base}
+	wrapped := &lostCreateResponseStore{Store: base}
 	rt, err := kernel.New(kernel.Dependencies{Store: wrapped})
 	if err != nil {
 		t.Fatal(err)

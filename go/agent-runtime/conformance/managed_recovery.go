@@ -26,12 +26,6 @@ type ManagedRecoveryStoreFixture struct {
 }
 type managedStorePorts interface {
 	kernel.Store
-	kernel.ExecutionStore
-
-	kernel.PhysicalExecutionStore
-
-	kernel.ExecutionQuarantineStore
-	kernel.ManagedRecoveryStore
 }
 
 func RunManagedRecoveryStoreSuite(t *testing.T, factory func(*testing.T) ManagedRecoveryStoreFixture) {
@@ -174,7 +168,7 @@ func runManagedStoreLiveOwnerAndClaimCompetition(t *testing.T, factory func(*tes
 			admission := proof.OwnedAdmission(kernel.ExecutionAcquireRequest{RunID: f.source.Run.ID, OwnerID: "successor", LeaseDuration: time.Minute}, "successor-lease", "successor-grant")
 			if mode == "renew" {
 				f.backend.AdvanceTo(f.lease.ExpiresAt.Add(-time.Second))
-				renewed, e := f.backend.Peer.(kernel.ExecutionStore).RenewExecution(t.Context(), kernel.ExecutionRenewRequest{Lease: f.lease, LeaseDuration: time.Minute})
+				renewed, e := f.backend.Peer.RenewExecution(t.Context(), kernel.ExecutionRenewRequest{Lease: f.lease, LeaseDuration: time.Minute})
 				if e != nil {
 					t.Fatal(e)
 				}
@@ -226,7 +220,7 @@ func runManagedStoreParkedAuthorityGates(t *testing.T, factory func(*testing.T) 
 		}
 		managedStoreSame(t, f, enabled)
 	}
-	_, e = f.backend.Peer.(kernel.ExecutionStore).RenewExecution(t.Context(), kernel.ExecutionRenewRequest{Lease: oldLease, LeaseDuration: time.Minute})
+	_, e = f.backend.Peer.RenewExecution(t.Context(), kernel.ExecutionRenewRequest{Lease: oldLease, LeaseDuration: time.Minute})
 	check("old renew", e)
 	check("old check", f.store.CheckExecution(t.Context(), f.source.Run.ID, &oldLease))
 	check("old release", f.store.ReleaseExecution(t.Context(), oldLease))
@@ -415,7 +409,7 @@ func runManagedStoreCallbackEntry(t *testing.T, factory func(*testing.T) Managed
 	if e != nil || timed.SuccessorGrant != g || timed.SuccessorLease != l {
 		t.Fatalf("lost original admission: %v", e)
 	}
-	port := f.backend.Peer.(kernel.PhysicalExecutionStore)
+	port := f.backend.Peer
 	f.grant = g
 	foreign := f.source
 	foreign.EventHead++
@@ -437,7 +431,7 @@ func runManagedStoreCallbackEntry(t *testing.T, factory func(*testing.T) Managed
 	}
 	start := make(chan struct{})
 	results := make(chan entryResult, 2)
-	for _, contender := range []kernel.PhysicalExecutionStore{f.store, port} {
+	for _, contender := range []kernel.Store{f.store, port} {
 		go func() {
 			<-start
 			w, e := contender.CheckOwnedPhysicalEntry(t.Context(), g, l, f.source)
@@ -584,11 +578,7 @@ func runManagedStoreFinishClosesHistoricalTransfer(t *testing.T, factory func(*t
 func managedStoreReopenEqual(t *testing.T, f managedStoreFixture, want kernel.ManagedTransfer) {
 	t.Helper()
 	reopened := f.backend.Reopen()
-	store, ok := reopened.(kernel.ManagedRecoveryStore)
-	if !ok {
-		t.Fatal("reopen lost managed capability")
-	}
-	got, e := store.LoadManagedRecoveryByID(t.Context(), want.SafePoint.ID)
+	got, e := reopened.LoadManagedRecoveryByID(t.Context(), want.SafePoint.ID)
 	if e != nil || kernel.ManagedDigest(got) != kernel.ManagedDigest(want) {
 		t.Fatalf("reopen transfer/source/mode changed: %v", e)
 	}
@@ -599,7 +589,7 @@ func managedStoreReopenEqual(t *testing.T, f managedStoreFixture, want kernel.Ma
 	if want.Resolved() && !want.MatchesResult(actual) || !want.Resolved() && kernel.ManagedDigest(actual) != kernel.ManagedDigest(f.source) {
 		t.Fatal("reopen full aggregate changed")
 	}
-	authority, e := store.ManagedRecoveryAuthority(t.Context())
+	authority, e := reopened.ManagedRecoveryAuthority(t.Context())
 	if e != nil || authority != want.SafePoint.Host.KernelAuthority {
 		t.Fatal("reopen authority changed")
 	}

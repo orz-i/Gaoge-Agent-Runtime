@@ -9,5 +9,5 @@ func (s *ea1StartSettlementStore) LoadOwnedRetirement(ctx context.Context, id st
 	if s.mode == "P4" && s.finishCommits != 0 && s.original.ID == id {
 		return kernel.OwnedRetirementReceipt{}, s.fault
 	}
-	return s.PhysicalExecutionStore.LoadOwnedRetirement(ctx, id)
+	return s.Store.LoadOwnedRetirement(ctx, id)
 }

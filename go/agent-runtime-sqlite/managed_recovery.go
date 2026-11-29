@@ -12,8 +12,6 @@ import (
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
 )
 
-var _ kernel.ManagedRecoveryStore = (*Store)(nil)
-
 func sqliteManagedAuthority(ctx context.Context, q schemaQuery) (kernel.ManagedAuthority, error) {
 	var a kernel.ManagedAuthority
 	e := q.QueryRowContext(ctx, `SELECT namespace,generation,protocol_version FROM runtime_managed_authority WHERE authority_key=?`, "managed-recovery-authority/v1").Scan(&a.Namespace, &a.Generation, &a.Version)

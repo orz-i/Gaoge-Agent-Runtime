@@ -19,7 +19,7 @@ func TestNativeAgentCannotBypassRunQuarantine(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wrapped := &stealerOnCreateStore{Store: base, ExecutionStore: base}
+	wrapped := &stealerOnCreateStore{Store: base}
 	rt, err := kernel.New(kernel.Dependencies{Store: wrapped})
 	if err != nil {
 		t.Fatal(err)

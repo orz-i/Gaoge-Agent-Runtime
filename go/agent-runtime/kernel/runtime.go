@@ -148,16 +148,12 @@ func (runtime *Runtime) Create(ctx context.Context, request CreateRequest) (Snap
 	if runtime == nil || !validCreateRequest(request) || hasReservedApplyEvidence(request.Events) {
 		return Snapshot{}, ErrInvalidInput
 	}
-	if request.ExecutionRequired && !runtime.SupportsExecution() {
-		return Snapshot{}, ErrExecutionRequired
-	}
 	if request.ParentRunID != "" || request.LogicalParentRunID != "" {
 		if request.ParentRunID != "" && request.LogicalParentRunID != "" ||
 			request.ParentRunID == request.ID && request.ParentRunID != "" ||
 			request.LogicalParentRunID == request.ID && request.LogicalParentRunID != "" ||
 			strings.TrimSpace(request.ParentRunID) != request.ParentRunID ||
-			strings.TrimSpace(request.LogicalParentRunID) != request.LogicalParentRunID ||
-			!runtime.SupportsPhysicalExecution() {
+			strings.TrimSpace(request.LogicalParentRunID) != request.LogicalParentRunID {
 			return Snapshot{}, ErrExecutionRequired
 		}
 	}
@@ -185,7 +181,7 @@ func (runtime *Runtime) Create(ctx context.Context, request CreateRequest) (Snap
 		State: cloneJSON(request.State),
 	}
 	if request.Budget != nil {
-		if !request.Budget.Valid(runID) || runtime.BudgetStore() == nil || !runtime.SupportsPhysicalExecution() {
+		if !request.Budget.Valid(runID) || runtime.BudgetStore() == nil {
 			return Snapshot{}, ErrExecutionRequired
 		}
 		record.BudgetEnrollment = request.Budget

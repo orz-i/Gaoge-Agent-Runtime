@@ -10,8 +10,6 @@ import (
 	"gorm.io/gorm"
 )
 
-var _ kernel.ExecutionQuarantineStore = (*KernelStore)(nil)
-
 func validPGQuarantine(value kernel.ExecutionQuarantine) bool {
 	return value.RunID != "" && strings.TrimSpace(value.RunID) == value.RunID &&
 		value.Revision > 0 && value.Revision <= math.MaxInt64 &&

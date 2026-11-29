@@ -54,7 +54,7 @@ func toolDispatchDenial(t *testing.T, factory func(*testing.T) (kernel.Store, ke
 			const reservation = "tool:dispatch-denial-root:original-call"
 			limits := budget.Limits{MaxToolCalls: 2, MaxConcurrentRuns: 1}
 			cut := errors.New("native terminal commit interrupted")
-			fault := &ea1AgentReceiptFault{Store: base, LedgerStore: ledger, ExecutionStore: base.(kernel.ExecutionStore), ExecutionQuarantineStore: base.(kernel.ExecutionQuarantineStore), PhysicalExecutionStore: base.(kernel.PhysicalExecutionStore)}
+			fault := &ea1AgentReceiptFault{Store: base, LedgerStore: ledger}
 			store := &toolDispatchDenialStore{ea1AgentReceiptFault: fault}
 			cancelled := mode != "dispatch-write-before" && mode != "dispatch-write-ack" && mode != "actual-handler-error"
 			if cancelled {

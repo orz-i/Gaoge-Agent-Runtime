@@ -54,7 +54,7 @@ func (s *ea1ElectionStore) Create(ctx context.Context, r kernel.Record, e []kern
 // Standalone lease calls are counted separately from atomic physical admission.
 func (s *ea1ElectionStore) AcquireExecution(ctx context.Context, req kernel.ExecutionAcquireRequest) (kernel.ExecutionLease, error) {
 	s.acquireCalls++
-	lease, err := s.ExecutionStore.AcquireExecution(ctx, req)
+	lease, err := s.Store.AcquireExecution(ctx, req)
 	if err == nil {
 		s.acquired = lease
 	}
@@ -62,14 +62,14 @@ func (s *ea1ElectionStore) AcquireExecution(ctx context.Context, req kernel.Exec
 }
 func (s *ea1ElectionStore) ReleaseExecution(ctx context.Context, lease kernel.ExecutionLease) error {
 	s.releaseCalls++
-	return s.ExecutionStore.ReleaseExecution(ctx, lease)
+	return s.Store.ReleaseExecution(ctx, lease)
 }
 
 func (s *ea1ElectionStore) BeginPhysicalExecution(ctx context.Context, a kernel.PhysicalAdmission) (kernel.PhysicalAdmissionResult, error) {
 	if !a.Candidate().Grant.IsOwned() {
-		return s.PhysicalExecutionStore.BeginPhysicalExecution(ctx, a)
+		return s.Store.BeginPhysicalExecution(ctx, a)
 	}
-	v, e := s.PhysicalExecutionStore.BeginPhysicalExecution(ctx, a)
+	v, e := s.Store.BeginPhysicalExecution(ctx, a)
 	if e == nil && a.AcquiresLease() {
 		s.acquired = v.Lease
 		if s.afterAdmission != nil {
@@ -101,7 +101,7 @@ func (s *ea1ElectionStore) Commit(commitCtx context.Context, commitID string, co
 // consumption removes its internal replay record. Never mint or alter proof.
 
 func (s *ea1ElectionStore) CheckOwnedPhysicalEntry(ctx context.Context, g kernel.ChildExecutionGrant, l kernel.ExecutionLease, source kernel.Snapshot) (kernel.OwnedPhysicalEntryWindow, error) {
-	window, err := s.PhysicalExecutionStore.CheckOwnedPhysicalEntry(ctx, g, l, source)
+	window, err := s.Store.CheckOwnedPhysicalEntry(ctx, g, l, source)
 	if err == nil && s.afterEntry != nil {
 		s.afterEntry()
 	}
@@ -145,7 +145,7 @@ type ea1ElectionFixture struct {
 
 func ea1NewElection(t *testing.T, factory func(*testing.T) (kernel.Store, kernel.Store, func() kernel.Store), withTool bool) *ea1ElectionFixture {
 	backing, peer, reopen := factory(t)
-	fault := &ea1AgentReceiptFault{Store: backing, ExecutionStore: backing.(kernel.ExecutionStore), ExecutionQuarantineStore: backing.(kernel.ExecutionQuarantineStore), PhysicalExecutionStore: backing.(kernel.PhysicalExecutionStore), injected: errors.New("original physical receipt not committed")}
+	fault := &ea1AgentReceiptFault{Store: backing, injected: errors.New("original physical receipt not committed")}
 	f := &ea1ElectionFixture{t: t, store: &ea1ElectionStore{ea1AgentReceiptFault: fault}, peer: ea1StartRuntime(t, peer), peerStore: peer, reopen: reopen}
 	f.rt = ea1StartRuntime(t, f.store)
 	f.physical = &ea1ElectionPhysical{ea1StartSettlementPhysical: &ea1StartSettlementPhysical{rt: f.rt, tool: withTool}}
@@ -219,7 +219,7 @@ func (f *ea1ElectionFixture) compete(s kernel.Snapshot, g kernel.ChildExecutionG
 		t.Fatalf("Release escaped physical election: %v", e)
 	}
 	f.unchanged(s, g)
-	e = f.peerStore.(kernel.ExecutionStore).CheckExecution(ctx, s.Run.ID, &lease)
+	e = f.peerStore.CheckExecution(ctx, s.Run.ID, &lease)
 	if live && e != nil {
 		t.Fatalf("competitor revoked live original owner: %v", e)
 	}
@@ -389,7 +389,7 @@ func ea1AgentElectionEntry(t *testing.T, factory func(*testing.T) (kernel.Store,
 		if f.renewalFixture && !latest.ExpiresAt.After(f.store.acquired.ExpiresAt) {
 			t.Fatal("delayed Model receipt did not exercise actual native renewal")
 		}
-		ea1AwaitNativeExpiry(t, f.peerStore.(kernel.ExecutionStore), latest)
+		ea1AwaitNativeExpiry(t, f.peerStore, latest)
 		f.compete(before, g, false)
 		peer := f.runner(f.peer, "retry-after-expiry", false)
 		if entry == "start" {
@@ -463,7 +463,7 @@ func ea1AgentElectionRecovery(t *testing.T, factory func(*testing.T) (kernel.Sto
 	// The peer has its own Store/connection; observe its winning CAS through
 	// the same faithful port, not through a fabricated post-hoc receipt.
 	originalPeer := f.peerStore
-	peerObserver := &ea1ElectionStore{ea1AgentReceiptFault: &ea1AgentReceiptFault{Store: originalPeer, ExecutionStore: originalPeer.(kernel.ExecutionStore), ExecutionQuarantineStore: originalPeer.(kernel.ExecutionQuarantineStore), PhysicalExecutionStore: originalPeer.(kernel.PhysicalExecutionStore)}, receiptCommitted: observeReceipt}
+	peerObserver := &ea1ElectionStore{ea1AgentReceiptFault: &ea1AgentReceiptFault{Store: originalPeer}, receiptCommitted: observeReceipt}
 	f.peer = ea1StartRuntime(t, peerObserver)
 	available := mode != "unknown-ttl"
 	lookups := 0
@@ -529,7 +529,7 @@ func ea1AgentElectionRecovery(t *testing.T, factory func(*testing.T) (kernel.Sto
 			t.Fatalf("unknown recovery contract: %v", err)
 		}
 		f.unchanged(before, grant)
-		ea1AwaitNativeExpiry(t, f.peerStore.(kernel.ExecutionStore), f.store.renewals.latest(t, f.store.acquired))
+		ea1AwaitNativeExpiry(t, f.peerStore, f.store.renewals.latest(t, f.store.acquired))
 		f.compete(before, grant, false)
 		fresh := f.reopen()
 		freshRT := ea1StartRuntime(t, fresh)

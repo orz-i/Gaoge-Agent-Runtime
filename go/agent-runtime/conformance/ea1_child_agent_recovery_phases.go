@@ -58,7 +58,7 @@ func (s *ea1ChildRecoveryPhaseStore) RecordPhysicalCallbackReturn(ctx context.Co
 	if s.mode == "unmarked" {
 		return s.fault
 	}
-	e := s.PhysicalExecutionStore.RecordPhysicalCallbackReturn(ctx, g, rev, outcome, p)
+	e := s.Store.RecordPhysicalCallbackReturn(ctx, g, rev, outcome, p)
 	if e == nil {
 		s.marks++
 	}
@@ -71,7 +71,7 @@ func (s *ea1ChildRecoveryPhaseStore) FinishChildExecution(ctx context.Context, g
 	if s.mode == "marked" || s.mode == "P5" {
 		return s.fault
 	}
-	s.lastFinish = func() error { return s.PhysicalExecutionStore.FinishChildExecution(ctx, g, p) }
+	s.lastFinish = func() error { return s.Store.FinishChildExecution(ctx, g, p) }
 	e := s.lastFinish()
 	if e == nil {
 		s.finishes++
@@ -200,7 +200,7 @@ func ea1ChildRecoveryPhase(t *testing.T, factory func(*testing.T) (kernel.Store,
 				t.Fatal("pending native model should stop at knownSettlement, not Finish", e)
 			}
 			ea1ChildRecoveryPhaseControls(t, rt, current, parent, grandparent, g)
-			if e = backing.(kernel.ExecutionStore).CheckExecution(t.Context(), request.ID, &admission.acquired); e != nil {
+			if e = backing.CheckExecution(t.Context(), request.ID, &admission.acquired); e != nil {
 				t.Fatal("rejected recovery/control revoked original live native authority", e)
 			}
 			if len(physical.requests) != 0 || len(physical.toolRequests) != 0 {

@@ -109,7 +109,7 @@ func runEA1RootAgentAdmission(t *testing.T, factory func(*testing.T) (kernel.Sto
 		if e != nil || !runner.VerifyFrozenStartRequest(persisted, req) {
 			t.Fatalf("original immutable source missing: %v", e)
 		}
-		if e = peer.(kernel.ExecutionStore).CheckExecution(t.Context(), req.ID, &competitor); e != nil {
+		if e = peer.CheckExecution(t.Context(), req.ID, &competitor); e != nil {
 			t.Fatalf("failed Start revoked independent owner: %v", e)
 		}
 		changes := []struct {
@@ -140,7 +140,7 @@ func runEA1RootAgentAdmission(t *testing.T, factory func(*testing.T) (kernel.Sto
 			if m.calls.Load() != 0 {
 				t.Fatal("duplicate entered callbacks")
 			}
-			if e = peer.(kernel.ExecutionStore).CheckExecution(t.Context(), req.ID, &competitor); e != nil {
+			if e = peer.CheckExecution(t.Context(), req.ID, &competitor); e != nil {
 				t.Fatalf("duplicate changed independent owner: %v", e)
 			}
 		}
@@ -217,7 +217,7 @@ func runEA1RootAgentAdmission(t *testing.T, factory func(*testing.T) (kernel.Sto
 			if err != nil || grant.ExecutionOwnerID != original.OwnerID || grant.ExecutionLeaseID != original.LeaseID || grant.ExecutionEpoch != original.Epoch || grant.AdmissionOperation != string(plugin.RunResume) {
 				t.Fatalf("external original owner not bound: %v", err)
 			}
-			if e := peer.(kernel.ExecutionStore).CheckExecution(ctx, req.ID, &original); !errors.Is(e, kernel.ErrChildExecutionBusy) {
+			if e := peer.CheckExecution(ctx, req.ID, &original); !errors.Is(e, kernel.ErrChildExecutionBusy) {
 				return fmt.Errorf("original owned Grant failed to fence generic entry: %w", e)
 			}
 			return nil
@@ -366,7 +366,7 @@ func runEA1RootAgentAdmission(t *testing.T, factory func(*testing.T) (kernel.Sto
 				lease := wrapped.acquired
 				leaseOK := lease.RunID == req.ID && lease.OwnerID != "" && (automatic || lease.OwnerID == "original-owner") && lease.LeaseID != ""
 				checkEntry := func() bool {
-					err := peer.(kernel.ExecutionStore).CheckExecution(ctx, req.ID, &lease)
+					err := peer.CheckExecution(ctx, req.ID, &lease)
 					if entered {
 						return err == nil
 					}
@@ -478,10 +478,7 @@ func (m *ea1AdmissionModel) Generate(context.Context, model.Request) (model.Resp
 
 type ea1AgentAdmissionStore struct {
 	kernel.Store
-	kernel.ExecutionStore
 
-	kernel.ExecutionQuarantineStore
-	kernel.PhysicalExecutionStore
 	acquired       kernel.ExecutionLease
 	renewals       ea1LeaseRenewals
 	releaseCalls   int
@@ -497,20 +494,7 @@ type ea1AgentAdmissionStore struct {
 
 func ea1AgentAdmissionWrap(t *testing.T, s kernel.Store) *ea1AgentAdmissionStore {
 	t.Helper()
-	execution, ok := s.(kernel.ExecutionStore)
-	if !ok {
-		t.Fatal("missing authoritative ExecutionStore")
-	}
-
-	quarantine, ok := s.(kernel.ExecutionQuarantineStore)
-	if !ok {
-		t.Fatal("missing quarantine Store")
-	}
-	owned, ok := s.(kernel.PhysicalExecutionStore)
-	if !ok {
-		t.Fatal("missing owned physical Store")
-	}
-	return &ea1AgentAdmissionStore{PhysicalExecutionStore: owned, Store: s, ExecutionStore: execution, ExecutionQuarantineStore: quarantine}
+	return &ea1AgentAdmissionStore{Store: s}
 }
 func (s *ea1AgentAdmissionStore) Create(ctx context.Context, r kernel.Record, events []kernel.EventDraft) (kernel.Snapshot, error) {
 	v, e := s.Store.Create(ctx, r, events)
@@ -521,7 +505,7 @@ func (s *ea1AgentAdmissionStore) Create(ctx context.Context, r kernel.Record, ev
 }
 func (s *ea1AgentAdmissionStore) AcquireExecution(ctx context.Context, r kernel.ExecutionAcquireRequest) (kernel.ExecutionLease, error) {
 	s.acquireCalls++
-	l, e := s.ExecutionStore.AcquireExecution(ctx, r)
+	l, e := s.Store.AcquireExecution(ctx, r)
 	if e != nil {
 		return l, e
 	}
@@ -530,7 +514,7 @@ func (s *ea1AgentAdmissionStore) AcquireExecution(ctx context.Context, r kernel.
 }
 
 func (s *ea1AgentAdmissionStore) CheckOwnedPhysicalEntry(ctx context.Context, g kernel.ChildExecutionGrant, l kernel.ExecutionLease, source kernel.Snapshot) (kernel.OwnedPhysicalEntryWindow, error) {
-	window, err := s.PhysicalExecutionStore.CheckOwnedPhysicalEntry(ctx, g, l, source)
+	window, err := s.Store.CheckOwnedPhysicalEntry(ctx, g, l, source)
 	if err == nil && s.afterEntry != nil {
 		err = s.afterEntry(ctx)
 	}
@@ -540,14 +524,14 @@ func (s *ea1AgentAdmissionStore) CheckOwnedPhysicalEntry(ctx context.Context, g 
 func (s *ea1AgentAdmissionStore) BeginPhysicalExecution(ctx context.Context, a kernel.PhysicalAdmission) (kernel.PhysicalAdmissionResult, error) {
 	g := a.Candidate().Grant
 	if !g.IsOwned() {
-		return s.PhysicalExecutionStore.BeginPhysicalExecution(ctx, a)
+		return s.Store.BeginPhysicalExecution(ctx, a)
 	}
 	if s.beforeOwned != nil {
 		if e := s.beforeOwned(ctx, g); e != nil {
 			return kernel.PhysicalAdmissionResult{}, e
 		}
 	}
-	v, e := s.PhysicalExecutionStore.BeginPhysicalExecution(ctx, a)
+	v, e := s.Store.BeginPhysicalExecution(ctx, a)
 	if e == nil {
 		if a.AcquiresLease() {
 			s.acquired = v.Lease
@@ -565,12 +549,12 @@ func (s *ea1AgentAdmissionStore) BeginPhysicalExecution(ctx context.Context, a k
 
 func (s *ea1AgentAdmissionStore) ReleaseExecution(ctx context.Context, l kernel.ExecutionLease) error {
 	s.releaseCalls++
-	return s.ExecutionStore.ReleaseExecution(ctx, l)
+	return s.Store.ReleaseExecution(ctx, l)
 }
 
 func (s *ea1AgentAdmissionStore) RenewExecution(ctx context.Context, r kernel.ExecutionRenewRequest) (kernel.ExecutionLease, error) {
 	s.renewCalls++
-	renewed, err := s.ExecutionStore.RenewExecution(ctx, r)
+	renewed, err := s.Store.RenewExecution(ctx, r)
 	if err == nil {
 		s.renewals.record(r.Lease, renewed)
 	}

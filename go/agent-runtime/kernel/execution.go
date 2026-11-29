@@ -81,48 +81,18 @@ func PlanExecutionAcquire(run Run, current ExecutionLease, now time.Time, q Exec
 	return ExecutionLease{RunID: run.ID, OwnerID: strings.TrimSpace(q.OwnerID), LeaseID: token, Epoch: current.Epoch + 1, ExpiresAt: now.Add(ttl)}, nil
 }
 
-// ExecutionStore is an opt-in Stage 2 Store port. It is NOT folded into
-// Store so existing unleased six-state applications remain compatible.
-// Once a Run is claimed, Store.Apply MUST reject unfenced updates for that
-// Run, even after expiry/release, until a later explicit control port is
-// implemented. The fenced Apply checks epoch, owner, lease ID, expiry and
-// Run revision within the SAME authoritative transaction.
-type ExecutionStore interface {
-	AcquireExecution(context.Context, ExecutionAcquireRequest) (ExecutionLease, error)
-	RenewExecution(context.Context, ExecutionRenewRequest) (ExecutionLease, error)
-	ReleaseExecution(context.Context, ExecutionLease) error
-	// CheckExecution is a Store-time, pre-dispatch authorization check.
-	// nil token allows only a Run never claimed by execution fencing.
-	// It does not promise physical exactly-once effects after a check.
-	CheckExecution(context.Context, string, *ExecutionLease) error
-}
-
 // WithExecution returns a scoped Runtime bound to one exact lease.
 // It uses the same immutable Kernel dependencies, but normal Runtime.Apply
-// automatically routes to ExecutionStore.ApplyExecution.
+// automatically routes the commit through Store's fenced transaction.
 // A plain Runtime can still Load; it CANNOT mutate the claimed Run without
 // explicit execution authority.
 func (runtime *Runtime) WithExecution(lease ExecutionLease) (*Runtime, error) {
 	if runtime == nil || !validExecutionLease(lease) {
 		return nil, ErrInvalidInput
 	}
-	if _, ok := runtime.store.(ExecutionStore); !ok {
-		return nil, ErrExecutionRequired
-	}
 	bound := *runtime
 	bound.execution = &lease
 	return &bound, nil
-}
-
-// SupportsExecution reports whether the current Store can fence a direct
-// Run. A Runner opting into automatic execution must check this BEFORE
-// creating a Run to avoid leaving an unrecoverable orphan on a legacy Store.
-func (runtime *Runtime) SupportsExecution() bool {
-	if runtime == nil {
-		return false
-	}
-	_, ok := runtime.store.(ExecutionStore)
-	return ok
 }
 
 // AcquireExecution obtains a fenced execution segment using Store time.
@@ -130,11 +100,7 @@ func (runtime *Runtime) AcquireExecution(ctx context.Context, request ExecutionA
 	if runtime == nil || !validExecutionAcquireRequest(request) {
 		return ExecutionLease{}, ErrInvalidInput
 	}
-	store, ok := runtime.store.(ExecutionStore)
-	if !ok {
-		return ExecutionLease{}, ErrExecutionRequired
-	}
-	return store.AcquireExecution(ctx, request)
+	return runtime.store.AcquireExecution(ctx, request)
 }
 
 // RenewExecution keeps the bearer token stable. Expired segments cannot be revived.
@@ -142,11 +108,7 @@ func (runtime *Runtime) RenewExecution(ctx context.Context, request ExecutionRen
 	if runtime == nil || !validExecutionLease(request.Lease) || !validExecutionDuration(request.LeaseDuration) {
 		return ExecutionLease{}, ErrInvalidInput
 	}
-	store, ok := runtime.store.(ExecutionStore)
-	if !ok {
-		return ExecutionLease{}, ErrExecutionRequired
-	}
-	return store.RenewExecution(ctx, request)
+	return runtime.store.RenewExecution(ctx, request)
 }
 
 // ReleaseExecution relinquishes the segment; a new claim increments epoch.
@@ -154,11 +116,7 @@ func (runtime *Runtime) ReleaseExecution(ctx context.Context, lease ExecutionLea
 	if runtime == nil || !validExecutionLease(lease) {
 		return ErrInvalidInput
 	}
-	store, ok := runtime.store.(ExecutionStore)
-	if !ok {
-		return ErrExecutionRequired
-	}
-	return store.ReleaseExecution(ctx, lease)
+	return runtime.store.ReleaseExecution(ctx, lease)
 }
 
 const maxExecutionLeaseDuration = 24 * time.Hour
@@ -181,9 +139,8 @@ func (runtime *Runtime) validBoundRun(runID string) bool {
 }
 
 // RequireExecution validates current Store authority BEFORE a Feature
-// dispatches a Model or Tool. Legacy Stores stay compatible; a Store
-// advertising ExecutionStore must fail closed for fenced, unbound Runs.
-// Store CAS fencing remains independently enforced at commit.
+// dispatches a Model or Tool. Store CAS fencing remains independently
+// enforced at commit.
 func (runtime *Runtime) RequireExecution(ctx context.Context, runID string) error {
 	if runtime == nil || ctx == nil || strings.TrimSpace(runID) == "" {
 		return ErrInvalidInput
@@ -194,12 +151,5 @@ func (runtime *Runtime) RequireExecution(ctx context.Context, runID string) erro
 	if !runtime.validBoundRun(runID) {
 		return ErrExecutionConflict
 	}
-	store, ok := runtime.store.(ExecutionStore)
-	if !ok {
-		if runtime.execution != nil {
-			return ErrExecutionRequired
-		}
-		return nil
-	}
-	return store.CheckExecution(ctx, runID, runtime.execution)
+	return runtime.store.CheckExecution(ctx, runID, runtime.execution)
 }

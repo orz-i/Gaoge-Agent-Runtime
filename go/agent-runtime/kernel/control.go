@@ -252,12 +252,9 @@ func (runtime *Runtime) ApplyControl(ctx context.Context, runID string, expected
 	// error as no-effect: even a failed CAS response can be outcome-unknown.
 	snapshot, revoked, writeErr := runtime.store.Commit(ctx, runID, expectedRevision, next, ControlCommit(guard))
 	if guard.Kind == ControlCancel && errors.Is(writeErr, ErrChildExecutionBusy) {
-		if _, authorized := runtime.store.(PhysicalExecutionStore); authorized {
-			// Every PhysicalExecutionStore MUST attest this busy outcome was
-			// rejected BEFORE any CAS mutation; unlike a generic Store
-			// ErrConflict it is a source-specific no-effect proof.
-			return Snapshot{}, false, &controlChildBusyNoEffect{cause: writeErr}
-		}
+		// Store must reject a busy owner before any CAS mutation; unlike a
+		// generic ErrConflict this is a source-specific no-effect proof.
+		return Snapshot{}, false, &controlChildBusyNoEffect{cause: writeErr}
 	}
 	return snapshot, revoked, controlStoreOutcome(writeErr)
 }
