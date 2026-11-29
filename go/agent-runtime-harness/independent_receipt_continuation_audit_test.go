@@ -11,12 +11,14 @@ import (
 
 	harness "github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-harness"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
+	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/model"
 )
 
 func TestReauditVerifiedInteractionReconcileIdempotency(t *testing.T) {
 	runtime := newFeatureInvocationRuntime(t)
 	store := harness.NewMemoryStore()
-	agentFeature := &recordingInteractionAgent{loadingFeatureAgent: loadingFeatureAgent{runtime: runtime}}
+	agentModel := &recordingInteractionModel{}
+	agentFeature := newFeatureInvocationAgent(t, runtime, agentModel)
 	handler := &auditReadOnlyInteractionReconciler{}
 	handler.known.Store(true)
 	runner, err := harness.NewRunner(harness.Dependencies{Runtime: runtime, Agent: agentFeature, Store: store, Clock: featureInvocationClock{}, Interactions: handler})
@@ -68,35 +70,34 @@ func TestReauditVerifiedInteractionReconcileIdempotency(t *testing.T) {
 		t.Fatal(err)
 	}
 	first, firstErr := runner.ReconcileInteraction(t.Context(), tid, i.ID)
-	if firstErr != nil || first.Turn.Status != harness.TurnRunning || agentFeature.resumeCalls != 1 {
-		t.Fatalf("first verified continuation failed: err=%v turn=%s resumeCalls=%d", firstErr, first.Turn.Status, agentFeature.resumeCalls)
+	if firstErr != nil || first.Turn.Status != harness.TurnRunning || agentModel.calls != 1 {
+		t.Fatalf("first verified continuation failed: err=%v turn=%s modelCalls=%d", firstErr, first.Turn.Status, agentModel.calls)
 	}
 	_, secondErr := runner.ReconcileInteraction(t.Context(), tid, i.ID)
-	if !errors.Is(secondErr, harness.ErrInteractionOutcomeUnknown) || agentFeature.resumeCalls != 1 {
-		t.Fatalf("duplicate verified continuation was not fail-closed: err=%v resumeCalls=%d", secondErr, agentFeature.resumeCalls)
+	if !errors.Is(secondErr, harness.ErrInteractionOutcomeUnknown) || agentModel.calls != 1 {
+		t.Fatalf("duplicate verified continuation was not fail-closed: err=%v modelCalls=%d", secondErr, agentModel.calls)
 	}
 }
 
-type auditBlockingResumeAgent struct {
-	loadingFeatureAgent
+type auditBlockingModel struct {
 	entered chan struct{}
 	release chan struct{}
 	calls   atomic.Int32
 }
 
-func (a *auditBlockingResumeAgent) Resume(ctx context.Context, runID string, _ uint64) (kernel.Snapshot, error) {
+func (a *auditBlockingModel) Generate(context.Context, model.Request) (model.Response, error) {
 	a.calls.Add(1)
 	a.entered <- struct{}{}
 	<-a.release
-	return a.runtime.Load(ctx, runID)
+	return model.Response{Content: "continue", Continue: true}, nil
 }
 func TestReauditConcurrentVerifiedReconcileDoubleResumesRootAgent(t *testing.T) {
 	runtime := newFeatureInvocationRuntime(t)
 	store := harness.NewMemoryStore()
-	feature := &auditBlockingResumeAgent{loadingFeatureAgent: loadingFeatureAgent{runtime: runtime}, entered: make(chan struct{}, 2), release: make(chan struct{})}
+	feature := &auditBlockingModel{entered: make(chan struct{}, 2), release: make(chan struct{})}
 	handler := &auditReadOnlyInteractionReconciler{}
 	handler.known.Store(true)
-	runner, err := harness.NewRunner(harness.Dependencies{Runtime: runtime, Agent: feature, Store: store, Clock: featureInvocationClock{}, Interactions: handler})
+	runner, err := harness.NewRunner(harness.Dependencies{Runtime: runtime, Agent: newFeatureInvocationAgent(t, runtime, feature), Store: store, Clock: featureInvocationClock{}, Interactions: handler})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -183,7 +184,8 @@ func TestReauditLostContinuationClaimACKCannotReenterAgent(t *testing.T) {
 	runtime := newFeatureInvocationRuntime(t)
 	backing := harness.NewMemoryStore()
 	store := &auditLostContinuationClaimACK{Store: backing}
-	agentFeature := &recordingInteractionAgent{loadingFeatureAgent: loadingFeatureAgent{runtime: runtime}}
+	agentModel := &recordingInteractionModel{}
+	agentFeature := newFeatureInvocationAgent(t, runtime, agentModel)
 	handler := &auditReadOnlyInteractionReconciler{}
 	handler.known.Store(true)
 	runner, err := harness.NewRunner(harness.Dependencies{Runtime: runtime, Agent: agentFeature, Store: store, Clock: featureInvocationClock{}, Interactions: handler})
@@ -228,15 +230,15 @@ func TestReauditLostContinuationClaimACKCannotReenterAgent(t *testing.T) {
 	if _, err = runner.ReconcileInteraction(t.Context(), tid, interaction.ID); err == nil || !store.failed.Load() {
 		t.Fatalf("post-commit claim ACK fault was not injected: err=%v faulted=%v", err, store.failed.Load())
 	}
-	if agentFeature.resumeCalls != 0 {
-		t.Fatalf("continuation ran despite uncertain claim commit: calls=%d", agentFeature.resumeCalls)
+	if agentModel.calls != 0 {
+		t.Fatalf("continuation ran despite uncertain claim commit: calls=%d", agentModel.calls)
 	}
 	restarted, err := harness.NewRunner(harness.Dependencies{Runtime: runtime, Agent: agentFeature, Store: store, Clock: featureInvocationClock{}, Interactions: handler})
 	if err != nil {
 		t.Fatal(err)
 	}
 	_, err = restarted.ReconcileInteraction(t.Context(), tid, interaction.ID)
-	if !errors.Is(err, harness.ErrInteractionOutcomeUnknown) || agentFeature.resumeCalls != 0 {
-		t.Fatalf("ambiguous claim ACK triggered unsafe replay: err=%v calls=%d", err, agentFeature.resumeCalls)
+	if !errors.Is(err, harness.ErrInteractionOutcomeUnknown) || agentModel.calls != 0 {
+		t.Fatalf("ambiguous claim ACK triggered unsafe replay: err=%v calls=%d", err, agentModel.calls)
 	}
 }

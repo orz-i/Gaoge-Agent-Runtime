@@ -161,7 +161,8 @@ func newPR82HandoffFixture(t *testing.T, parentOptions ...agent.StartRequest) *p
 		t.Fatal(err)
 	}
 	counter := &pr82HandoffCounter{}
-	runner := &Runner{store: store, runtime: runtime, relations: relations, handoffs: counter, clock: pr82HandoffClock{}, delegationPolicy: allowDelegationTestPolicy{}}
+	native, _ := pr82NativeRunner(t, runtime)
+	runner := &Runner{store: store, runtime: runtime, agent: native, relations: relations, handoffs: counter, clock: pr82HandoffClock{}, delegationPolicy: allowDelegationTestPolicy{}}
 	return &pr82HandoffFixture{runner: runner, store: store, runtime: runtime, parent: root,
 		parentRun: run, turn: turn, startedItemID: started.ID, handoff: counter}
 }

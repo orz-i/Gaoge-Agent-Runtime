@@ -546,21 +546,26 @@ func TestAgentSessionRejectsExplicitHostSummaryDerivationBeforeAdmission(t *test
 	assertWorkingStateTurnAbsent(t, store, options.Session.HostThread, "forged")
 }
 
-type rootSummaryDifferentStarter struct {
-	*agent.Runner
-	actual *agent.WorkingStateSummaryPolicy
-}
-
-func (s rootSummaryDifferentStarter) StartRun(ctx context.Context, request agent.StartRequest) (kernel.Snapshot, error) {
-	request.WorkingStateSummary = agent.CloneWorkingStateSummaryPolicy(s.actual)
-	return s.PrepareRun(ctx, request)
-}
-
 func TestRootSummaryPolicyMatchesOriginalConfigBeforeProjectionAndResume(t *testing.T) {
 	for _, mode := range []string{"dropped", "added", "widened"} {
 		t.Run(mode, func(t *testing.T) {
 			runs, store, client := memory.NewStore(), harness.NewMemoryStore(), &summarySessionModel{}
 			options := agentSessionOptions(t, runs, store, client)
+			original, actual := summaryTestPolicy(), summaryTestPolicy()
+			switch mode {
+			case "dropped":
+				actual = nil
+			case "added":
+				original = nil
+			case "widened":
+				actual.MaxInputTokens++
+			}
+			cut := &rootPolicyCreateCutStore{Store: runs, policy: map[string]any{"workingStateSummary": actual}}
+			cutRuntime, err := kernel.New(kernel.Dependencies{Store: cut})
+			if err != nil {
+				t.Fatal(err)
+			}
+			options.Runtime = cutRuntime
 			manager := runtimecontext.NewManager(runtimecontext.Dependencies{})
 			bounded, err := harness.NewBoundedContextAdapter(store, manager, options.Context.ResolveWindow, nil)
 			if err != nil {
@@ -574,16 +579,7 @@ func TestRootSummaryPolicyMatchesOriginalConfigBeforeProjectionAndResume(t *test
 			if err != nil {
 				t.Fatal(err)
 			}
-			original, actual := summaryTestPolicy(), summaryTestPolicy()
-			switch mode {
-			case "dropped":
-				actual = nil
-			case "added":
-				original = nil
-			case "widened":
-				actual.MaxInputTokens++
-			}
-			host, err := harness.NewRunner(harness.Dependencies{Runtime: options.Runtime, Agent: rootSummaryDifferentStarter{Runner: loop, actual: actual}, Store: store, Context: manager})
+			host, err := harness.NewRunner(harness.Dependencies{Runtime: options.Runtime, Agent: loop, Store: store, Context: manager})
 			if err != nil {
 				t.Fatal(err)
 			}

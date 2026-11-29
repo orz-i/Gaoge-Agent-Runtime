@@ -18,8 +18,7 @@ func (r *Runner) VerifyExternalToolControlScope(ctx context.Context, turnID, tar
 		return ErrInvalidRequest
 	}
 	native, ok := r.cancellation.(*kernel.Runtime)
-	original, firstParty := r.agent.(*agent.Runner)
-	if !ok || native != r.runtime || !firstParty || !original.ObservesKernelRuntime(r.runtime) {
+	if !ok || native != r.runtime {
 		return ErrRuntimeCancellationUnverified
 	}
 	turn, err := r.store.GetTurn(ctx, turnID)
@@ -64,8 +63,8 @@ func (r *Runner) VerifyExternalToolControlScope(ctx context.Context, turnID, tar
 
 func (r *Runner) externalToolDelegationParent(ctx context.Context, owner Invocation, s kernel.Snapshot) (string, error) {
 	coordinator, ok := r.handoffs.(*handoff.Coordinator)
-	original, local := r.agent.(*agent.Runner)
-	if !ok || !local || r.relationReader == nil || !isHandoffDelegationInvocation(owner) {
+	original := r.agent
+	if !ok || r.relationReader == nil || !isHandoffDelegationInvocation(owner) {
 		return "", ErrRuntimeCancellationUnverified
 	}
 	d, parent, err := r.localHandoffCancellationAuthority(ctx, owner, s)

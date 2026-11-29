@@ -11,7 +11,8 @@ import (
 func TestIndependentVerifiedInteractionReceiptResumesRunningAgentTurn(t *testing.T) {
 	runtime := newFeatureInvocationRuntime(t)
 	store := harness.NewMemoryStore()
-	agentFeature := &recordingInteractionAgent{loadingFeatureAgent: loadingFeatureAgent{runtime: runtime}}
+	agentModel := &recordingInteractionModel{}
+	agentFeature := newFeatureInvocationAgent(t, runtime, agentModel)
 	handler := &auditReadOnlyInteractionReconciler{}
 	handler.known.Store(true)
 	runner, err := harness.NewRunner(harness.Dependencies{Runtime: runtime, Agent: agentFeature, Store: store, Clock: featureInvocationClock{}, Interactions: handler})
@@ -66,7 +67,7 @@ func TestIndependentVerifiedInteractionReceiptResumesRunningAgentTurn(t *testing
 	if err != nil {
 		t.Fatalf("reconcile verified host success: %v", err)
 	}
-	if agentFeature.resumeCalls == 0 {
+	if agentModel.calls != 1 {
 		t.Fatalf("REPRO: ReconcileInteraction returned success without resuming verified Agent callback; turn=%s rootInvocation=%s", snapshot.Turn.Status, snapshot.Invocations[0].Status)
 	}
 }

@@ -13,8 +13,8 @@ import (
 // effect. Native creation (including a negative decision) and control own
 // their identity in the Runtime; absence is never a terminal receipt.
 func (r *Runner) needsHostCancellation(ctx context.Context, turn Turn, runID string) (bool, error) {
-	native, ok := r.agent.(*agent.Runner)
-	if !ok || !native.ObservesKernelRuntime(r.runtime) || r.cancellation != r.runtime || r.interactions != nil {
+	native := r.agent
+	if r.cancellation != r.runtime || r.interactions != nil {
 		return true, nil
 	}
 	owners, targets, affected, err := r.collectCancellationScope(ctx, turn, runID)

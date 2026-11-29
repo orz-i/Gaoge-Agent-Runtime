@@ -1,8 +1,10 @@
 package harness
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
+	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/model"
 	"testing"
 	"time"
 
@@ -102,19 +104,16 @@ func TestRootRetryRequestIDUsesFrozenAttemptDerivation(t *testing.T) {
 			if tc.wrong {
 				requestID = "foreign-retry-request"
 			}
-			physical, err := runner.runtime.Create(t.Context(), kernel.CreateRequest{
-				ID: second.ExecutionRefID, Kind: agent.RunKind, Actor: actor, Thread: thread,
-				RequestID: requestID, Goal: "answer", State: json.RawMessage(`{}`),
-			})
+			native, err := agent.NewRunner(agent.Dependencies{Runtime: runner.runtime, Model: rootAuditModelFunc(func(context.Context, model.Request) (model.Response, error) {
+				return model.Response{Content: "retried-answer"}, nil
+			})})
 			if err != nil {
 				t.Fatal(err)
 			}
-			_, err = runner.runtime.Apply(t.Context(), physical.Run.ID, physical.Run.Revision, kernel.Mutation{
-				Status: kernel.RunStatusCompleted, State: physical.State,
-				Result: &kernel.Result{ContentType: "text/plain", Content: json.RawMessage(`"retried-answer"`)},
-			})
-			if err != nil {
-				t.Fatal(err)
+			runner.agent = native
+			physical, err := native.StartRun(t.Context(), agent.StartRequest{ID: second.ExecutionRefID, Actor: actor, Thread: thread, RequestID: requestID, Goal: "answer"})
+			if err != nil || physical.Run.Status != kernel.RunStatusCompleted {
+				t.Fatalf("native fixture: %+v %v", physical.Run, err)
 			}
 			observed, refreshErr := runner.Refresh(t.Context(), turn.ID)
 			current, err := store.GetTurn(t.Context(), turn.ID)

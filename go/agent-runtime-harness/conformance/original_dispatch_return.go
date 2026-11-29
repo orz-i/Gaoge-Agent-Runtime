@@ -19,7 +19,6 @@ import (
 type dispatchReturnInterrupted struct{}
 
 // A reopened Host wrapper must not erase persisted native execution authority.
-type wrappedReturnAgent struct{ *agent.Runner }
 
 type returnedDispatchKernelCut struct {
 	noEntryKernelPorts
@@ -421,7 +420,9 @@ func exerciseOriginalDispatchReturn(t *testing.T, factory func(*testing.T) (kern
 	backing, host = reopen()
 	r, rt, native := makeRunner(backing, host)
 	if phase != "approval" && cut == "return-before" {
-		wrapped, err := harness.NewRunner(harness.Dependencies{Runtime: rt, Agent: &wrappedReturnAgent{native}, Store: host, Catalog: reg})
+		// An alternate root implementation cannot be composed. The actual
+		// same-Run native handle must not bypass the original retirement.
+		wrapped, err := harness.NewRunner(harness.Dependencies{Runtime: rt, Agent: native, Store: host, Catalog: reg})
 		if err != nil {
 			t.Fatal(err)
 		}

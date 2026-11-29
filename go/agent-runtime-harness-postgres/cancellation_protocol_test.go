@@ -21,10 +21,6 @@ import (
 
 var errProtocolUnknown = errors.New("original Host operation dispatched, receipt unknown")
 
-// These tests deliberately exercise opaque Host dispatch, not a native
-// selected Run or an independently metered first-party Agent.
-type hostProtocolAgent struct{ *agent.Runner }
-
 type protocolFixture struct {
 	r           *harness.Runner
 	store       generationStore
@@ -321,11 +317,6 @@ func (s *protocolCut) hostProtocolFixture() bool { return s.hostProtocol }
 
 func (s *protocolCut) setGenerationRelations(r *runrelation.Registry) { s.relations = r }
 func (s *protocolCut) AppendItem(ctx context.Context, item harness.Item) (harness.Item, bool, error) {
-	if s.stopStart && !s.startHit && item.ParentItemID == harness.ExecutionDispatchParentItemID {
-		s.startHit = true
-		s.runID = item.RunID
-		return harness.Item{}, false, errCancellationPhaseCut
-	}
 	var task harness.Subtask
 	if item.Kind == harness.ItemSubtask {
 		_ = json.Unmarshal(item.Payload, &task)
@@ -343,6 +334,12 @@ func (s *protocolCut) AppendItem(ctx context.Context, item harness.Item) (harnes
 		return harness.Item{}, false, errCancellationPhaseCut
 	}
 	saved, fresh, err := s.generationStore.AppendItem(ctx, item)
+	// The child selection is durable, but native Create has not started.
+	if err == nil && s.stopStart && !s.startHit && item.Kind == harness.ItemAgentInvocation &&
+		item.Status == harness.ItemStarted && item.ParentItemID != "" {
+		s.startHit, s.runID = true, item.RunID
+		return harness.Item{}, false, errCancellationPhaseCut
+	}
 	if err == nil && s.stopRoot && !s.startHit && item.Kind == harness.ItemAgentInvocation &&
 		item.Status == harness.ItemStarted && item.ParentItemID == "" {
 		s.startHit, s.runID = true, item.RunID
@@ -567,7 +564,7 @@ func TestCancellationProtocolPreparedHandoffNoDispatchRecoversBothControls(t *te
 	for _, backend := range generationBackends {
 		for _, entry := range []string{"invocation", "subtask"} {
 			t.Run(backend+"/"+entry, func(t *testing.T) {
-				cut := &protocolCut{phase: "intent-ack-loss"}
+				cut := &protocolCut{phase: "creation-ack-loss"}
 				f := newProtocolFixture(t, backend, cut)
 				cut.stopStart = true
 				if _, err := f.r.Delegate(t.Context(), f.started.Turn.ID, harness.DelegateRequest{MemberID: "researcher", Goal: "admitted but not dispatched"}); !errors.Is(err, errCancellationPhaseCut) || !cut.startHit {
@@ -594,6 +591,9 @@ func TestCancellationProtocolPreparedHandoffNoDispatchRecoversBothControls(t *te
 					}
 					_, e := f.r.CancelSubtask(t.Context(), f.started.Turn.ID, payload.DelegationID, "stop no-dispatch child")
 					return e
+				}
+				if _, err = f.runtime.Load(t.Context(), cut.runID); !errors.Is(err, kernel.ErrNotFound) {
+					t.Fatalf("pre-Create cut unexpectedly created child: %v", err)
 				}
 				cut.armed = true
 				if err = operate(); !errors.Is(err, errCancellationPhaseCut) {

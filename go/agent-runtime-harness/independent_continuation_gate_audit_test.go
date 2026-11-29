@@ -13,7 +13,8 @@ func TestNewIndependentCommittedContinuationClaimDoesNotReportSuccessWithoutRunt
 	runtime := newFeatureInvocationRuntime(t)
 	backing := harness.NewMemoryStore()
 	store := &auditLostContinuationClaimACK{Store: backing}
-	agentFeature := &recordingInteractionAgent{loadingFeatureAgent: loadingFeatureAgent{runtime: runtime}}
+	agentModel := &recordingInteractionModel{}
+	agentFeature := newFeatureInvocationAgent(t, runtime, agentModel)
 	handler := &auditReadOnlyInteractionReconciler{}
 	handler.known.Store(true)
 	runner, err := harness.NewRunner(harness.Dependencies{Runtime: runtime, Agent: agentFeature, Store: store, Clock: featureInvocationClock{}, Interactions: handler})
@@ -68,7 +69,7 @@ func TestNewIndependentCommittedContinuationClaimDoesNotReportSuccessWithoutRunt
 	if loadErr != nil {
 		t.Fatal(loadErr)
 	}
-	if !errors.Is(replayErr, harness.ErrInteractionOutcomeUnknown) || runAfter.Run.Revision != runBefore.Run.Revision || agentFeature.resumeCalls != 0 {
+	if !errors.Is(replayErr, harness.ErrInteractionOutcomeUnknown) || runAfter.Run.Revision != runBefore.Run.Revision || agentModel.calls != 0 {
 		t.Fatalf("REPRO: replay returned success while committed claim never entered Agent.Resume: turn=%s invocation=%s runtimeRevision=%d", replayed.Turn.Status, replayed.Invocations[0].Status, runAfter.Run.Revision)
 	}
 }
@@ -76,7 +77,8 @@ func TestNewIndependentVerifiedClaimBypassedByResumeTurn(t *testing.T) {
 	runtime := newFeatureInvocationRuntime(t)
 	backing := harness.NewMemoryStore()
 	store := &auditLostContinuationClaimACK{Store: backing}
-	agentFeature := &recordingInteractionAgent{loadingFeatureAgent: loadingFeatureAgent{runtime: runtime}}
+	agentModel := &recordingInteractionModel{}
+	agentFeature := newFeatureInvocationAgent(t, runtime, agentModel)
 	handler := &auditReadOnlyInteractionReconciler{}
 	handler.known.Store(true)
 	runner, err := harness.NewRunner(harness.Dependencies{Runtime: runtime, Agent: agentFeature, Store: store, Clock: featureInvocationClock{}, Interactions: handler})
@@ -123,7 +125,7 @@ func TestNewIndependentVerifiedClaimBypassedByResumeTurn(t *testing.T) {
 		t.Fatalf("must lose claim ACK after committing it: err=%v faulted=%v", err, store.failed.Load())
 	}
 	resumed, resumeErr := runner.ResumeTurn(t.Context(), tid)
-	if agentFeature.resumeCalls != 0 || !errors.Is(resumeErr, harness.ErrInteractionOutcomeUnknown) {
-		t.Fatalf("REPRO: ResumeTurn dispatched Agent.Resume after committed continuation claim, bypassing single-dispatch guard: calls=%d err=%v turn=%s", agentFeature.resumeCalls, resumeErr, resumed.Turn.Status)
+	if agentModel.calls != 0 || !errors.Is(resumeErr, harness.ErrInteractionOutcomeUnknown) {
+		t.Fatalf("REPRO: ResumeTurn dispatched Model after committed continuation claim, bypassing single-dispatch guard: calls=%d err=%v turn=%s", agentModel.calls, resumeErr, resumed.Turn.Status)
 	}
 }

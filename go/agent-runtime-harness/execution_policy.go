@@ -57,15 +57,13 @@ func (runner *Runner) resolveConfigExecutionPolicy(value ConfigSnapshot) (Config
 		return ConfigSnapshot{}, ErrInvalidRequest
 	}
 	if value.WorkingStateSummary != nil {
-		native, ok := runner.agent.(interface{ SupportsContextSummary() bool })
-		if !ok || !native.SupportsContextSummary() ||
+		if !runner.agent.SupportsContextSummary() ||
 			value.MaxModelOutputTokens <= 0 || agent.ValidateWorkingStateSummaryPolicy(value.WorkingStateSummary) != nil {
 			return ConfigSnapshot{}, ErrInvalidRequest
 		}
 		if runner.budgets != nil {
 			adapter, err := runner.budgets.Adapter()
-			loop, ok := runner.agent.(*agent.Runner)
-			if err != nil || !ok || !loop.UsesBudgetedContextSummary(adapter) {
+			if err != nil || !runner.agent.UsesBudgetedContextSummary(adapter) {
 				return ConfigSnapshot{}, ErrInvalidRequest
 			}
 		}

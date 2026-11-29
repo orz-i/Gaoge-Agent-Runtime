@@ -23,10 +23,10 @@ func (runner *Runner) standardRemoteCoordinator() *handoff.Coordinator {
 // physical grant: the Agent still requires the persisted exact callback
 // return and the original child/ledger receipt before any consumption.
 func (runner *Runner) standardDelegationReceiptOwner() *agent.Runner {
-	original, ok := runner.agent.(*agent.Runner)
+	original := runner.agent
 	coordinator, bound := runner.handoffs.(*handoff.Coordinator)
 	native, local := runner.cancellation.(*kernel.Runtime)
-	if !ok || !bound || !local || native != runner.runtime || !original.ObservesKernelRuntime(runner.runtime) {
+	if !bound || !local || native != runner.runtime {
 		return nil
 	}
 	if coordinator.LocalAgent(runner.runtime) == original {

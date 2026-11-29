@@ -1,7 +1,9 @@
 package harness_test
 
 import (
+	"context"
 	"encoding/json"
+	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/model"
 	"testing"
 
 	harness "github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-harness"
@@ -17,7 +19,8 @@ func TestIndependentTerminalRefreshWaitsForConfirmedContinuation(t *testing.T) {
 	runtime := newFeatureInvocationRuntime(t)
 	backing := harness.NewMemoryStore()
 	store := &auditLostContinuationClaimACK{Store: backing}
-	agentFeature := &recordingInteractionAgent{loadingFeatureAgent: loadingFeatureAgent{runtime: runtime}}
+	agentModel := &recordingInteractionModel{}
+	agentFeature := newFeatureInvocationAgent(t, runtime, agentModel)
 	handler := &auditReadOnlyInteractionReconciler{}
 	handler.known.Store(true)
 	runner, err := harness.NewRunner(harness.Dependencies{
@@ -74,12 +77,12 @@ func TestIndependentTerminalRefreshWaitsForConfirmedContinuation(t *testing.T) {
 	if loadErr != nil {
 		t.Fatal(loadErr)
 	}
-	_, mutationErr := runtime.Apply(t.Context(), inv.ExecutionRefID, baseline.Run.Revision, kernel.Mutation{
-		Status: kernel.RunStatusCompleted, State: baseline.State,
-		Result: &kernel.Result{ContentType: "application/json", Content: json.RawMessage(`{"done":true}`)},
-	})
-	if mutationErr != nil {
-		t.Fatal(mutationErr)
+	independent := newFeatureInvocationAgent(t, runtime, resumeTurnModelFunc(func(context.Context, model.Request) (model.Response, error) {
+		return model.Response{Content: "independent result"}, nil
+	}))
+	committed, mutationErr := independent.Resume(t.Context(), inv.ExecutionRefID, baseline.Run.Revision)
+	if mutationErr != nil || committed.Run.Status != kernel.RunStatusCompleted {
+		t.Fatalf("native completion: %+v %v", committed.Run, mutationErr)
 	}
 	refreshed, refreshErr := runner.Refresh(t.Context(), tid)
 	if refreshErr == nil && refreshed.Turn.Status == harness.TurnCompleted {
@@ -92,7 +95,7 @@ func TestIndependentTerminalRefreshWaitsForConfirmedContinuation(t *testing.T) {
 	if persisted.Status == harness.TurnCompleted {
 		t.Fatal("in-flight physical continuation was terminalized by read-only Refresh")
 	}
-	if agentFeature.resumeCalls != 0 {
-		t.Fatalf("independent Refresh reentered physical Agent.Resume %d times", agentFeature.resumeCalls)
+	if agentModel.calls != 0 {
+		t.Fatalf("independent Refresh reentered physical Model %d times", agentModel.calls)
 	}
 }

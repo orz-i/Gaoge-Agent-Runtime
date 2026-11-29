@@ -13,9 +13,9 @@ import (
 // Only opaque routes can still need the independent Host dispatch receipt.
 func (runner *Runner) recoverReturnedChildDispatches(ctx context.Context, turn Turn, final ...bool) error {
 	terminal := len(final) == 1 && final[0]
-	native, ok := runner.agent.(*agent.Runner)
+	native := runner.agent
 	coordinator, bound := runner.handoffs.(*handoff.Coordinator)
-	nativeOwner := ok && native.ObservesKernelRuntime(runner.runtime)
+	nativeOwner := native != nil
 	if !bound || !nativeOwner && !terminal || terminal && !coordinator.ObservesLocalKernelRunner(runner.runtime) {
 		return nil
 	}

@@ -8,32 +8,25 @@ import (
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/agent"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/handoff"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
+	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/model"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/plugin"
 )
 
-// A delegated child is owned by the Handoff route, not by a generic Agent
-// capability. The latter must never acquire an execution grant on Retry.
-type pr82UnexpectedNativeAgent struct {
-	runtime *kernel.Runtime
-	starts  int
-	resumes int
-}
+// Count actual native Model effects rather than an alternate Agent executor.
+type pr82UnexpectedNativeModel struct{ calls int }
 
-func (starter *pr82UnexpectedNativeAgent) StartRun(ctx context.Context, request agent.StartRequest) (kernel.Snapshot, error) {
-	starter.starts++
-	return starter.runtime.Create(ctx, kernel.CreateRequest{
-		ID: request.ID, Kind: agent.RunKind, Actor: request.Actor, Thread: request.Thread,
-		RequestID: request.RequestID, Goal: request.Goal, State: []byte("{}"),
-	})
+func (m *pr82UnexpectedNativeModel) Generate(context.Context, model.Request) (model.Response, error) {
+	m.calls++
+	return model.Response{Content: "unexpected physical effect"}, nil
 }
-
-func (*pr82UnexpectedNativeAgent) ResolveApproval(context.Context, string, uint64, plugin.ApprovalResponse) (kernel.Snapshot, error) {
-	return kernel.Snapshot{}, ErrInvalidRequest
-}
-
-func (starter *pr82UnexpectedNativeAgent) Resume(ctx context.Context, runID string, _ uint64) (kernel.Snapshot, error) {
-	starter.resumes++
-	return starter.runtime.Load(ctx, runID)
+func pr82NativeRunner(t *testing.T, rt *kernel.Runtime) (*agent.Runner, *pr82UnexpectedNativeModel) {
+	t.Helper()
+	m := &pr82UnexpectedNativeModel{}
+	r, e := agent.NewRunner(agent.Dependencies{Runtime: rt, Model: m})
+	if e != nil {
+		t.Fatal(e)
+	}
+	return r, m
 }
 
 func TestPR82HandoffRetryCannotRotateOrStartNativeAgent(t *testing.T) {
@@ -56,7 +49,7 @@ func TestPR82HandoffRetryCannotRotateOrStartNativeAgent(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			local := &pr82UnexpectedNativeAgent{runtime: f.runtime}
+			local, physical := pr82NativeRunner(t, f.runtime)
 			f.runner.agent = local
 			_, err = f.runner.RetryInvocation(t.Context(), child.ID)
 			if !errors.Is(err, ErrConflict) {
@@ -69,8 +62,8 @@ func TestPR82HandoffRetryCannotRotateOrStartNativeAgent(t *testing.T) {
 			if after.Attempt != child.Attempt || after.ExecutionRefID != child.ExecutionRefID || after.Revision != child.Revision {
 				t.Errorf("Handoff retry rotated frozen child identity: before=%+v after=%+v", child, after)
 			}
-			if local.starts != 0 || f.handoff.calls != 0 {
-				t.Errorf("Handoff retry started a new physical execution: native=%d, handoff=%d", local.starts, f.handoff.calls)
+			if physical.calls != 0 || f.handoff.calls != 0 {
+				t.Errorf("Handoff retry started a new physical execution: native=%d, handoff=%d", physical.calls, f.handoff.calls)
 			}
 			items, listErr := f.store.ListItems(t.Context(), f.turn.ID, 0, 500)
 			if listErr != nil || PendingExecutionDispatch(items, "") {
@@ -137,11 +130,11 @@ func TestPR82HandoffInternalContinuationNeverResumesNativeAgent(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			local := &pr82UnexpectedNativeAgent{runtime: f.runtime}
+			local, physical := pr82NativeRunner(t, f.runtime)
 			f.runner.agent = local
 			_, err = f.runner.resumeInvocationExecution(t.Context(), child, remote.Run.Revision)
-			if !errors.Is(err, ErrInvalidRequest) || local.resumes != 0 {
-				t.Errorf("routed Handoff child invoked native Agent continuation: err=%v resumes=%d", err, local.resumes)
+			if !errors.Is(err, ErrInvalidRequest) || physical.calls != 0 {
+				t.Errorf("routed Handoff child invoked native Agent continuation: err=%v resumes=%d", err, physical.calls)
 			}
 			items, listErr := f.store.ListItems(t.Context(), f.turn.ID, 0, 500)
 			if listErr != nil || PendingExecutionDispatch(items, "") {

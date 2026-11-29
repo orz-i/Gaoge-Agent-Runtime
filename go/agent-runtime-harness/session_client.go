@@ -381,7 +381,7 @@ func (session *SessionClient) CancelSubtask(ctx context.Context, turnID, taskID,
 // selected Attempt, which has no Run yet.
 func (session *SessionClient) protectiveRunner(ctx context.Context, turnID string) (*Runner, error) {
 	runner := session.runner
-	if _, native := runner.agent.(*agent.Runner); !native || runner.budgets != nil || runner.runtime.BudgetStore() == nil {
+	if runner.budgets != nil || runner.runtime.BudgetStore() == nil {
 		return runner, nil
 	}
 	authority, err := NewBudgetAuthority(BudgetAuthorityDependencies{

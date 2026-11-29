@@ -8,6 +8,7 @@ import (
 
 	harness "github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-harness"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
+	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/model"
 )
 
 func TestResolveInteractionValidatesBeforeDurableResolution(t *testing.T) {
@@ -119,7 +120,7 @@ type interactionResumeFixture struct {
 	turnID  string
 	parent  string
 	handler *recordingInteractionResponseHandler
-	agent   *recordingInteractionAgent
+	model   *recordingInteractionModel
 }
 
 func newInteractionResumeFixture(t *testing.T) interactionResumeFixture {
@@ -127,7 +128,8 @@ func newInteractionResumeFixture(t *testing.T) interactionResumeFixture {
 	runtime := newFeatureInvocationRuntime(t)
 	store := harness.NewMemoryStore()
 	handler := &recordingInteractionResponseHandler{failures: 1}
-	agentFeature := &recordingInteractionAgent{loadingFeatureAgent: loadingFeatureAgent{runtime: runtime}}
+	agentModel := &recordingInteractionModel{}
+	agentFeature := newFeatureInvocationAgent(t, runtime, agentModel)
 	runner, err := harness.NewRunner(harness.Dependencies{Runtime: runtime, Agent: agentFeature, Store: store, Clock: featureInvocationClock{}, Interactions: handler})
 	if err != nil {
 		t.Fatal(err)
@@ -147,7 +149,7 @@ func newInteractionResumeFixture(t *testing.T) interactionResumeFixture {
 	thread := kernel.ThreadRef{Kind: testThreadKind, ID: hostThread.ID}
 	seedFeatureInvocationEnvelope(t, store, sessionID, turnID, hostThread, hostTurn, actor, now)
 	_, parentItemID := seedFeatureInvocationParent(t, runtime, store, turnID, actor, thread, now)
-	return interactionResumeFixture{runner: runner, turnID: turnID, parent: parentItemID, handler: handler, agent: agentFeature}
+	return interactionResumeFixture{runner: runner, turnID: turnID, parent: parentItemID, handler: handler, model: agentModel}
 }
 func requestHandledInteraction(t *testing.T, fixture interactionResumeFixture) harness.Interaction {
 	t.Helper()
@@ -164,8 +166,8 @@ func assertHandlerFailureKeepsOwnerWaiting(t *testing.T, fixture interactionResu
 		t.Fatalf("first application handler error = %v", err)
 	}
 	paused, err := fixture.runner.Load(t.Context(), fixture.turnID)
-	if err != nil || paused.Turn.Status != harness.TurnWaitingInput || invocationByID(t, paused, featureParentInvocationID(fixture.turnID)).Status != harness.InvocationWaitingInput || interactionByKey(t, paused, "handled-choice").Status != harness.InteractionResolved || fixture.agent.resumeCalls != 0 {
-		t.Fatalf("proven no-effect failure failed to release claim safely: turn=%s invocation=%s calls=%d err=%v", paused.Turn.Status, invocationByID(t, paused, featureParentInvocationID(fixture.turnID)).Status, fixture.agent.resumeCalls, err)
+	if err != nil || paused.Turn.Status != harness.TurnWaitingInput || invocationByID(t, paused, featureParentInvocationID(fixture.turnID)).Status != harness.InvocationWaitingInput || interactionByKey(t, paused, "handled-choice").Status != harness.InteractionResolved || fixture.model.calls != 0 {
+		t.Fatalf("proven no-effect failure failed to release claim safely: turn=%s invocation=%s calls=%d err=%v", paused.Turn.Status, invocationByID(t, paused, featureParentInvocationID(fixture.turnID)).Status, fixture.model.calls, err)
 	}
 }
 func resolveHandledInteraction(t *testing.T, fixture interactionResumeFixture, interaction harness.Interaction, response json.RawMessage) harness.Snapshot {
@@ -178,8 +180,8 @@ func resolveHandledInteraction(t *testing.T, fixture interactionResumeFixture, i
 }
 func assertInteractionContinuationCalls(t *testing.T, fixture interactionResumeFixture, interaction harness.Interaction) {
 	t.Helper()
-	if fixture.handler.calls != 2 || fixture.agent.resumeCalls != 1 || fixture.handler.interactionID != interaction.ID {
-		t.Fatalf("interaction continuation calls: handler=%d resume=%d interaction=%q", fixture.handler.calls, fixture.agent.resumeCalls, fixture.handler.interactionID)
+	if fixture.handler.calls != 2 || fixture.model.calls != 1 || fixture.handler.interactionID != interaction.ID {
+		t.Fatalf("interaction continuation calls: handler=%d model=%d interaction=%q", fixture.handler.calls, fixture.model.calls, fixture.handler.interactionID)
 	}
 }
 func assertHandledInteractionReplayIsSideEffectFree(t *testing.T, fixture interactionResumeFixture, interaction harness.Interaction, response json.RawMessage) {
@@ -187,8 +189,8 @@ func assertHandledInteractionReplayIsSideEffectFree(t *testing.T, fixture intera
 	if _, err := fixture.runner.ResolveInteraction(t.Context(), fixture.turnID, interaction.ID, harness.ResolveInteractionRequest{Response: response}); err != nil {
 		t.Fatalf("replay handled interaction: %v", err)
 	}
-	if fixture.handler.calls != 2 || fixture.agent.resumeCalls != 1 {
-		t.Fatalf("resolved replay repeated side effects: handler=%d resume=%d", fixture.handler.calls, fixture.agent.resumeCalls)
+	if fixture.handler.calls != 2 || fixture.model.calls != 1 {
+		t.Fatalf("resolved replay repeated side effects: handler=%d model=%d", fixture.handler.calls, fixture.model.calls)
 	}
 }
 
@@ -217,12 +219,11 @@ func (handler *recordingInteractionResponseHandler) HandleInteractionResponse(_ 
 	return harness.InteractionResponseResult{}, nil
 }
 
-type recordingInteractionAgent struct {
-	loadingFeatureAgent
-	resumeCalls int
+type recordingInteractionModel struct {
+	calls int
 }
 
-func (feature *recordingInteractionAgent) Resume(ctx context.Context, runID string, expectedRevision uint64) (kernel.Snapshot, error) {
-	feature.resumeCalls++
-	return feature.loadingFeatureAgent.Resume(ctx, runID, expectedRevision)
+func (client *recordingInteractionModel) Generate(context.Context, model.Request) (model.Response, error) {
+	client.calls++
+	return model.Response{Content: "continue", Continue: true}, nil
 }

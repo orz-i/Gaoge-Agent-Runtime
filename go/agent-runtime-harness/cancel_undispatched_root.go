@@ -46,8 +46,7 @@ func (runner *Runner) uncreatedRootSelection(ctx context.Context, turn Turn, inv
 }
 
 func (runner *Runner) readUncreatedRootDecision(ctx context.Context, turn Turn, inv Invocation) (kernel.RunCreationDecision, bool, error) {
-	native, err := runner.nativeRootCommands(ctx, turn.ID)
-	if err != nil || native == nil {
+	if err := runner.checkNativeTurnBudget(ctx, turn.ID); err != nil {
 		return kernel.RunCreationDecision{}, false, err
 	}
 	q, err := runner.uncreatedRootSelection(ctx, turn, inv, kernel.RunStatusCancelled, "")
@@ -166,9 +165,8 @@ func (runner *Runner) cancelUndispatchedRoot(ctx context.Context, turn Turn, ori
 	} else if !errors.Is(err, kernel.ErrNotFound) {
 		return Snapshot{}, true, err
 	}
-	native, err := runner.nativeRootCommands(ctx, turn.ID)
-	if err != nil || native == nil {
-		return Snapshot{}, err != nil, err
+	if err := runner.checkNativeTurnBudget(ctx, turn.ID); err != nil {
+		return Snapshot{}, true, err
 	}
 	if original.ParentItemID != "" || original.TurnID != turn.ID || original.ExecutionRefID == "" {
 		return Snapshot{}, true, ErrConflict
@@ -202,12 +200,8 @@ func (runner *Runner) cancelUndispatchedRoot(ctx context.Context, turn Turn, ori
 
 func (runner *Runner) startOriginalRoot(ctx context.Context, inv Invocation, phase string, request agent.StartRequest) (kernel.Snapshot, error) {
 	physical := func(c context.Context) (kernel.Snapshot, error) { return runner.agent.StartRun(c, request) }
-	native, err := runner.nativeRootCommands(ctx, inv.TurnID)
-	if err != nil {
+	if err := runner.checkNativeTurnBudget(ctx, inv.TurnID); err != nil {
 		return kernel.Snapshot{}, err
-	}
-	if native == nil {
-		return runner.withPhysicalInvocationDispatch(ctx, inv, phase, physical)
 	}
 	if err := runner.originalNativeCommand(ctx, inv); err != nil {
 		return kernel.Snapshot{}, errors.Join(ErrConflict, err)
@@ -217,7 +211,7 @@ func (runner *Runner) startOriginalRoot(ctx context.Context, inv Invocation, pha
 	} else if !errors.Is(err, kernel.ErrNotFound) {
 		return kernel.Snapshot{}, err
 	}
-	snap, _, err := runner.observeNativeCommand(ctx, native, inv, phase, nil, physical)
+	snap, _, err := runner.observeNativeCommand(ctx, runner.agent, inv, phase, nil, physical)
 	return snap, err
 }
 

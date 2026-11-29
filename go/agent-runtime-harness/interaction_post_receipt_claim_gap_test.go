@@ -47,7 +47,8 @@ func TestHostReceiptCommittedACKLostCannotReenterRootBeforeClaim(t *testing.T) {
 	runtime := newFeatureInvocationRuntime(t)
 	backing := harness.NewMemoryStore()
 	store := &auditLoseVerifiedHostReceiptACK{Store: backing}
-	agentFeature := &recordingInteractionAgent{loadingFeatureAgent: loadingFeatureAgent{runtime: runtime}}
+	agentModel := &recordingInteractionModel{}
+	agentFeature := newFeatureInvocationAgent(t, runtime, agentModel)
 	handler := &auditReadOnlyInteractionReconciler{}
 	handler.known.Store(true)
 	runner, err := harness.NewRunner(harness.Dependencies{Runtime: runtime, Agent: agentFeature, Store: store, Clock: featureInvocationClock{}, Interactions: handler})
@@ -95,7 +96,7 @@ func TestHostReceiptCommittedACKLostCannotReenterRootBeforeClaim(t *testing.T) {
 	}
 	requireHostReceiptWithoutContinuationClaim(t, backing, tid)
 	resumed, resumeErr := runner.ResumeTurn(t.Context(), tid)
-	if agentFeature.resumeCalls != 0 || !errors.Is(resumeErr, harness.ErrInteractionOutcomeUnknown) {
-		t.Fatalf("REPRO: ResumeTurn drove Agent.Resume after committed Host receipt without a continuation claim: calls=%d err=%v turn=%s", agentFeature.resumeCalls, resumeErr, resumed.Turn.Status)
+	if agentModel.calls != 0 || !errors.Is(resumeErr, harness.ErrInteractionOutcomeUnknown) {
+		t.Fatalf("REPRO: ResumeTurn drove Model after committed Host receipt without a continuation claim: calls=%d err=%v turn=%s", agentModel.calls, resumeErr, resumed.Turn.Status)
 	}
 }

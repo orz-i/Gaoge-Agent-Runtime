@@ -129,8 +129,8 @@ func (runner *Runner) resumeDeferredChildGrantCancellation(
 // the original cancellation intent and, when configured, cancelled shared
 // budget supply that authority. Unknown or still-running Host callbacks cannot enter this path.
 func (runner *Runner) cleanupReturnedRootChildren(ctx context.Context, turn Turn, intent Item, invocation Invocation, reason string) (attempted bool, outcome error) {
-	native, ok := runner.agent.(*agent.Runner)
-	if !ok || !native.ObservesKernelRuntime(runner.runtime) || invocation.ParentItemID != "" {
+	native := runner.agent
+	if invocation.ParentItemID != "" {
 		return false, nil
 	}
 	current, err := runner.runtime.Load(ctx, invocation.ExecutionRefID)
@@ -190,10 +190,7 @@ func (runner *Runner) reconcileTerminalRootRetirement(ctx context.Context, curre
 	} else if err != nil {
 		return err
 	}
-	native, ok := runner.agent.(*agent.Runner)
-	if !ok || !native.ObservesKernelRuntime(rt) {
-		return agent.ErrRootOutcomeUnknown
-	}
+	native := runner.agent
 	// Use the same native retirement predicate even on a committed
 	// business failure; a merely pending undispatched Model intent
 	// must not create a different settlement contract for Cancel.

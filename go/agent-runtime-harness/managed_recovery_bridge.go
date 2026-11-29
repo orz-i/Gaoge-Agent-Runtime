@@ -111,9 +111,9 @@ func (r *Runner) directManagedPending(ctx context.Context, native *agent.Runner,
 // Resume and Cancel. An absent or already retired ordinary point is not a
 // second Host election. All other mismatches fail closed.
 func (r *Runner) pendingManagedInvocation(ctx context.Context, inv Invocation, resume bool) (*agent.Runner, kernel.ManagedTransfer, error) {
-	native, ok := r.agent.(*agent.Runner)
+	native := r.agent
 	host, bound := r.store.(kernel.ManagedRecoveryHostStore)
-	if !ok || !bound || !native.SupportsManagedRecovery() || inv.ParentItemID != "" ||
+	if !bound || !native.SupportsManagedRecovery() || inv.ParentItemID != "" ||
 		!native.ObservesKernelRuntime(r.runtime) || !r.runtime.UsesManagedRecoveryHost(host) {
 		return nil, kernel.ManagedTransfer{}, nil
 	}

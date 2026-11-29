@@ -181,12 +181,7 @@ func (runner *Runner) recordModelTimelineItems(ctx context.Context, turn Turn, i
 	}
 	view, err := agent.ViewState(snapshot)
 	if err != nil {
-		// Preserve the existing opaque AgentStarter projection contract; only
-		// a decodable native Agent receipt can create these facts.
-		if _, native := runner.agent.(*agent.Runner); native {
-			return err
-		}
-		return nil
+		return err
 	}
 	for _, receipt := range view.ModelInvocations {
 		if receipt.Purpose == agent.ModelInvocationContextSummary || receipt.ErrorCode != "" ||

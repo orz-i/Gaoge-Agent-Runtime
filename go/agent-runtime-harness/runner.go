@@ -273,29 +273,21 @@ func (runner *Runner) ResolveApproval(
 		return Snapshot{}, err
 	}
 	a := kernel.ManagedApprovalDecision{CheckpointID: request.CheckpointID, Decision: string(request.Decision), Comment: strings.TrimSpace(request.Comment)}
-	runCtx, nativeApproval, err := runner.prepareApprovalDispatch(runCtx, turn, invocation, runtimeSnapshot, a)
-	if err != nil {
+	if err = runner.recordApprovalRequestItem(ctx, turn, invocation, runtimeSnapshot); err != nil {
+		return Snapshot{}, err
+	}
+	if err = runner.checkNativeTurnBudget(ctx, turn.ID); err != nil {
+		return Snapshot{}, err
+	}
+	if err = validateRootRuntimeOwnership(invocation, runtimeSnapshot); err != nil {
 		return Snapshot{}, err
 	}
 	resolve := runner.approvalCallback(runtimeSnapshot, decision, a.Comment)
-	var resolved kernel.Snapshot
-	var resolveErr error
-	native, err := runner.nativeRootCommands(ctx, turn.ID)
-	if err != nil {
-		return Snapshot{}, err
-	}
-	if native != nil {
-		if err = validateRootRuntimeOwnership(invocation, runtimeSnapshot); err != nil {
-			return Snapshot{}, err
-		}
-		resolved, resolveErr = runner.resolveNativeApproval(runCtx, native, turn, invocation, runtimeSnapshot, a, resolve)
-	} else {
-		resolved, resolveErr = runner.withPhysicalInvocationDispatch(runCtx, invocation, "resolve-approval", resolve)
-	}
+	resolved, resolveErr := runner.resolveNativeApproval(runCtx, runner.agent, turn, invocation, runtimeSnapshot, a, resolve)
 	if resolved.Run.ID == "" {
 		return Snapshot{}, resolveErr
 	}
-	if native != nil && errors.Is(resolveErr, agent.ErrRootOutcomeUnknown) {
+	if errors.Is(resolveErr, agent.ErrRootOutcomeUnknown) {
 		snapshot, loadErr := runner.loadSnapshot(ctx, turn, &resolved)
 		return snapshot, errors.Join(resolveErr, loadErr)
 	}
@@ -306,12 +298,6 @@ func (runner *Runner) ResolveApproval(
 		resolved.Checkpoint.ID == pending.CheckpointID && resolved.Checkpoint.Status == kernel.CheckpointPending) {
 		snapshot, syncErr := runner.syncRuntimeSnapshot(ctx, turn, invocation, resolved)
 		return snapshot, errors.Join(resolveErr, syncErr)
-	}
-	if !nativeApproval {
-		// Legacy non-native Feature does not own a native control journal.
-		if err = runner.recordApprovalDecisionItem(ctx, turn, invocation, pending, request); err != nil {
-			return Snapshot{}, errors.Join(resolveErr, err)
-		}
 	}
 	snapshot, syncErr := runner.syncRuntimeSnapshot(ctx, turn, invocation, resolved)
 	return snapshot, errors.Join(resolveErr, syncErr)
@@ -598,20 +584,10 @@ func sliceContextSeedAfter(seed *ContextSeed, index int) *ContextSeed {
 	}
 }
 
-// AgentStarter is the explicit Agent Run capability required by Harness.
-type AgentStarter interface {
-	StartRun(context.Context, agent.StartRequest) (kernel.Snapshot, error)
-	ResolveApproval(context.Context, string, uint64, plugin.ApprovalResponse) (kernel.Snapshot, error)
-}
-
-type agentResumer interface {
-	Resume(context.Context, string, uint64) (kernel.Snapshot, error)
-}
-
 // Dependencies statically compose the minimal Harness core.
 type Dependencies struct {
 	Runtime      *kernel.Runtime
-	Agent        AgentStarter
+	Agent        *agent.Runner
 	Store        Store
 	Clock        Clock // optional; defaults to the system clock
 	TurnFeed     *TurnFeed
@@ -642,7 +618,7 @@ type RunRelationSource interface {
 // Native Agent and delegated Agent attempts share one original Host authority.
 type Runner struct {
 	runtime          *kernel.Runtime
-	agent            AgentStarter
+	agent            *agent.Runner
 	store            Store
 	clock            Clock
 	turnFeed         *TurnFeed
@@ -681,14 +657,11 @@ func NewRunner(dependencies Dependencies) (*Runner, error) {
 	if dependencies.Runtime == nil || dependencies.Agent == nil || dependencies.Store == nil {
 		return nil, ErrInvalidRequest
 	}
-	// A concrete native Agent must share this Harness's execution authority.
-	// Independent external Features retain their own dispatch protocol.
-	if native, ok := dependencies.Agent.(*agent.Runner); ok {
-		if !native.ObservesKernelRuntime(dependencies.Runtime) {
-			return nil, ErrInvalidRequest
-		}
+	native := dependencies.Agent
+	if !native.ObservesKernelRuntime(dependencies.Runtime) {
+		return nil, ErrInvalidRequest
 	}
-	if native, ok := dependencies.Agent.(*agent.Runner); ok && native.SupportsManagedRecovery() {
+	if native.SupportsManagedRecovery() {
 		host, supported := dependencies.Store.(kernel.ManagedRecoveryHostStore)
 		if !supported || !native.ObservesKernelRuntime(dependencies.Runtime) || !dependencies.Runtime.UsesManagedRecoveryHost(host) ||
 			!native.NativeRootCallbacksScoped() || dependencies.Interactions != nil ||
@@ -698,8 +671,7 @@ func NewRunner(dependencies Dependencies) (*Runner, error) {
 		}
 	}
 	if dependencies.Budget != nil && dependencies.Budget.dependencies.Runtime != nil {
-		native, ok := dependencies.Agent.(*agent.Runner)
-		if !ok || !native.ObservesKernelRuntime(dependencies.Runtime) || dependencies.Budget.dependencies.Runtime != dependencies.Runtime ||
+		if dependencies.Budget.dependencies.Runtime != dependencies.Runtime ||
 			(dependencies.Cancellation != nil && dependencies.Cancellation != dependencies.Runtime) {
 			return nil, ErrInvalidRequest
 		}
@@ -718,11 +690,6 @@ func NewRunner(dependencies Dependencies) (*Runner, error) {
 	// composition up front and retain the operation-level fence as well.
 	if native, ok := dependencies.Cancellation.(*kernel.Runtime); ok && native != dependencies.Runtime {
 		return nil, ErrInvalidRequest
-	}
-	if dependencies.Interactions != nil {
-		if _, ok := dependencies.Agent.(agentResumer); !ok {
-			return nil, ErrInvalidRequest
-		}
 	}
 	execution, err := dependencies.Execution.Resolve()
 	if err != nil {
@@ -1077,7 +1044,7 @@ func (runner *Runner) Cancel(ctx context.Context, turnID string, reason string) 
 	if managed, recognized, managedErr := runner.cancelManagedOriginal(ctx, turn, invocation, reason); recognized {
 		return managed, managedErr
 	}
-	if native, ok := runner.agent.(*agent.Runner); ok && native.ObservesKernelRuntime(runner.runtime) && runner.cancellation != runner.runtime {
+	if native := runner.agent; runner.cancellation != runner.runtime {
 		// An independent Host canceller cannot inherit the native Kernel's
 		// ability to fence a running callback. Reject before electing or
 		// invoking any external cleanup, without minting a Host Start grant.
@@ -1715,25 +1682,11 @@ func (runner *Runner) frozenRootModelPolicy(ctx context.Context, invocation Invo
 }
 
 func checkRootModelPolicy(invocation Invocation, snapshot kernel.Snapshot, config ConfigSnapshot) error {
-	legacy := config.MaxModelOutputTokens == 0 && config.WorkingStateSummary == nil
-	if legacy {
-		if snapshot.Run.Kind != agent.RunKind {
-			return nil
-		}
-		// Old Host AgentStarter implementations may have opaque feature state.
-		// Preserve that existing zero-cap contract; a real native Agent state
-		// still cannot introduce a summary policy absent from its Config.
-		view, viewErr := agent.ViewState(snapshot)
-		if viewErr == nil && view.WorkingStateSummary != nil {
-			return ErrConflict
-		}
-		return nil
-	}
 	if snapshot.Run.ID != invocation.ExecutionRefID || snapshot.Run.Kind != agent.RunKind {
 		return ErrConflict
 	}
 	view, err := agent.ViewState(snapshot)
-	if err != nil || (config.MaxModelOutputTokens > 0 && view.MaxModelOutputTokens != config.MaxModelOutputTokens) ||
+	if err != nil || view.MaxModelOutputTokens != config.MaxModelOutputTokens ||
 		!sameWorkingStateSummaryPolicy(config.WorkingStateSummary, view.WorkingStateSummary) {
 		return ErrConflict
 	}
@@ -1756,7 +1709,7 @@ func (runner *Runner) requireInvocationRootModelOutputCeiling(ctx context.Contex
 		return err
 	}
 	if config.MaxModelOutputTokens == 0 && config.WorkingStateSummary == nil {
-		if native, ok := runner.agent.(*agent.Runner); !ok || !native.SupportsContextSummary() {
+		if !runner.agent.SupportsContextSummary() {
 			return nil
 		}
 	}
@@ -1770,11 +1723,9 @@ func (runner *Runner) requireInvocationRootModelOutputCeiling(ctx context.Contex
 	if err := checkRootModelPolicy(root, current, config); err != nil {
 		return err
 	}
-	if native, supported := runner.agent.(interface{ SupportsManagedRecovery() bool }); supported {
-		view, viewErr := agent.ViewState(current)
-		if viewErr != nil || view.ManagedRecovery != native.SupportsManagedRecovery() {
-			return ErrInvalidRequest
-		}
+	view, viewErr := agent.ViewState(current)
+	if viewErr != nil || view.ManagedRecovery != runner.agent.SupportsManagedRecovery() {
+		return ErrInvalidRequest
 	}
 	return nil
 }
@@ -1852,57 +1803,6 @@ func (runner *Runner) recordAgentRunItem(ctx context.Context, turn Turn, invocat
 	}
 	_, err = appendItemFact(ctx, runner.store, runner.turnFeed, item)
 	return err
-}
-
-func (runner *Runner) failTopLevelInvocationAndTurn(ctx context.Context, turn Turn, invocation Invocation, cause error) (Snapshot, error) {
-	// Only a proved no-effect original Agent Start may
-	// terminalize an Invocation without a Kernel terminal result.
-	var proofErr error
-	ctx, proofErr = withOriginalNoEffectTerminalWitness(ctx, invocation, cause)
-	if proofErr != nil {
-		return Snapshot{}, proofErr
-	}
-	invocation.Status = InvocationFailed
-	invocation.ErrorCode = agentStartFailedCode
-	invocation.ErrorDetail = "Agent execution did not start"
-	if cause == nil {
-		invocation.ErrorDetail = "Agent returned no execution identity"
-	} else {
-		invocation.ErrorDetail = cause.Error()
-	}
-	invocation.UpdatedAt = runner.clock.Now().UTC()
-	if updatedInvocation, err := runner.store.UpdateInvocation(ctx, invocation, invocation.Revision); err == nil {
-		invocation = updatedInvocation
-		if err = runner.recordInvocationItem(ctx, invocation); err != nil {
-			return Snapshot{}, err
-		}
-	} else {
-		return Snapshot{}, err
-	}
-	turn.Status = TurnFailed
-	turn.ErrorCode = agentStartFailedCode
-	turn.ErrorDetail = "top-level Agent execution did not start"
-	if cause == nil {
-		turn.ErrorDetail = "top-level Agent returned no execution identity"
-	} else {
-		turn.ErrorDetail = cause.Error()
-	}
-	turn.UpdatedAt = runner.clock.Now().UTC()
-	updated, err := runner.store.UpdateTurn(ctx, turn, turn.Revision)
-	if err != nil {
-		return Snapshot{}, err
-	}
-	pending, _, err := hostOutputProjectionState(ctx, runner.store, updated)
-	if err != nil {
-		return Snapshot{}, err
-	}
-	if !pending {
-		if err = runner.recordTerminalAgentMessageItem(ctx, updated, kernel.Snapshot{Run: kernel.Run{ID: invocation.ExecutionRefID}}); err != nil {
-			return Snapshot{}, err
-		}
-		runner.ensureTerminalTurnFeed(ctx, updated)
-	}
-	return runner.loadSnapshot(ctx, updated, nil)
 }
 
 func (runner *Runner) hostOutputProjectionPending(ctx context.Context, turn Turn) (bool, error) {

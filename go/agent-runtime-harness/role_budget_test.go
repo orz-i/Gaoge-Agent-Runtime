@@ -24,16 +24,6 @@ import (
 
 const roleEvidenceTool = "role.evidence"
 
-type pr82WrongApprovalRoute struct {
-	*agent.Runner
-	calls int
-}
-
-func (r *pr82WrongApprovalRoute) ResolveApproval(ctx context.Context, id string, revision uint64, response plugin.ApprovalResponse) (kernel.Snapshot, error) {
-	r.calls++
-	return r.Runner.ResolveApproval(ctx, id, revision, response)
-}
-
 func TestRoleDelegationFreezesExecutionAndProjectsChildApproval(t *testing.T) {
 	for _, wrongRoute := range []bool{false, true} {
 		name := "original-child"
@@ -103,16 +93,22 @@ func testRoleDelegationChildApproval(t *testing.T, wrongRoute bool, terminalPare
 	if err != nil {
 		t.Fatal(err)
 	}
-	wrong := &pr82WrongApprovalRoute{Runner: direct}
-	var rootAgent harness.AgentStarter = direct
+	rootAgent := direct
 	if wrongRoute {
-		rootAgent = wrong
+		foreign, foreignErr := kernel.New(kernel.Dependencies{Store: memory.NewStore()})
+		if foreignErr != nil {
+			t.Fatal(foreignErr)
+		}
+		rootAgent, err = agent.NewRunner(agent.Dependencies{Runtime: foreign, Model: meteredModel})
+		if err != nil {
+			t.Fatal(err)
+		}
 	}
 	runner, err := harness.NewRunner(harness.Dependencies{Runtime: runtime, Agent: rootAgent, Store: store, Clock: fixedClock{},
 		Handoffs: handoffs, Relations: relations, Budget: shared, DelegationPolicy: hostDelegationPolicy0})
 	if wrongRoute {
-		if !errors.Is(err, harness.ErrInvalidRequest) || wrong.calls != 0 || len(meteredModel.requests) != 0 {
-			t.Fatalf("substitute root acquired native budget authority: err=%v approvals=%d models=%d", err, wrong.calls, len(meteredModel.requests))
+		if !errors.Is(err, harness.ErrInvalidRequest) || len(meteredModel.requests) != 0 {
+			t.Fatalf("foreign root acquired native budget authority: err=%v models=%d", err, len(meteredModel.requests))
 		}
 		return
 	}

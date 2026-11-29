@@ -220,9 +220,7 @@ func (r *Runner) recordNativeApprovalDecisions(ctx context.Context, turn Turn, i
 // Root and child approvals bind the same original journal request before
 // invoking the callback. Legacy parented children keep their Host request.
 func (r *Runner) prepareApprovalDispatch(ctx context.Context, turn Turn, inv Invocation, source kernel.Snapshot, a kernel.ManagedApprovalDecision) (context.Context, bool, error) {
-	_, native := r.agent.(*agent.Runner)
-	native = native && (inv.ParentItemID == "" || source.Run.ParentRunID == "")
-	if !native {
+	if inv.ParentItemID != "" && source.Run.ParentRunID != "" {
 		return ctx, false, nil
 	}
 	if err := r.recordApprovalRequestItem(ctx, turn, inv, source); err != nil {

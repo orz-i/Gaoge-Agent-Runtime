@@ -196,17 +196,7 @@ func TestNativeControlReadFailureClosesOnlyProvenNoEffectGrant(t *testing.T) {
 	}
 }
 
-type forgedNoEffectAllowanceAgent struct {
-	*agent.Runner
-	calls atomic.Int32
-}
-
-func (feature *forgedNoEffectAllowanceAgent) GrantCallAllowance(context.Context, string, uint64, agent.CallAllowance) (kernel.Snapshot, error) {
-	feature.calls.Add(1)
-	return kernel.Snapshot{}, errors.Join(agent.ErrControlNoEffect, errors.New("custom adapter cannot prove native no-effect"))
-}
-
-func TestCustomAgentCannotForgeNativeNoEffectProof(t *testing.T) {
+func TestForeignNativeAgentCannotAcquireOriginalControlAuthority(t *testing.T) {
 	runtime, err := kernel.New(kernel.Dependencies{Store: memory.NewStore(), Clock: fixedClock{}})
 	if err != nil {
 		t.Fatal(err)
@@ -219,10 +209,9 @@ func TestCustomAgentCannotForgeNativeNoEffectProof(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	custom := &forgedNoEffectAllowanceAgent{Runner: native}
 	store := harness.NewMemoryStore()
 	runner, err := harness.NewRunner(harness.Dependencies{
-		Runtime: runtime, Store: store, Agent: custom, Clock: fixedClock{},
+		Runtime: runtime, Store: store, Agent: native, Clock: fixedClock{},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -234,19 +223,26 @@ func TestCustomAgentCannotForgeNativeNoEffectProof(t *testing.T) {
 		t.Fatalf("failed to create paused Agent: %v", err)
 	}
 	owner, _ := harness.TopLevelInvocation(paused)
-	_, err = runner.GrantCallAllowance(t.Context(), paused.Turn.ID, paused.Turn.Revision, agent.CallAllowance{LLMCalls: 1})
-	if custom.calls.Load() != 1 || !errors.Is(err, agent.ErrControlNoEffect) {
-		t.Fatalf("custom no-effect fixture: calls=%d err=%v", custom.calls.Load(), err)
-	}
-	items, err := store.ListItems(t.Context(), paused.Turn.ID, 0, 500)
+	before, err := runtime.Load(t.Context(), owner.ExecutionRefID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !harness.PendingExecutionDispatch(items, owner.ID) {
-		t.Fatal("custom adapter forged a first-party control no-effect receipt")
+	foreign, err := kernel.New(kernel.Dependencies{Store: memory.NewStore(), Clock: fixedClock{}})
+	if err != nil {
+		t.Fatal(err)
 	}
-	if _, err = runner.Cancel(t.Context(), paused.Turn.ID, "unknown custom effect"); !errors.Is(err, harness.ErrConflict) {
-		t.Fatalf("unknown custom effect was incorrectly considered safe to cancel: %v", err)
+	client := &recordingInteractionModel{}
+	foreignAgent := newFeatureInvocationAgent(t, foreign, client)
+	if _, err = harness.NewRunner(harness.Dependencies{Runtime: runtime, Store: store, Agent: foreignAgent}); !errors.Is(err, harness.ErrInvalidRequest) || client.calls != 0 {
+		t.Fatalf("foreign native root acquired control authority: calls=%d err=%v", client.calls, err)
+	}
+	after, err := runtime.Load(t.Context(), owner.ExecutionRefID)
+	if err != nil || after.Run.Revision != before.Run.Revision || string(after.State) != string(before.State) {
+		t.Fatalf("rejected foreign root changed original: before=%d after=%d err=%v", before.Run.Revision, after.Run.Revision, err)
+	}
+	assertNoUnfinishedControlGrant(t, store, paused.Turn.ID, owner.ID)
+	if stopped, err := runner.Cancel(t.Context(), paused.Turn.ID, "original owner stop"); err != nil || stopped.Turn.Status != harness.TurnCancelled {
+		t.Fatalf("rejected foreign composition blocked original cancellation: status=%s err=%v", stopped.Turn.Status, err)
 	}
 }
 

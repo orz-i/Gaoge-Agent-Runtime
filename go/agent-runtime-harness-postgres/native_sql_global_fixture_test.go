@@ -70,9 +70,13 @@ func pr103SQLSeedRootAgent(t *testing.T, store harness.Store, runtime *kernel.Ru
 		t.Fatal(err)
 	}
 	parentRunID := "parent-agent-run"
-	if _, err = runtime.Create(t.Context(), kernel.CreateRequest{
-		ID: parentRunID, Kind: agent.RunKind, Actor: actor, Thread: thread,
-		RequestID: "parent", Goal: "coordinate", State: json.RawMessage("{}"),
+	native, err := agent.NewRunner(agent.Dependencies{Runtime: runtime, Model: &generationModel{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = native.PrepareRun(t.Context(), agent.StartRequest{
+		ID: parentRunID, Actor: actor, Thread: thread,
+		RequestID: "parent", Goal: "coordinate",
 	}); err != nil {
 		t.Fatal(err)
 	}

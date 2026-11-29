@@ -29,7 +29,7 @@ func TestInteractionDispatchClaimSurvivesConcurrentRefresh(t *testing.T) {
 	store := harness.NewMemoryStore()
 	handler := &interactionCancelFenceHandler{started: make(chan struct{}), release: make(chan struct{})}
 	runner, err := harness.NewRunner(harness.Dependencies{
-		Runtime: runtime, Agent: loadingFeatureAgent{runtime: runtime}, Store: store,
+		Runtime: runtime, Agent: newFeatureInvocationAgent(t, runtime), Store: store,
 		Clock: featureInvocationClock{}, Interactions: handler,
 	})
 	if err != nil {
@@ -94,7 +94,7 @@ func TestGenericInteractionCancellationDoesNotFollowCommittedResponse(t *testing
 	runtime := newFeatureInvocationRuntime(t)
 	store := &reauditResolveBarrierStore{Store: harness.NewMemoryStore(), entered: make(chan struct{}), release: make(chan struct{})}
 	handler := &genericEffectHandler{}
-	runner, err := harness.NewRunner(harness.Dependencies{Runtime: runtime, Agent: loadingFeatureAgent{runtime: runtime}, Store: store, Clock: featureInvocationClock{}, Interactions: handler})
+	runner, err := harness.NewRunner(harness.Dependencies{Runtime: runtime, Agent: newFeatureInvocationAgent(t, runtime), Store: store, Clock: featureInvocationClock{}, Interactions: handler})
 	if err != nil {
 		t.Fatal(err)
 	}

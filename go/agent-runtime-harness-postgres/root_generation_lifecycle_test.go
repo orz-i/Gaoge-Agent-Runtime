@@ -157,7 +157,6 @@ func newGenerationHarnessBackend(t *testing.T, backend string, m *generationMode
 	hd := harness.Dependencies{Runtime: rt, Agent: original, Store: hs, Clock: generationClock{}, Handoffs: c, Relations: relations, Budget: shared, DelegationPolicy: generationPolicy{}}
 	hostOnly, _ := hs.(interface{ hostProtocolFixture() bool })
 	if hostOnly != nil && hostOnly.hostProtocolFixture() {
-		hd.Agent = hostProtocolAgent{original}
 		hd.Budget = nil
 	}
 	r, err := harness.NewRunner(hd)

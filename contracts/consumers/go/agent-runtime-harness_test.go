@@ -23,9 +23,6 @@ type harnessStoreContract interface {
 	GetInvocationByExecutionRefID(context.Context, string) (harness.Invocation, error)
 	UpdateInvocation(context.Context, harness.Invocation, uint64) (harness.Invocation, error)
 	RetryInvocation(context.Context, string, uint64, string, time.Time) (harness.Invocation, error)
-	// Reviewed hard cut: first Accepted and Retry Roots use the same original
-	// atomic no-dispatch terminalization capability, not an optional adapter.
-	SettleUncreatedRoot(context.Context, harness.Invocation, harness.Turn) (harness.Invocation, harness.Turn, error)
 	ListInvocations(context.Context, string) ([]harness.Invocation, error)
 	CreateInteraction(context.Context, harness.Interaction, uint64, uint64) (harness.Interaction, bool, error)
 	GetInteraction(context.Context, string) (harness.Interaction, error)
@@ -59,6 +56,9 @@ type cancellationReconcilerContract interface {
 }
 
 var (
+	// The root is the concrete native Runner, not a Host compatibility port.
+	_ *agent.Runner = harness.Dependencies{}.Agent
+
 	_                                                                   = harness.AgentSessionOptions{LocalTools: []harness.SessionTool{}, ExploreReads: true, Inputs: (agent.RunInputSource)(nil)}
 	_                                                                   = harness.AgentSessionContextOptions{ReadArtifacts: true}
 	_                                                                   = runtimecontext.Artifact{Encoding: runtimecontext.ArtifactEncodingLosslessJSON}

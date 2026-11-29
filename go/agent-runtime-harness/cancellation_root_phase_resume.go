@@ -3,7 +3,6 @@ package harness
 import (
 	"context"
 
-	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/agent"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
 )
 
@@ -17,10 +16,7 @@ func (runner *Runner) nativeRootCancellationReady(ctx context.Context, turn Turn
 	if !ok || native != runner.runtime {
 		return false
 	}
-	owner, ok := runner.agent.(*agent.Runner)
-	if !ok || !owner.ObservesKernelRuntime(runner.runtime) {
-		return false
-	}
+	owner := runner.agent
 	root, err := loadTopLevelInvocation(ctx, runner.store, turn.ID)
 	if err != nil || root.ExecutionRefID != runID || validateRootRuntimeOwnership(root, current) != nil {
 		return false

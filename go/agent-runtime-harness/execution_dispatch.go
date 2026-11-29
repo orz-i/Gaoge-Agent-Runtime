@@ -8,7 +8,6 @@ import (
 	"strings"
 	"sync/atomic"
 
-	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/agent"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/plugin"
 )
@@ -288,56 +287,27 @@ func (runner *Runner) pendingExecutionDispatch(
 	return false, nil
 }
 
-// withPhysicalInvocationDispatch is the single Harness physical Start/Resume
-// boundary. The grant is durable BEFORE any Feature call and competes with
-// cancellation-intent admission in the same Store transaction. It is closed
-// only when a returned Kernel snapshot proves which Run was reached. An
-// ambiguous no-snapshot outcome stays fenced for explicit reconciliation.
-func (runner *Runner) withPhysicalInvocationDispatch(
-	ctx context.Context, invocation Invocation, phase string,
-	physical func(context.Context) (kernel.Snapshot, error),
-) (kernel.Snapshot, error) {
-	return runner.withPhysicalInvocationDispatchForContext(ctx, invocation, phase, invocation.ExecutionRefID, nil, physical)
-}
-
-// An AgentTask approval carries a private per-call proof only AFTER the
-// Store has admitted its original-Invocation Grant. The checkpoint identity
-// is scoped to the exact revision; a process-local Context cannot substitute
-// for a new physical dispatch after a later approval checkpoint is created.
-func (runner *Runner) withPhysicalSubtaskApprovalDispatch(
-	ctx context.Context, invocation Invocation, childRunID string,
-	childRevision uint64, checkpointID string,
-	physical func(context.Context) (kernel.Snapshot, error),
-) (kernel.Snapshot, error) {
-	if childRevision == 0 || strings.TrimSpace(checkpointID) == "" {
+// A physically parented local child uses the original Host authorization
+// context and the Runtime's own parent fences, never a Host dispatch grant.
+func (runner *Runner) withPhysicalSubtaskApprovalDispatch(ctx context.Context, invocation Invocation, childRunID string,
+	childRevision uint64, checkpointID string, physical func(context.Context) (kernel.Snapshot, error)) (kernel.Snapshot, error) {
+	if childRevision == 0 || strings.TrimSpace(checkpointID) == "" || physical == nil {
 		return kernel.Snapshot{}, ErrInvalidRequest
 	}
-	if native, ok := runner.agent.(*agent.Runner); ok {
-		if !native.ObservesKernelRuntime(runner.runtime) || physical == nil {
-			return kernel.Snapshot{}, ErrInvalidRequest
-		}
-		if err := runner.originalNativeCommand(ctx, invocation); err != nil {
-			return kernel.Snapshot{}, err
-		}
-		child, err := runner.runtime.Load(ctx, childRunID)
-		if err != nil || child.Run.Revision != childRevision || child.Checkpoint == nil || child.Checkpoint.ID != checkpointID {
-			return kernel.Snapshot{}, errors.Join(ErrConflict, err)
-		}
-		if err = runner.verifyLocalApprovalRun(ctx, child); err != nil {
-			return kernel.Snapshot{}, err
-		}
-		// This context carries only the Host's exact selection. Native
-		// parent fences and physical admission still elect the execution.
-		scope := subtaskApprovalDispatchScope{GrantID: checkpointID, ChildRunID: childRunID, Revision: childRevision, CheckpointID: checkpointID, active: new(atomic.Bool)}
-		scope.active.Store(true)
-		defer scope.active.Store(false)
-		return physical(context.WithValue(ctx, subtaskApprovalDispatchContextKey{}, scope))
+	if err := runner.originalNativeCommand(ctx, invocation); err != nil {
+		return kernel.Snapshot{}, err
 	}
-	return runner.withPhysicalInvocationDispatchForContext(
-		ctx, invocation, "resolve-subtask-approval", childRunID,
-		&subtaskApprovalDispatchScope{
-			ChildRunID: childRunID, CheckpointID: checkpointID, Revision: childRevision,
-		}, physical)
+	child, err := runner.runtime.Load(ctx, childRunID)
+	if err != nil || child.Run.Revision != childRevision || child.Checkpoint == nil || child.Checkpoint.ID != checkpointID {
+		return kernel.Snapshot{}, errors.Join(ErrConflict, err)
+	}
+	if err = runner.verifyLocalApprovalRun(ctx, child); err != nil {
+		return kernel.Snapshot{}, err
+	}
+	scope := subtaskApprovalDispatchScope{GrantID: checkpointID, ChildRunID: childRunID, Revision: childRevision, CheckpointID: checkpointID, active: new(atomic.Bool)}
+	scope.active.Store(true)
+	defer scope.active.Store(false)
+	return physical(context.WithValue(ctx, subtaskApprovalDispatchContextKey{}, scope))
 }
 
 // Native callback names are shared by initial dispatch and original receipt recovery.
@@ -354,76 +324,7 @@ func nativeDispatchOperation(phase string) plugin.RunOperation {
 	}
 }
 
-func (runner *Runner) withPhysicalInvocationDispatchForContext(
-	ctx context.Context, invocation Invocation, phase, resultRunID string,
-	scope *subtaskApprovalDispatchScope,
-	physical func(context.Context) (kernel.Snapshot, error),
-) (kernel.Snapshot, error) {
-	if physical == nil || (scope != nil && phase != "resolve-subtask-approval") {
-		return kernel.Snapshot{}, ErrInvalidRequest
-	}
-	if _, native := runner.agent.(*agent.Runner); native {
-		// Supported native commands must use their committed creation decision
-		// or native control receipt, never the external Feature protocol.
-		return kernel.Snapshot{}, ErrInvalidRequest
-	}
-	grant, err := runner.beginPhysicalInvocationDispatch(ctx, invocation, phase, resultRunID)
-	if err != nil {
-		return kernel.Snapshot{}, err
-	}
-	if scope != nil {
-		// The first ownership read happened before a potentially stale Turn
-		// projection. Recheck AFTER durable grant admission and BEFORE any
-		// Agent middleware or external effect, so a parent already terminal
-		// cannot use an otherwise valid child checkpoint.
-		child, loadErr := runner.runtime.Load(ctx, scope.ChildRunID)
-		if loadErr == nil && (child.Run.ID != scope.ChildRunID ||
-			child.Run.Revision != scope.Revision ||
-			child.Checkpoint == nil || child.Checkpoint.ID != scope.CheckpointID) {
-			loadErr = ErrConflict
-		}
-		if loadErr == nil {
-			loadErr = runner.verifyLocalApprovalRun(ctx, child)
-		}
-		if loadErr != nil {
-			// No physical callback has started in this grant, so this
-			// rejection is definitive no-effect. The receipt must be sealed,
-			// not kept as an unknown external operation on a stale parent.
-			settled := runner.finishPhysicalDispatchGrant(ctx, grant, "physical_dispatch_rejected")
-			if settled != nil {
-				return kernel.Snapshot{}, errors.Join(ErrExecutionOutcomeUnknown, loadErr, settled)
-			}
-			return kernel.Snapshot{}, errors.Join(ErrConflict, loadErr)
-		}
-	}
-	physicalCtx := ctx
-	if scope != nil {
-		bound := *scope
-		bound.GrantID = grant.ID
-		bound.active = new(atomic.Bool)
-		bound.active.Store(true)
-		// Middleware may retain Context for later asynchronous work. Expire
-		// this grant capability when the exact physical callback returns or
-		// panics; a retained Context cannot authorize a later approval without
-		// a fresh durable Harness admission.
-		defer bound.active.Store(false)
-		physicalCtx = context.WithValue(physicalCtx, subtaskApprovalDispatchContextKey{}, bound)
-	}
-	snapshot, physicalErr := physical(physicalCtx)
-	if snapshot.Run.ID == "" {
-		// Unknown effects retain the grant and its exact execution identity
-		// for explicit reconciliation, including errors without a snapshot.
-		return snapshot, errors.Join(ErrExecutionOutcomeUnknown, physicalErr)
-	}
-	if snapshot.Run.ID != resultRunID {
-		return snapshot, errors.Join(physicalErr, ErrConflict)
-	}
-	receiptErr := runner.finishPhysicalDispatchGrant(ctx, grant, "physical_dispatch_returned")
-	return snapshot, errors.Join(physicalErr, receiptErr)
-}
-
-// beginPhysicalInvocationDispatch is shared by Kernel Feature operations and
-// Role Handoff starts. Admission is serialized with cancellation and retry by
+// beginPhysicalInvocationDispatch is reserved for genuinely external Handoff starts. Admission is serialized with cancellation and retry by
 // the Store; the frozen root/ancestor Attempt check happens after the grant,
 // before calling any physical executor. A failed pre-effect check settles the
 // grant as definitive no-effect, without ever invoking the executor.

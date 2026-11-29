@@ -7,7 +7,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/agent"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/handoff"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
 )
@@ -36,7 +35,7 @@ func (runner *Runner) prepareTopLevelStartEnvelope(
 	if err != nil {
 		return topLevelStartEnvelope{}, err
 	}
-	if _, native := runner.agent.(*agent.Runner); native && resolvedConfig.SharedBudget != nil && !runner.nativeBudget() {
+	if resolvedConfig.SharedBudget != nil && !runner.nativeBudget() {
 		return topLevelStartEnvelope{}, ErrInvalidRequest
 	}
 	request, err = sealStartAdmission(request, &resolvedConfig, root)
@@ -81,20 +80,7 @@ func (runner *Runner) finishTopLevelStart(
 				}
 			}
 		}
-		if native, e := runner.nativeRootCommands(ctx, turn.ID); e != nil {
-			return Snapshot{}, errors.Join(startErr, e)
-		} else if native != nil {
-			return runner.finishNativeRootStart(ctx, turn, invocation, startErr)
-		}
-		if startErr == nil {
-			// Neither a physical Run nor an error is a completed effect.
-			return Snapshot{}, ErrExecutionOutcomeUnknown
-		}
-		if !isDispatchProvenNoEffect(startErr) {
-			return Snapshot{}, startErr
-		}
-		failed, failErr := runner.failTopLevelInvocationAndTurn(ctx, turn, invocation, startErr)
-		return failed, errors.Join(startErr, failErr)
+		return runner.finishNativeRootStart(ctx, turn, invocation, startErr)
 	}
 	snapshot, syncErr := runner.syncRuntimeSnapshotWithRetry(ctx, turn, invocation, runtimeSnapshot)
 	if initialAgentCancelledStartConflict(invocation, snapshot.Turn.Status, startErr) {
@@ -406,26 +392,20 @@ func (runner *Runner) validateParentItem(ctx context.Context, turnID, parentItem
 
 // Concrete first-party Agents always use their Runtime execution authority.
 // Invalid composition is an error, never permission to elect a Host dispatch.
-func (runner *Runner) nativeRootCommands(ctx context.Context, turnID string) (*agent.Runner, error) {
-	native, ok := runner.agent.(*agent.Runner)
-	if !ok {
-		return nil, nil
-	}
-	if !native.ObservesKernelRuntime(runner.runtime) {
-		return nil, ErrInvalidRequest
-	}
+// Check the frozen budget composition; no alternate execution route exists.
+func (runner *Runner) checkNativeTurnBudget(ctx context.Context, turnID string) error {
 	turn, err := loadVerifiedTurnIdentity(ctx, runner.store, turnID)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	ledger, err := runner.frozenTurnBudget(ctx, turn)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	if ledger != nil && !runner.nativeBudget() {
-		return nil, ErrInvalidRequest
+		return ErrInvalidRequest
 	}
-	return native, nil
+	return nil
 }
 
 // Host authorization is read-only for an existing native Run. Do not bypass
@@ -493,27 +473,19 @@ func (runner *Runner) resumeInvocationExecution(
 	if err = runner.requireUnclaimedInteractionContinuation(ctx, turn.ID, ""); err != nil {
 		return kernel.Snapshot{}, err
 	}
-	resumer, ok := runner.agent.(agentResumer)
-	if !ok {
-		return kernel.Snapshot{}, ErrInvalidRequest
-	}
 	if snapshot, managed, managedErr := runner.recoverManagedInvocation(ctx, invocation); managed {
 		return snapshot, managedErr
 	}
-	if native, e := runner.nativeRootCommands(ctx, turn.ID); e != nil {
+	if e := runner.checkNativeTurnBudget(ctx, turn.ID); e != nil {
 		return kernel.Snapshot{}, e
-	} else if native != nil {
-		if e := runner.originalNativeCommand(ctx, invocation); e != nil {
-			return kernel.Snapshot{}, e
-		}
-		snap, _, e := runner.observeNativeCommand(ctx, native, invocation, "resume", nil, func(c context.Context) (kernel.Snapshot, error) {
-			return native.Resume(c, invocation.ExecutionRefID, expectedRevision)
-		})
-		return snap, e
 	}
-	return runner.withPhysicalInvocationDispatch(ctx, invocation, "resume", func(physicalCtx context.Context) (kernel.Snapshot, error) {
-		return resumer.Resume(physicalCtx, invocation.ExecutionRefID, expectedRevision)
+	if e := runner.originalNativeCommand(ctx, invocation); e != nil {
+		return kernel.Snapshot{}, e
+	}
+	snap, _, e := runner.observeNativeCommand(ctx, runner.agent, invocation, "resume", nil, func(c context.Context) (kernel.Snapshot, error) {
+		return runner.agent.Resume(c, invocation.ExecutionRefID, expectedRevision)
 	})
+	return snap, e
 }
 
 func (runner *Runner) syncChildInvocationSnapshot(

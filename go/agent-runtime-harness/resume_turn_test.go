@@ -195,28 +195,25 @@ func TestSessionResumeRestoresContextAndChecksOwnerWithoutTranscript(t *testing.
 	}
 }
 
-type resumeTurnErrorAgent struct {
-	unusedFeatureAgent
-	runtime *kernel.Runtime
-	cause   error
-	zero    bool
-	calls   int
+type resumeTurnErrorModel struct {
+	cause error
+	zero  bool
+	calls int
 }
 
-func (resumer *resumeTurnErrorAgent) Resume(ctx context.Context, runID string, _ uint64) (kernel.Snapshot, error) {
+func (resumer *resumeTurnErrorModel) Generate(context.Context, model.Request) (model.Response, error) {
 	resumer.calls++
 	if resumer.zero {
-		return kernel.Snapshot{}, resumer.cause
+		return model.Response{}, resumer.cause
 	}
-	snapshot, err := resumer.runtime.Load(ctx, runID)
-	return snapshot, errors.Join(resumer.cause, err)
+	return model.Response{Content: "partial response", Continue: true}, resumer.cause
 }
 func TestResumeTurnPreservesExecutionErrorAndReadableSnapshot(t *testing.T) {
 	t.Parallel()
 	for _, zero := range []bool{false, true} {
-		name := "snapshot"
+		name := "model-response"
 		if zero {
-			name = "zero-snapshot"
+			name = "zero-model-response"
 		}
 		t.Run(name, func(t *testing.T) {
 			clock := newResumeTurnClock()
@@ -229,8 +226,12 @@ func TestResumeTurnPreservesExecutionErrorAndReadableSnapshot(t *testing.T) {
 				t.Fatalf("start: turn=%+v error=%v", pending.Turn, err)
 			}
 			cause := errors.Join(kernel.ErrConflict, errors.New("execution ownership changed"))
-			resumer := &resumeTurnErrorAgent{runtime: runtime, cause: cause, zero: zero}
-			restarted, err := harness.NewRunner(harness.Dependencies{Runtime: runtime, Agent: resumer, Store: store, Clock: clock})
+			resumer := &resumeTurnErrorModel{cause: cause, zero: zero}
+			native, err := agent.NewRunner(agent.Dependencies{Runtime: runtime, Model: resumer, Clock: clock})
+			if err != nil {
+				t.Fatal(err)
+			}
+			restarted, err := harness.NewRunner(harness.Dependencies{Runtime: runtime, Agent: native, Store: store, Clock: clock})
 			if err != nil {
 				t.Fatal(err)
 			}

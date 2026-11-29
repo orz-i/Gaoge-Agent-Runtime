@@ -1,33 +1,122 @@
 package harness_test
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"testing"
 
 	harness "github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-harness"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/agent"
 	runtimecontext "github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/context"
+	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/jsoncontract"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/memory"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/model"
 )
 
-// An older custom starter can compile while accidentally dropping a newly
-// supplied ceiling. It must not let Harness certify a different native Run as
-// satisfying the frozen Turn, or let a later native runner resume that Run.
-type rootOutputDifferentStarter struct {
-	*agent.Runner
-	ceiling int64
-	pending bool
+// Substitute the persisted aggregate at the actual native Create boundary.
+// The Runner itself remains concrete, with its original Runtime and callbacks.
+type rootPolicyCreateCutStore struct {
+	*memory.Store
+	policy    map[string]any
+	pending   bool
+	intentCut resumeTurnFaultStore
 }
 
-func (s rootOutputDifferentStarter) StartRun(ctx context.Context, request agent.StartRequest) (kernel.Snapshot, error) {
-	request.MaxModelOutputTokens = s.ceiling
-	if s.pending {
-		return s.Runner.StartRun(ctx, request)
+func (s *rootPolicyCreateCutStore) Create(ctx context.Context, record kernel.Record, events []kernel.EventDraft) (kernel.Snapshot, error) {
+	// Preserve the typed encoder's field ordering and reseal the alternative
+	// aggregate. The fixture exercises a valid but different frozen policy,
+	// not a corrupt opaque-state digest.
+	decoder := json.NewDecoder(bytes.NewReader(record.State))
+	if _, err := decoder.Token(); err != nil {
+		return kernel.Snapshot{}, err
 	}
-	return s.PrepareRun(ctx, request)
+	var canonical bytes.Buffer
+	canonical.WriteByte('{')
+	first := true
+	var seal jsoncontract.OpaqueEvidence
+	written := map[string]bool{}
+	appendField := func(key string, raw json.RawMessage) {
+		if !first {
+			canonical.WriteByte(',')
+		}
+		first = false
+		k, _ := json.Marshal(key)
+		canonical.Write(k)
+		canonical.WriteByte(':')
+		canonical.Write(raw)
+	}
+	for decoder.More() {
+		tok, err := decoder.Token()
+		if err != nil {
+			return kernel.Snapshot{}, err
+		}
+		key := tok.(string)
+		var raw json.RawMessage
+		if err := decoder.Decode(&raw); err != nil {
+			return kernel.Snapshot{}, err
+		}
+		if key == "_originalStateEvidence" {
+			if err := json.Unmarshal(raw, &seal); err != nil {
+				return kernel.Snapshot{}, err
+			}
+			continue
+		}
+		// The two changed optional policy fields precede managedRecovery /
+		// toolKeys in runState. Insert a newly present field at that position.
+		if key == "managedRecovery" || key == "toolKeys" {
+			for _, field := range []string{"maxModelOutputTokens", "workingStateSummary"} {
+				if v, ok := s.policy[field]; ok && !written[field] {
+					encoded, err := json.Marshal(v)
+					if err != nil {
+						return kernel.Snapshot{}, err
+					}
+					if string(encoded) != "null" && string(encoded) != "0" {
+						appendField(field, encoded)
+					}
+					written[field] = true
+				}
+			}
+		}
+		if v, ok := s.policy[key]; ok {
+			raw, err = json.Marshal(v)
+			if err != nil {
+				return kernel.Snapshot{}, err
+			}
+			written[key] = true
+			if string(raw) == "null" || string(raw) == "0" {
+				continue
+			}
+		}
+		appendField(key, raw)
+	}
+	canonical.WriteByte('}')
+	seal, err := jsoncontract.SealOpaqueFields(seal.Version, canonical.Bytes(), seal.Fields)
+	if err != nil {
+		return kernel.Snapshot{}, err
+	}
+	encoded, err := json.Marshal(seal)
+	if err != nil {
+		return kernel.Snapshot{}, err
+	}
+	record.State = append(append(append([]byte(nil), canonical.Bytes()[:canonical.Len()-1]...), []byte(`,"_originalStateEvidence":`)...), encoded...)
+	record.State = append(record.State, '}')
+	saved, err := s.Store.Create(ctx, record, events)
+	if err == nil && !s.pending {
+		// A committed Create with an interrupted return leaves a real prepared
+		// native record for projection/recovery, without any Model call.
+		return kernel.Snapshot{}, harness.ErrConflict
+	}
+	return saved, err
+}
+
+func (s *rootPolicyCreateCutStore) Commit(ctx context.Context, id string, revision uint64, mutation kernel.StoreMutation, authority kernel.CommitAuthority) (kernel.Snapshot, bool, error) {
+	if s.pending {
+		return s.intentCut.Commit(ctx, id, revision, mutation, authority)
+	}
+	return s.Store.Commit(ctx, id, revision, mutation, authority)
 }
 
 type rootOutputBindingFixture struct {
@@ -42,10 +131,7 @@ type rootOutputBindingFixture struct {
 func newRootOutputBindingFixture(t *testing.T, frozen, actual int64, pending bool) rootOutputBindingFixture {
 	t.Helper()
 	runs, store := memory.NewStore(), harness.NewMemoryStore()
-	var runStore kernel.Store = runs
-	if pending {
-		runStore = &resumeTurnFaultStore{Store: runs}
-	}
+	runStore := &rootPolicyCreateCutStore{Store: runs, policy: map[string]any{"maxModelOutputTokens": actual}, pending: pending, intentCut: resumeTurnFaultStore{Store: runs}}
 	rt, err := kernel.New(kernel.Dependencies{Store: runStore})
 	if err != nil {
 		t.Fatal(err)
@@ -55,7 +141,7 @@ func newRootOutputBindingFixture(t *testing.T, frozen, actual int64, pending boo
 	if err != nil {
 		t.Fatal(err)
 	}
-	host, err := harness.NewRunner(harness.Dependencies{Runtime: rt, Agent: rootOutputDifferentStarter{Runner: loop, ceiling: actual, pending: pending},
+	host, err := harness.NewRunner(harness.Dependencies{Runtime: rt, Agent: loop,
 		Store: store, Context: runtimecontext.NewManager(runtimecontext.Dependencies{})})
 	if err != nil {
 		t.Fatal(err)
@@ -186,9 +272,9 @@ func TestRootModelOutputCeilingMismatchStillAllowsProtectiveCancel(t *testing.T)
 	}
 }
 
-func TestRootModelOutputCeilingLegacyZeroRemainsUnspecified(t *testing.T) {
+func TestRootModelOutputCeilingZeroRejectsSubstitutedCap(t *testing.T) {
 	f := newRootOutputBindingFixture(t, 0, 512, false)
-	if f.firstError != nil || len(f.model.requests) != 0 {
-		t.Fatalf("legacy unspecified output ceiling changed: %v generations=%d", f.firstError, len(f.model.requests))
+	if !errors.Is(f.firstError, harness.ErrConflict) || len(f.model.requests) != 0 {
+		t.Fatalf("unspecified frozen ceiling accepted substituted native cap: %v generations=%d", f.firstError, len(f.model.requests))
 	}
 }

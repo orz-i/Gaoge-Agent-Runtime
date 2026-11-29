@@ -114,12 +114,9 @@ func (runner *Runner) frozenDelegation(ctx context.Context, turnID, id string, o
 // Runtime as its root. Route identity is a composition fact, not inferred
 // from a same-ID local Run.
 func (runner *Runner) nativeLocalDelegation(d handoff.Delegation) *agent.Runner {
-	if !runner.nativeBudget() {
-		return nil
-	}
-	native, ok := runner.agent.(*agent.Runner)
+	native := runner.agent
 	c, bound := runner.handoffs.(*handoff.Coordinator)
-	if !ok || !bound || d.Remote || c.PreparesLocal() || c.LocalAgent(runner.runtime) != native {
+	if !bound || d.Remote || native == nil || c.LocalAgent(runner.runtime) != native {
 		return nil
 	}
 	return native
@@ -132,11 +129,13 @@ func (runner *Runner) nativeHandoff(ctx context.Context, turnID string, d handof
 	if !ok || d.Remote {
 		return nil, nil
 	}
-	native, err := runner.nativeRootCommands(ctx, turnID)
-	if err != nil || native == nil || c.LocalAgent(runner.runtime) != native {
+	if err := runner.checkNativeTurnBudget(ctx, turnID); err != nil {
 		return nil, err
 	}
-	return native, nil
+	if c.LocalAgent(runner.runtime) != runner.agent {
+		return nil, nil
+	}
+	return runner.agent, nil
 }
 
 func delegationBudgetLimits(d handoff.Delegation) budget.Limits {
@@ -404,7 +403,8 @@ func (r *Runner) dispatchNativeHandoff(ctx context.Context, turn Turn, parent ke
 					return handoff.ProjectChild(original, current), handoff.ErrChildPending
 				}
 			}
-			if !outcome.Matches(child.ExecutionRefID, plugin.RunStart) || outcome.Kind() == agent.PhysicalCallCreated || outcome.Kind() == agent.PhysicalCallNotEntered {
+			if !outcome.Matches(child.ExecutionRefID, plugin.RunStart) || outcome.Kind() == agent.PhysicalCallNotEntered ||
+				(outcome.Kind() == agent.PhysicalCallCreated && (!c.PreparesLocal() || snap.Run.Status != kernel.RunStatusRunning || startErr != nil)) {
 				return handoff.Delegation{}, errors.Join(ErrExecutionOutcomeUnknown, startErr)
 			}
 			if _, err = r.syncChildInvocationSnapshot(ctx, turn, child, current); err != nil {

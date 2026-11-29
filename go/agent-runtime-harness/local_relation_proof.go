@@ -26,9 +26,9 @@ func (runner *Runner) verifyLocalApprovalRun(ctx context.Context, candidate kern
 		return err
 	}
 	if frozen.ID != "" {
-		original, ok := runner.agent.(*agent.Runner)
+		original := runner.agent
 		coordinator, bound := runner.handoffs.(*handoff.Coordinator)
-		if !ok || !bound || frozen.Remote || coordinator.LocalAgent(runner.runtime) != original {
+		if !bound || frozen.Remote || coordinator.LocalAgent(runner.runtime) != original {
 			return ErrRuntimeCancellationUnverified
 		}
 	}
