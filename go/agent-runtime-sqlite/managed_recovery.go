@@ -226,7 +226,7 @@ func scanManagedHistory(row *sql.Row) (kernel.ManagedTransfer, error) {
 }
 
 func sqliteObserveManaged(ctx context.Context, q schemaQuery, t kernel.ManagedTransfer, e error) (kernel.ManagedTransfer, error) {
-	if e != nil || t.SuccessorGrant.ID == "" || t.Terminal != nil {
+	if e != nil || t.SuccessorGrant.ID == "" || t.ResultDigest != "" {
 		return t, e
 	}
 	r, e := sqliteLoadOwnedRetirement(ctx, q, t.SuccessorGrant.ID)

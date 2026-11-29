@@ -41,10 +41,6 @@ func cloneManagedPoint(v ManagedSafePoint) ManagedSafePoint {
 
 func cloneManagedTransfer(v ManagedTransfer) ManagedTransfer {
 	v.SafePoint = cloneManagedPoint(v.SafePoint)
-	if v.Terminal != nil {
-		terminal := cloneManagedSnapshot(*v.Terminal)
-		v.Terminal = &terminal
-	}
 	return v
 }
 

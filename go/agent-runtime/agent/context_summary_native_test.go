@@ -248,7 +248,7 @@ func TestContextSummaryNativeRejectsInvalidSourceBeforePark(t *testing.T) {
 				trap.transfer.SafePoint.Source.State, _ = encodeState(state)
 			}
 			before := append(json.RawMessage(nil), trap.current.State...)
-			_, _, err := runner.RecoverManagedContinuation(t.Context(), trap.transfer)
+			_, err := runner.RecoverManagedContinuation(t.Context(), trap.transfer)
 			if err == nil || trap.admissions != 0 || !reflect.DeepEqual(before, trap.current.State) {
 				t.Fatalf("invalid phase mutated before rejection: err=%v admissions=%d", err, trap.admissions)
 			}
@@ -261,7 +261,7 @@ func TestContextSummaryNativeUnknownDispatchAndSecondPhaseStayFenced(t *testing.
 		runner, trap := summaryNativePointFixture(t, secondPhase)
 		stale := trap.transfer
 		stale.Revision++
-		if _, _, e := runner.RecoverManagedContinuation(t.Context(), stale); !errors.Is(e, kernel.ErrExecutionConflict) || trap.admissions != 0 {
+		if _, e := runner.RecoverManagedContinuation(t.Context(), stale); !errors.Is(e, kernel.ErrExecutionConflict) || trap.admissions != 0 {
 			t.Fatalf("stale original transfer selected a later dispatch: %v", e)
 		}
 		state, err := decodeState(trap.current.State)
@@ -291,7 +291,7 @@ func TestContextSummaryNativeUnknownDispatchAndSecondPhaseStayFenced(t *testing.
 		if secondPhase && !errors.Is(qualificationErr, ErrRootOutcomeUnknown) || !secondPhase && !errors.Is(qualificationErr, ErrModelOutcomeUnknown) {
 			t.Fatalf("unsafe qualification: %v", qualificationErr)
 		}
-		_, _, recoveryErr := runner.RecoverManagedContinuation(t.Context(), trap.transfer)
+		_, recoveryErr := runner.RecoverManagedContinuation(t.Context(), trap.transfer)
 		if recoveryErr == nil || trap.admissions != 0 || !reflect.DeepEqual(before, trap.current) {
 			t.Fatalf("unsupported phase got transfer or rewrite: second=%v err=%v admissions=%d", secondPhase, recoveryErr, trap.admissions)
 		}

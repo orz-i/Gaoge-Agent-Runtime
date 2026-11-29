@@ -475,7 +475,7 @@ func ManagedPhysicalDispatch(t *testing.T, factory func(*testing.T) (kernel.Stor
 					t.Fatal(e)
 				}
 				if fault.after {
-					if !observed.Resolved() || observed.Selection.Mode != kernel.ManagedResume || observed.Terminal == nil || retErr != nil || !receipt.MatchesManagedClosure(observed, *observed.Terminal) || !errors.Is(grantErr, kernel.ErrNotFound) {
+					if !observed.Resolved() || observed.Selection.Mode != kernel.ManagedResume || observed.ResultDigest == "" || retErr != nil || !receipt.MatchesManagedClosure(observed, receipt.Evidence.Snapshot) || !errors.Is(grantErr, kernel.ErrNotFound) {
 						t.Fatalf("partial finish ACK: transfer=%s retirement=%v grant=%v", observed.Selection.Mode, retErr, grantErr)
 					}
 				} else if observed.Resolved() || observed.Selection.Mode != kernel.ManagedResume || !errors.Is(retErr, kernel.ErrNotFound) || grantErr != nil || grant != fault.grant {

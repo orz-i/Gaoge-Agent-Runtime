@@ -307,6 +307,10 @@ and the [implementation contract](../../docs/minimal-agent-runtime-implementatio
 
 ### Native Profile layout (v14)
 
+Managed history no longer embeds a second terminal Run snapshot. The current
+writer rejects any profile containing the retired `Terminal` field, including
+JSON null, before opening it for writes. Drain or retain the previous profile.
+
 Physical admission, callback return, consumption and managed continuation
 commit against the same Effect identity. Native accounting and Run identity
 retain their shared transaction boundary. Managed current state derives from

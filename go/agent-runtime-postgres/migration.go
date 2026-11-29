@@ -43,6 +43,21 @@ func Migrate(db *gorm.DB) error {
 			(!tx.Migrator().HasTable(&models.KernelEffectRecord{}) || !tx.Migrator().HasTable(&models.KernelEffectOwnerRecord{}) || !tx.Migrator().HasTable(&models.KernelStateHistoryRecord{})) {
 			return ErrUnsupportedSchema
 		}
+		if tx.Migrator().HasTable(&models.KernelManagedHistoryRecord{}) {
+			// Terminal was emitted even for unresolved transfers. Refuse
+			// the old wire before any schema write, including JSON null.
+			predicate := "jsonb_exists(payload::jsonb, 'Terminal')"
+			if tx.Name() == "sqlite" {
+				predicate = "json_type(payload, '$.Terminal') IS NOT NULL"
+			}
+			var retired int64
+			if err := tx.Model(&models.KernelManagedHistoryRecord{}).Where(predicate).Count(&retired).Error; err != nil {
+				return err
+			}
+			if retired != 0 {
+				return ErrUnsupportedSchema
+			}
+		}
 		if err := tx.AutoMigrate(Models()...); err != nil {
 			return err
 		}

@@ -104,7 +104,7 @@ func (r *Runtime) AuthorizeQualifiedManagedContinuation(ctx context.Context, pri
 }
 
 func (r *Runtime) authorizeManaged(ctx context.Context, t ManagedTransfer, qualification ManagedFrontierQualification, cancelReason ...string) (ManagedAdmissionProof, error) {
-	if r == nil || ctx == nil || r.managedHost == nil || !t.Valid() || t.Terminal != nil || len(cancelReason) > 1 {
+	if r == nil || ctx == nil || r.managedHost == nil || !t.Valid() || t.ResultDigest != "" || len(cancelReason) > 1 {
 		return ManagedAdmissionProof{}, ErrExecutionConflict
 	}
 	q := ManagedRecoverySourceRequest{RunID: t.SafePoint.Host.RunID, SuspensionID: t.SafePoint.ID, ExpectedRevision: t.SafePoint.Source.Run.Revision, ExpectedTransferDigest: ManagedDigest(t), Qualification: qualification}
@@ -195,61 +195,59 @@ func (r *Runtime) VerifyManagedApproval(ctx context.Context, b ManagedHostBindin
 	return nil
 }
 
-func (r *Runtime) ManagedRecoveryClosure(ctx context.Context, id string) (ManagedClosureProof, error) {
+func (r *Runtime) LoadManagedResult(ctx context.Context, id string, expected ManagedRecoveryAuthorization) (Snapshot, error) {
 	store, ok := r.store.(ManagedRecoveryStore)
 	if !ok {
-		return ManagedClosureProof{}, ErrExecutionRequired
+		return Snapshot{}, ErrExecutionRequired
 	}
 	t, e := store.LoadManagedRecoveryByID(ctx, id)
 	if e != nil {
-		return ManagedClosureProof{}, e
+		return Snapshot{}, e
 	}
-	if !t.Resolved() || !t.SafePoint.Valid() ||
-		(t.Selection.Mode == ManagedCancel && t.Terminal.Run.Status != RunStatusCancelled) {
-		return ManagedClosureProof{}, ErrExecutionConflict
+	if !t.Resolved() || t.Selection != expected {
+		return Snapshot{}, ErrExecutionConflict
 	}
 	a, e := store.ManagedRecoveryAuthority(ctx)
 	if e != nil {
-		return ManagedClosureProof{}, e
+		return Snapshot{}, e
 	}
 	if a != t.SafePoint.Host.KernelAuthority {
-		return ManagedClosureProof{}, ErrExecutionConflict
+		return Snapshot{}, ErrExecutionConflict
 	}
 	s, e := r.Load(ctx, t.SafePoint.Host.RunID)
 	if e != nil {
-		return ManagedClosureProof{}, e
+		return Snapshot{}, e
 	}
-	if ManagedDigest(s) != ManagedDigest(*t.Terminal) {
-		return ManagedClosureProof{}, ErrExecutionConflict
+	if !t.MatchesResult(s) {
+		return Snapshot{}, ErrExecutionConflict
 	}
 	if e = r.VerifyManagedApproval(ctx, t.SafePoint.Host); e != nil {
-		return ManagedClosureProof{}, e
+		return Snapshot{}, e
 	}
 	if t.Selection.Mode == ManagedResume {
 		receipt, err := r.LoadOwnedRetirement(ctx, t.SuccessorGrant.ID)
 		if err != nil {
-			return ManagedClosureProof{}, err
+			return Snapshot{}, err
 		}
 		if !receipt.MatchesManagedClosure(t, s) {
-			return ManagedClosureProof{}, ErrExecutionConflict
+			return Snapshot{}, ErrExecutionConflict
 		}
 	}
 	p, _ := t.SafePoint.AgentObligations()
 	if p.LedgerID != "" {
 		ledger := r.BudgetStore()
 		if ledger == nil {
-			return ManagedClosureProof{}, ErrExecutionRequired
+			return Snapshot{}, ErrExecutionRequired
 		}
 		l, e := ledger.LoadBudget(ctx, p.LedgerID)
 		if e != nil {
-			return ManagedClosureProof{}, e
+			return Snapshot{}, e
 		}
 		if e = ValidateManagedBudgetClosure(t.SafePoint, s, t.Selection.Mode, l); e != nil {
-			return ManagedClosureProof{}, e
+			return Snapshot{}, e
 		}
 	}
-	t.Terminal = &s
-	return ManagedClosureProof{transfer: managedClone(t)}, nil
+	return s, nil
 }
 
 func (r *Runtime) LoadManagedRecoveryByID(ctx context.Context, id string) (ManagedTransfer, error) {

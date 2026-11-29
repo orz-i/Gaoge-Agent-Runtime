@@ -61,12 +61,11 @@ func (e OwnedSettlementEvidence) Valid() bool {
 func closeManagedRetirement(g ChildExecutionGrant, s Snapshot, a ManagedAuthority, t ManagedTransfer) (ManagedTransfer, error) {
 	if s.Run.ParentRunID != "" || g.AdmissionOperation != "managed_resume" || !t.Valid() || !managedResumeSelectionMatches(t) ||
 		t.SafePoint.Host.KernelAuthority != a || t.SafePoint.Host.RunID != g.ChildRunID ||
-		t.SuccessorGrant != g || t.Revision == 0 || t.Terminal != nil || s.Run.ID != g.ChildRunID {
+		t.SuccessorGrant != g || t.Revision == 0 || t.ResultDigest != "" || s.Run.ID != g.ChildRunID {
 		return ManagedTransfer{}, ErrExecutionConflict
 	}
 	t.Revision = s.Run.Revision
-	terminal := managedClone(s)
-	t.Terminal = &terminal
+	t.ResultDigest = ManagedDigest(s)
 	return t, nil
 }
 
@@ -82,7 +81,7 @@ func (r OwnedRetirementReceipt) MatchesManagedClosure(t ManagedTransfer, s Snaps
 	return r.Valid() && t.Resolved() && t.Selection.Mode == ManagedResume &&
 		t.SuccessorGrant == r.Evidence.Grant && t.Revision == s.Run.Revision &&
 		len(r.ClosureRefs) == 1 && r.ClosureRefs[0] == (ManagedClosureRef{SourceID: t.SafePoint.ID, Digest: ManagedDigest(t)}) &&
-		ManagedDigest(*t.Terminal) == ManagedDigest(s) && ManagedDigest(r.Evidence.Snapshot) == ManagedDigest(s)
+		t.MatchesResult(s) && ManagedDigest(r.Evidence.Snapshot) == ManagedDigest(s)
 }
 
 func (r OwnedRetirementReceipt) Identity() string {

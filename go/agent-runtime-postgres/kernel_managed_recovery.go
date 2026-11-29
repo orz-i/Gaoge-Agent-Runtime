@@ -209,7 +209,7 @@ func pgDecodeManagedHistory(r models.KernelManagedHistoryRecord) (kernel.Managed
 }
 
 func pgObserveManaged(tx *gorm.DB, t kernel.ManagedTransfer, e error) (kernel.ManagedTransfer, error) {
-	if e != nil || t.SuccessorGrant.ID == "" || t.Terminal != nil {
+	if e != nil || t.SuccessorGrant.ID == "" || t.ResultDigest != "" {
 		return t, e
 	}
 	r, e := pgLoadOwnedRetirement(tx, t.SuccessorGrant.ID)

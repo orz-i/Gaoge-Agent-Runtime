@@ -110,10 +110,10 @@ func TestRealPostgresManagedClosureRetirementAcrossProcessCrash(t *testing.T) {
 			grant, grantErr := ks.LookupChildExecution(t.Context(), root.ExecutionRefID)
 			receipt, receiptErr := ks.LoadOwnedRetirement(t.Context(), closed.SuccessorGrant.ID)
 			if cut == "finish-before" {
-				if closed.Resolved() || closed.Selection.Mode != kernel.ManagedResume || closed.Terminal != nil || grantErr != nil || grant != closed.SuccessorGrant || !errors.Is(receiptErr, kernel.ErrNotFound) {
+				if closed.Resolved() || closed.Selection.Mode != kernel.ManagedResume || closed.ResultDigest != "" || grantErr != nil || grant != closed.SuccessorGrant || !errors.Is(receiptErr, kernel.ErrNotFound) {
 					t.Fatalf("retirement partially committed: state=%s grant=%+v err=%v retirement=%v", closed.Selection.Mode, grant, grantErr, receiptErr)
 				}
-			} else if !closed.Resolved() || closed.Selection.Mode != kernel.ManagedResume || closed.Terminal == nil || !errors.Is(grantErr, kernel.ErrNotFound) || receiptErr != nil || !receipt.MatchesManagedClosure(closed, before) {
+			} else if !closed.Resolved() || closed.Selection.Mode != kernel.ManagedResume || closed.ResultDigest == "" || !errors.Is(grantErr, kernel.ErrNotFound) || receiptErr != nil || !receipt.MatchesManagedClosure(closed, before) {
 				t.Fatalf("atomic retirement missing: state=%s grant=%v receipt=%s err=%v", closed.Selection.Mode, grantErr, receipt.Digest, receiptErr)
 			}
 			if err := host.VerifyManagedOriginalDispatch(t.Context(), original.SafePoint.Host); err != nil {
@@ -130,7 +130,7 @@ func TestRealPostgresManagedClosureRetirementAcrossProcessCrash(t *testing.T) {
 			}
 			runManagedRecoveryProcess(t, isolated, files, phase, 0, true)
 			settled, err := ks.LoadManagedRecoveryByID(t.Context(), original.SafePoint.ID)
-			if err != nil || !settled.Resolved() || settled.Selection.Mode != kernel.ManagedResume || settled.SuccessorGrant != closed.SuccessorGrant || settled.Terminal == nil || kernel.ManagedDigest(*settled.Terminal) != kernel.ManagedDigest(before) {
+			if err != nil || !settled.Resolved() || settled.Selection.Mode != kernel.ManagedResume || settled.SuccessorGrant != closed.SuccessorGrant || settled.ResultDigest == "" || !settled.MatchesResult(before) {
 				t.Fatalf("original transfer not atomically closed: state=%s err=%v", settled.Selection.Mode, err)
 			}
 			receipt, err = ks.LoadOwnedRetirement(t.Context(), closed.SuccessorGrant.ID)
@@ -292,14 +292,14 @@ func testManagedAgentSessionRecoveryAcrossProcessCrash(t *testing.T, dsn string,
 	if closureErr != nil {
 		t.Fatal(closureErr)
 	}
-	closure, closureErr := closureRT.ManagedRecoveryClosure(t.Context(), finalTransfer.SafePoint.ID)
-	if closureErr != nil || !closure.Matches(reservation) || !reflect.DeepEqual(closure.Snapshot(), completed) {
+	closure, closureErr := closureRT.LoadManagedResult(t.Context(), finalTransfer.SafePoint.ID, reservation)
+	if closureErr != nil || !reflect.DeepEqual(closure, completed) {
 		t.Fatalf("original transfer closure missing: %v", closureErr)
 	}
 	// Native closure is the original immutable result; replay does not
 	// create a second Host receipt.
-	replay, closureErr := closureRT.ManagedRecoveryClosure(t.Context(), finalTransfer.SafePoint.ID)
-	if closureErr != nil || !replay.Matches(reservation) || !reflect.DeepEqual(replay.Snapshot(), completed) {
+	replay, closureErr := closureRT.LoadManagedResult(t.Context(), finalTransfer.SafePoint.ID, reservation)
+	if closureErr != nil || !reflect.DeepEqual(replay, completed) {
 		t.Fatalf("exact native closure replay: %v", closureErr)
 	}
 	var answer string
@@ -682,9 +682,13 @@ func newManagedRecoverySessionWithComposition(t *testing.T, db *gorm.DB, files s
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The explicit recovery path also proves a handle needs no replacement Config.
+	// Reopen with the original execution composition but different future
+	// sampling settings. The original sealed Config remains authoritative.
+	// Session.Resume requires the same Tool grants/policies; no transcript or
+	// replacement per-Run Model configuration is needed.
 	if !crash {
-		options.Config = harness.ConfigSnapshot{}
+		options.Config.AgentSpec.MaxModelOutputTokens = 1024
+		options.Config.AgentSpec.Instructions = "future turn only"
 	}
 	session, err := host.OpenSession(options)
 	if err != nil {

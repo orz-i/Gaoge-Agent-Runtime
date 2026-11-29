@@ -165,7 +165,7 @@ func (store *Store) Commit(ctx context.Context, runID string, expectedRevision u
 	}
 	if consumed != nil {
 		store.consumeEffectLocked(predecessor, nil)
-		transfer.Terminal = &snapshot
+		transfer.ResultDigest = kernel.ManagedDigest(snapshot)
 		store.saveManagedLocked(transfer)
 	}
 	if revoked {

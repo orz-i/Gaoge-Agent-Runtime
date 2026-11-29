@@ -363,7 +363,7 @@ func runRetirementManaged(t *testing.T, factory func(*testing.T) ManagedRecovery
 	}
 	retirementCallback(t, own, true, true)
 	before, e := f.store.LoadManagedRecoveryByID(t.Context(), f.point.ID)
-	if e != nil || before.Resolved() || before.Selection.Mode != kernel.ManagedResume || before.Terminal != nil {
+	if e != nil || before.Resolved() || before.Selection.Mode != kernel.ManagedResume || before.ResultDigest != "" {
 		t.Fatalf("premature closure: %v", e)
 	}
 	// Lose the actual native Finish ACK: the next reader must see both the
@@ -374,7 +374,7 @@ func runRetirementManaged(t *testing.T, factory func(*testing.T) ManagedRecovery
 	}
 	r, e := f.runtime.LoadOwnedRetirement(t.Context(), g.ID)
 	after, ce := f.store.LoadManagedRecoveryByID(t.Context(), f.point.ID)
-	if e != nil || ce != nil || !after.Resolved() || after.SafePoint.ID != f.point.ID || !r.MatchesManagedClosure(after, *after.Terminal) {
+	if e != nil || ce != nil || !after.Resolved() || after.SafePoint.ID != f.point.ID || !r.MatchesManagedClosure(after, r.Evidence.Snapshot) {
 		t.Fatalf("retirement omitted original closure: %v %v", e, ce)
 	}
 	if _, e = f.store.LookupChildExecution(t.Context(), g.ChildRunID); !errors.Is(e, kernel.ErrNotFound) {
@@ -387,12 +387,12 @@ func runRetirementManaged(t *testing.T, factory func(*testing.T) ManagedRecovery
 	forged.ClosureRefs = append([]kernel.ManagedClosureRef(nil), r.ClosureRefs...)
 	forged.ClosureRefs[0].SourceID = "foreign-suspension"
 	forged.Digest = forged.Identity()
-	if forged.MatchesManagedClosure(after, *after.Terminal) {
+	if forged.MatchesManagedClosure(after, r.Evidence.Snapshot) {
 		t.Fatal("foreign closure source gained original authority")
 	}
 	fresh := retirementRuntime(t, f.backend.Reopen())
 	retired, e := fresh.LoadOwnedRetirement(t.Context(), g.ID)
-	if e != nil || !retired.MatchesManagedClosure(after, *after.Terminal) || retired.Identity() != r.Identity() {
+	if e != nil || !retired.MatchesManagedClosure(after, r.Evidence.Snapshot) || retired.Identity() != r.Identity() {
 		t.Fatal("reopen lost managed lineage")
 	}
 	retirementSame(t, fresh, f.source, retired)

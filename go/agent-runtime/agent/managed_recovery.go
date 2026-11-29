@@ -65,42 +65,45 @@ func (r *Runner) managedTransitionPoint(inv ModelInvocation, binding kernel.Mana
 // It resumes only the exact persisted concrete continuation, after Kernel-first
 // read-only authorization and native mode admission. The common native callback-entry
 // transaction consumes the successor's recovery qualification before entry.
-func (r *Runner) RecoverManagedContinuation(ctx context.Context, original kernel.ManagedTransfer) (kernel.Snapshot, kernel.ManagedClosureProof, error) {
+func (r *Runner) RecoverManagedContinuation(ctx context.Context, original kernel.ManagedTransfer) (kernel.Snapshot, error) {
 	return r.recoverManagedContinuation(ctx, original, "", "")
 }
 
 // CancelManagedContinuation is the explicitly authorized native cancellation
 // command. The Store arbitrates it against successor admission.
-func (r *Runner) CancelManagedContinuation(ctx context.Context, original kernel.ManagedTransfer, reason string) (kernel.Snapshot, kernel.ManagedClosureProof, error) {
+func (r *Runner) CancelManagedContinuation(ctx context.Context, original kernel.ManagedTransfer, reason string) (kernel.Snapshot, error) {
 	return r.recoverManagedContinuation(ctx, original, kernel.ManagedCancel, reason)
 }
 
-func (r *Runner) recoverManagedContinuation(ctx context.Context, original kernel.ManagedTransfer, requiredMode kernel.ManagedRecoveryMode, reason string) (kernel.Snapshot, kernel.ManagedClosureProof, error) {
+func (r *Runner) recoverManagedContinuation(ctx context.Context, original kernel.ManagedTransfer, requiredMode kernel.ManagedRecoveryMode, reason string) (kernel.Snapshot, error) {
 	if !r.SupportsManagedRecovery() {
-		return kernel.Snapshot{}, kernel.ManagedClosureProof{}, ErrRootOutcomeUnknown
+		return kernel.Snapshot{}, ErrRootOutcomeUnknown
 	}
 	id := original.SafePoint.Host.RunID
 	current, err := r.runtime.LoadManagedRecovery(ctx, id)
 	if err != nil {
-		return kernel.Snapshot{}, kernel.ManagedClosureProof{}, err
+		return kernel.Snapshot{}, err
 	}
 	if !current.Valid() || kernel.ManagedDigest(current) != kernel.ManagedDigest(original) {
-		return kernel.Snapshot{}, kernel.ManagedClosureProof{}, kernel.ErrExecutionConflict
-	}
-	if expected, ok := r.runtime.ManagedDispatch(ctx, id); ok && kernel.ManagedDigest(expected) != kernel.ManagedDigest(current.SafePoint.Host) {
-		return kernel.Snapshot{}, kernel.ManagedClosureProof{}, kernel.ErrExecutionConflict
-	}
-	if err = r.runtime.VerifyManagedApproval(ctx, current.SafePoint.Host); err != nil {
-		return kernel.Snapshot{}, kernel.ManagedClosureProof{}, errors.Join(ErrRootOutcomeUnknown, err)
-	}
-	if _, err = r.validateManagedObligations(current.SafePoint); err != nil {
-		return kernel.Snapshot{}, kernel.ManagedClosureProof{}, err
+		return kernel.Snapshot{}, kernel.ErrExecutionConflict
 	}
 	// Native successor admission freezes the original selection in the
 	// current transfer. Successors cannot publish a new safe point for that
 	// dispatch, so a Host reservation lookup is not a recovery authority.
 	if requiredMode != "" && current.Selection.Mode != "" && current.Selection.Mode != requiredMode {
-		return kernel.Snapshot{}, kernel.ManagedClosureProof{}, kernel.ErrExecutionConflict
+		return kernel.Snapshot{}, kernel.ErrExecutionConflict
+	}
+	if expected, ok := r.runtime.ManagedDispatch(ctx, id); ok && kernel.ManagedDigest(expected) != kernel.ManagedDigest(current.SafePoint.Host) {
+		return kernel.Snapshot{}, kernel.ErrExecutionConflict
+	}
+	if err = r.runtime.VerifyManagedApproval(ctx, current.SafePoint.Host); err != nil {
+		return kernel.Snapshot{}, errors.Join(ErrRootOutcomeUnknown, err)
+	}
+	if _, err = r.validateManagedObligations(current.SafePoint); err != nil {
+		return kernel.Snapshot{}, err
+	}
+	if current.Resolved() {
+		return r.runtime.LoadManagedResult(ctx, current.SafePoint.ID, current.Selection)
 	}
 	if current.Selection.Mode == kernel.ManagedResume && current.SuccessorGrant.ID != "" &&
 		!current.Resolved() {
@@ -110,19 +113,21 @@ func (r *Runner) recoverManagedContinuation(ctx context.Context, original kernel
 			if scope, scopeErr := r.RootDeferredCleanupEligibility(ctx, id, source.Run.Revision); scopeErr == nil && scope.grant == current.SuccessorGrant {
 				next, receiptErr := r.ReconcileRootDeferredChildren(ctx, id, source.Run.Revision, scope)
 				if errors.Is(receiptErr, ErrToolOutcomeUnknown) && !scope.RetirementOnly() {
-					return next, kernel.ManagedClosureProof{}, nil
+					return next, nil
 				}
 				if receiptErr != nil {
-					return next, kernel.ManagedClosureProof{}, receiptErr
+					return next, receiptErr
 				}
-				p, closeErr := r.runtime.ManagedRecoveryClosure(ctx, current.SafePoint.ID)
-				return next, p, closeErr
+				committed, closeErr := r.runtime.LoadManagedResult(ctx, current.SafePoint.ID, current.Selection)
+				if closeErr != nil {
+					return next, closeErr
+				}
+				if kernel.ManagedDigest(next) != kernel.ManagedDigest(committed) {
+					return next, kernel.ErrExecutionConflict
+				}
+				return committed, nil
 			}
 		}
-	}
-	if current.Resolved() {
-		p, e := r.runtime.ManagedRecoveryClosure(ctx, current.SafePoint.ID)
-		return p.Snapshot(), p, e
 	}
 	var cancelReason []string
 	if requiredMode == kernel.ManagedCancel {
@@ -130,42 +135,41 @@ func (r *Runner) recoverManagedContinuation(ctx context.Context, original kernel
 	}
 	selected, obligations, err := r.authorizeManagedFrontier(ctx, current, cancelReason...)
 	if err != nil {
-		return kernel.Snapshot{}, kernel.ManagedClosureProof{}, err
+		return kernel.Snapshot{}, err
 	}
 	if requiredMode != "" && selected.Authorization().Mode != requiredMode {
-		return kernel.Snapshot{}, kernel.ManagedClosureProof{}, kernel.ErrExecutionConflict
+		return kernel.Snapshot{}, kernel.ErrExecutionConflict
 	}
 	if selected.Authorization().Mode == kernel.ManagedCancel {
 		point := selected.Point()
 		_, _, e := r.runtime.ApplyControl(ctx, point.Host.RunID, point.Source.Run.Revision, selected.CancellationGuard(), kernel.Mutation{}, nil)
 		if e != nil {
-			return kernel.Snapshot{}, kernel.ManagedClosureProof{}, e
+			return kernel.Snapshot{}, e
 		}
-		p, e := r.runtime.ManagedRecoveryClosure(ctx, point.ID)
-		return p.Snapshot(), p, e
+		return r.runtime.LoadManagedResult(ctx, point.ID, selected.Authorization())
 	}
 	point := selected.Point()
 	scoped, v, err := r.runtime.AdmitManagedContinuation(ctx, selected, r.runExecution.OwnerID, r.runExecution.LeaseDuration)
 	if err != nil {
-		return kernel.Snapshot{}, kernel.ManagedClosureProof{}, err
+		return kernel.Snapshot{}, err
 	}
 	snapshot, err := scoped.Load(ctx, id)
 	if err != nil {
-		return kernel.Snapshot{}, kernel.ManagedClosureProof{}, err
+		return kernel.Snapshot{}, err
 	}
 	// Admission reserves the exact original obligation. Recheck the
 	// same point before entry, including any read-only Context rollover.
 	if obligations, err = r.preflightManagedPoint(ctx, point, snapshot); err != nil {
-		return snapshot, kernel.ManagedClosureProof{}, err
+		return snapshot, err
 	}
 	if _, err := decodeState(snapshot.State); err != nil {
-		return snapshot, kernel.ManagedClosureProof{}, err
+		return snapshot, err
 	}
 	// Rebind only the original stored dispatch. This is a storage read before
 	// native callback entry; it does not create a second physical dispatch.
 	ctx, err = r.runtime.BindManagedDispatch(ctx, point.Host)
 	if err != nil {
-		return snapshot, kernel.ManagedClosureProof{}, err
+		return snapshot, err
 	}
 	// Carry the exact original ledger into native Run admission; do not
 	// Ensure/Register or rebind the original managed source during recovery.
@@ -180,14 +184,22 @@ func (r *Runner) recoverManagedContinuation(ctx context.Context, original kernel
 			return owner.drive(drive, frontier)
 		})
 	})
-	closure, closureErr := r.runtime.ManagedRecoveryClosure(context.WithoutCancel(ctx), point.ID)
+	committed, closureErr := r.runtime.LoadManagedResult(context.WithoutCancel(ctx), point.ID, selected.Authorization())
 	if closureErr != nil {
 		if runErr == nil {
 			if scope, err := r.RootDeferredCleanupEligibility(ctx, id, result.Run.Revision); err == nil && scope.grant == v.Grant && !scope.RetirementOnly() {
-				return result, kernel.ManagedClosureProof{}, nil
+				return result, nil
 			}
 		}
-		return result, kernel.ManagedClosureProof{}, errors.Join(runErr, ErrRootOutcomeUnknown, closureErr)
+		return result, errors.Join(runErr, ErrRootOutcomeUnknown, closureErr)
 	}
-	return result, closure, runErr
+	if kernel.ManagedDigest(result) != kernel.ManagedDigest(committed) {
+		return result, errors.Join(runErr, kernel.ErrExecutionConflict)
+	}
+	switch committed.Run.Status {
+	case kernel.RunStatusCompleted, kernel.RunStatusFailed, kernel.RunStatusCancelled:
+		// A verified original terminal result wins over its returned error.
+		return committed, nil
+	}
+	return committed, runErr
 }

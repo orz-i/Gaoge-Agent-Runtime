@@ -368,7 +368,8 @@ func runManagedStoreSelectionAndExactACK(t *testing.T, factory func(*testing.T) 
 				if _, e = cancelManagedStoreFixture(t.Context(), f.store, foreignCancel); !errors.Is(e, kernel.ErrExecutionConflict) {
 					t.Fatalf("different cancellation overwrote selection: %v", e)
 				}
-				if kernel.ManagedDigest(result.Terminal.State) != kernel.ManagedDigest(f.source.State) || result.Terminal.EventHead != f.source.EventHead+1 {
+				committed, loadErr := f.runtime.Load(t.Context(), f.source.Run.ID)
+				if loadErr != nil || !result.MatchesResult(committed) || kernel.ManagedDigest(committed.State) != kernel.ManagedDigest(f.source.State) || committed.EventHead != f.source.EventHead+1 {
 					t.Fatal("cancel lost receipt or journal source")
 				}
 				managedStoreReopenEqual(t, f, result)
@@ -520,12 +521,12 @@ func runManagedStoreFinishClosesHistoricalTransfer(t *testing.T, factory func(*t
 	retired := retirementFixture{backend: f.backend, rt: f.runtime, bound: scoped, store: f.store, source: next, lease: enabled.SuccessorLease, grant: g}
 	retirementCallback(t, retired, true, true)
 	before, e := f.store.LoadManagedRecoveryByID(t.Context(), f.point.ID)
-	if e != nil || before.Resolved() || before.Selection.Mode != kernel.ManagedResume || before.Terminal != nil {
+	if e != nil || before.Resolved() || before.Selection.Mode != kernel.ManagedResume || before.ResultDigest != "" {
 		t.Fatalf("mark prematurely closed transfer: %v", e)
 	}
 	receipt := retirementFinish(t, retired)
 	original, e := f.store.LoadManagedRecoveryByID(t.Context(), f.point.ID)
-	if e != nil || !original.Resolved() || original.Selection.Mode != kernel.ManagedResume || original.Terminal == nil || kernel.ManagedDigest(*original.Terminal) != kernel.ManagedDigest(next) || !receipt.MatchesManagedClosure(original, next) {
+	if e != nil || !original.Resolved() || original.Selection.Mode != kernel.ManagedResume || !original.MatchesResult(next) || !receipt.MatchesManagedClosure(original, next) {
 		t.Fatalf("Finish did not atomically close exact transfer: %v", e)
 	}
 
@@ -595,11 +596,7 @@ func managedStoreReopenEqual(t *testing.T, f managedStoreFixture, want kernel.Ma
 	if e != nil {
 		t.Fatal(e)
 	}
-	expected := f.source
-	if want.Terminal != nil {
-		expected = *want.Terminal
-	}
-	if kernel.ManagedDigest(actual) != kernel.ManagedDigest(expected) {
+	if want.Resolved() && !want.MatchesResult(actual) || !want.Resolved() && kernel.ManagedDigest(actual) != kernel.ManagedDigest(f.source) {
 		t.Fatal("reopen full aggregate changed")
 	}
 	authority, e := store.ManagedRecoveryAuthority(t.Context())
@@ -803,7 +800,7 @@ func runManagedResumeCancelElection(t *testing.T, factory func(*testing.T) Manag
 				if _, e = enableManagedRecovery(t.Context(), peer, q); !errors.Is(e, kernel.ErrExecutionConflict) {
 					t.Fatalf("losing resume acquired authority: %v", e)
 				}
-				if !result.Resolved() || result.Selection.Mode != kernel.ManagedCancel || result.Terminal == nil {
+				if !result.Resolved() || result.Selection.Mode != kernel.ManagedCancel || result.ResultDigest == "" {
 					t.Fatal("invalid cancel winner")
 				}
 				if _, e = f.store.LookupChildExecution(t.Context(), f.source.Run.ID); !errors.Is(e, kernel.ErrNotFound) {

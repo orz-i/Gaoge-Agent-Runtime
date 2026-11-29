@@ -148,17 +148,18 @@ func TestManagedRecoveryModeAndExactDigest(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	if m.Record.Run.Status != RunStatusCancelled || ManagedDigest(m.Record.State) != ManagedDigest(s.State) || cancelled.Terminal != nil {
+	if m.Record.Run.Status != RunStatusCancelled || ManagedDigest(m.Record.State) != ManagedDigest(s.State) || cancelled.ResultDigest != "" {
 		t.Fatal("cancel changed original evidence")
 	}
-	cancelled.Terminal = &Snapshot{Run: m.Record.Run, State: m.Record.State, EventHead: s.EventHead + int64(len(m.Events))}
-	if !ManagedCancelReplay(cancelled, cq, *cancelled.Terminal) {
+	result := Snapshot{Run: m.Record.Run, State: m.Record.State, EventHead: s.EventHead + int64(len(m.Events))}
+	cancelled.ResultDigest = ManagedDigest(result)
+	if !ManagedCancelReplay(cancelled, cq, result) {
 		t.Fatal("cancel ACK replay rejected")
 	}
 	forged := cancelP
 	forged.reservation.CancellationReason = "different"
 	cq = forged
-	if ManagedCancelReplay(cancelled, cq, *cancelled.Terminal) {
+	if ManagedCancelReplay(cancelled, cq, result) {
 		t.Fatal("foreign cancellation receipt adopted")
 	}
 	cq = proof
@@ -178,7 +179,7 @@ func TestManagedTransferWireRejectsRetiredAuthority(t *testing.T) {
 		if err = json.Unmarshal(raw, &restored); err != nil || !restored.Valid() || ManagedDigest(restored) != ManagedDigest(original) {
 			t.Fatalf("native wire changed: %v", err)
 		}
-		for _, retired := range []string{`"State":"INVALIDATED"`, `"Generation":1`, `"ClaimantID":"old"`, `"Activations":[]`} {
+		for _, retired := range []string{`"State":"INVALIDATED"`, `"Generation":1`, `"ClaimantID":"old"`, `"Activations":[]`, `"Terminal":null`, `"Terminal":{"Run":{}}`} {
 			if err := json.Unmarshal(append([]byte("{"+retired+","), raw[1:]...), &restored); err == nil {
 				t.Fatalf("retired transfer field accepted: %s", retired)
 			}

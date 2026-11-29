@@ -136,7 +136,7 @@ func (s *Store) managedSoleGrantLocked(runID, grantID string) bool {
 }
 
 func (s *Store) observeManagedLocked(t kernel.ManagedTransfer) (kernel.ManagedTransfer, error) {
-	if t.SuccessorGrant.ID != "" && t.Terminal == nil {
+	if t.SuccessorGrant.ID != "" && t.ResultDigest == "" {
 		if receipt := s.effects[t.SuccessorGrant.ID].retirement; receipt != nil {
 			closed, e := kernel.ObserveManagedRetirement(t, *receipt)
 			if e != nil {

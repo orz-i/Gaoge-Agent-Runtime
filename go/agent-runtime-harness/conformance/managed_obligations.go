@@ -247,12 +247,12 @@ func ManagedOriginalObligations(t *testing.T, factory func(*testing.T) (kernel.S
 				if e != nil {
 					t.Fatal(e)
 				}
-				receipt, e := rt.ManagedRecoveryClosure(ctx, closed.SafePoint.ID)
+				receipt, e := rt.LoadManagedResult(ctx, closed.SafePoint.ID, closed.Selection)
 				if e != nil {
 					t.Fatal(e)
 				}
 				l, le := ks.LoadBudget(ctx, pending.Turn.ID)
-				if !receipt.Matches(closed.Selection) || le != nil || !l.RunCancelled(root.ExecutionRefID) || !l.FinishedRuns[root.ExecutionRefID] {
+				if !closed.MatchesResult(receipt) || le != nil || !l.RunCancelled(root.ExecutionRefID) || !l.FinishedRuns[root.ExecutionRefID] {
 					t.Fatalf("native CANCEL did not commit accounting: %v", le)
 				}
 			}

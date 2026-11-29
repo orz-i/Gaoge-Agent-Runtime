@@ -212,7 +212,7 @@ type ManagedTransfer struct {
 	Selection      ManagedRecoveryAuthorization
 	SuccessorGrant ChildExecutionGrant
 	SuccessorLease ExecutionLease
-	Terminal       *Snapshot
+	ResultDigest   string `json:",omitempty"`
 }
 
 // Reject retired wire fields, including nested Host reservation tuples.
@@ -230,11 +230,12 @@ func (t *ManagedTransfer) UnmarshalJSON(raw []byte) error {
 }
 
 func (t ManagedTransfer) Valid() bool {
-	return t.SafePoint.Valid() && (t.Selection == (ManagedRecoveryAuthorization{}) || t.Selection.Valid())
+	return t.SafePoint.Valid() && (t.Selection == (ManagedRecoveryAuthorization{}) || t.Selection.Valid()) &&
+		(t.ResultDigest == "" || validToolReceiptDigest(t.ResultDigest) && t.Selection.Valid() && t.Revision >= t.SafePoint.Source.Run.Revision)
 }
 
 func (t ManagedTransfer) Resolved() bool {
-	return t.Valid() && t.Terminal != nil && t.Selection.Valid()
+	return t.Valid() && t.ResultDigest != ""
 }
 
 type ManagedRecoveryAuthorization struct {
@@ -336,7 +337,7 @@ type ManagedFrontierQualification struct {
 func (q ManagedFrontierQualification) matches(t ManagedTransfer, s Snapshot) bool {
 	o, ok := q.point.AgentObligations()
 	return q.proof != nil && ok && t.SafePoint.LifecycleVersion == ManagedLifecycleAgentObligations &&
-		t.Valid() && t.Terminal == nil && t.Selection.Mode == "" && t.SuccessorGrant.ID == "" && s.Run.Revision > t.SafePoint.Source.Run.Revision &&
+		t.Valid() && t.ResultDigest == "" && t.Selection.Mode == "" && t.SuccessorGrant.ID == "" && s.Run.Revision > t.SafePoint.Source.Run.Revision &&
 		ManagedDigest(q.prior) == ManagedDigest(t) && o.RequalifiedFrom == t.SafePoint.ID &&
 		q.point.Valid() && q.point.Host.RunID == s.Run.ID && reflect.DeepEqual(q.point.Host, t.SafePoint.Host) &&
 		q.point.OriginalGrant == t.SafePoint.OriginalGrant && sameManagedLease(q.point.OriginalLease, t.SafePoint.OriginalLease) &&
@@ -380,7 +381,7 @@ func (p ManagedAdmissionProof) Authorization() ManagedRecoveryAuthorization {
 }
 func (p ManagedAdmissionProof) Matches(t ManagedTransfer, mode ManagedRecoveryMode) bool {
 	r := p.reservation
-	if !p.valid || !r.Valid() || r.Mode != mode || !t.Valid() || t.Terminal != nil || ManagedDigest(t) != ManagedDigest(p.transfer) {
+	if !p.valid || !r.Valid() || r.Mode != mode || !t.Valid() || t.ResultDigest != "" || ManagedDigest(t) != ManagedDigest(p.transfer) {
 		return false
 	}
 	return t.Selection.Mode == "" || t.Selection == r
@@ -609,7 +610,7 @@ func managedCancellationMutation(t ManagedTransfer, p ManagedAdmissionProof, s S
 // transaction. Store-time expiry and identity are checked together, not by a
 // preliminary read. No durable PARKED state is produced.
 func ValidateManagedRecoverySource(t ManagedTransfer, q ManagedRecoverySourceRequest, s Snapshot, l ExecutionLease, g ChildExecutionGrant, a ManagedAuthority, physicalEpoch uint64, now time.Time) (ManagedTransfer, error) {
-	if q.RunID != s.Run.ID || q.SuspensionID != t.SafePoint.ID || q.ExpectedRevision != s.Run.Revision || !t.Valid() || t.Terminal != nil || (q.ExpectedTransferDigest != "" && q.ExpectedTransferDigest != ManagedDigest(t)) || a != t.SafePoint.Host.KernelAuthority {
+	if q.RunID != s.Run.ID || q.SuspensionID != t.SafePoint.ID || q.ExpectedRevision != s.Run.Revision || !t.Valid() || t.ResultDigest != "" || (q.ExpectedTransferDigest != "" && q.ExpectedTransferDigest != ManagedDigest(t)) || a != t.SafePoint.Host.KernelAuthority {
 		return ManagedTransfer{}, ErrExecutionConflict
 	}
 	if q.Qualification.proof != nil {
@@ -642,26 +643,18 @@ func ManagedInitialTransfer(p ManagedSafePoint) ManagedTransfer {
 	return ManagedTransfer{SafePoint: managedClone(p), Revision: p.Source.Run.Revision}
 }
 
-// ManagedClosureProof is an observation of the exact native result.
-// Its single private transfer already includes the verified terminal snapshot.
-type ManagedClosureProof struct{ transfer ManagedTransfer }
-
-func (p ManagedClosureProof) Transfer() ManagedTransfer { return managedClone(p.transfer) }
-func (p ManagedClosureProof) Snapshot() Snapshot {
-	if p.transfer.Terminal == nil {
-		return Snapshot{}
-	}
-	return managedClone(*p.transfer.Terminal)
-}
-func (p ManagedClosureProof) Resolved() bool { return p.transfer.Resolved() }
-func (p ManagedClosureProof) Matches(r ManagedRecoveryAuthorization) bool {
-	return p.Resolved() && p.transfer.Selection == r
+// MatchesResult compares the original committed result, not a second
+// persisted Snapshot. The Run/Effect transaction remains the sole owner.
+func (t ManagedTransfer) MatchesResult(s Snapshot) bool {
+	return t.Resolved() && s.Run.ID == t.SafePoint.Host.RunID && s.Run.Revision == t.Revision &&
+		(t.Selection.Mode != ManagedCancel || s.Run.Status == RunStatusCancelled) &&
+		t.ResultDigest == ManagedDigest(s)
 }
 
 func ManagedCancelReplay(t ManagedTransfer, p ManagedAdmissionProof, s Snapshot) bool {
 	original := p.transfer
 	return p.Matches(original, ManagedCancel) && t.Resolved() && t.Selection.Mode == ManagedCancel &&
 		t.SafePoint.ID == original.SafePoint.ID && s.Run.ID == original.SafePoint.Host.RunID && ManagedDigest(t.SafePoint) == ManagedDigest(original.SafePoint) &&
-		t.Terminal != nil && s.Run.Revision == original.SafePoint.Source.Run.Revision+1 &&
-		ManagedDigest(*t.Terminal) == ManagedDigest(s) && t.Selection == p.reservation
+		s.Run.Revision == original.SafePoint.Source.Run.Revision+1 &&
+		t.MatchesResult(s) && t.Selection == p.reservation
 }

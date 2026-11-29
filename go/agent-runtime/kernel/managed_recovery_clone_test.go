@@ -20,7 +20,7 @@ func managedCopyFixture() ManagedTransfer {
 	grant := ChildExecutionGrant{ID: "grant", ChildRunID: "run", ExpectedRevision: 3, ExecutionOwnerID: "owner", ExecutionLeaseID: "lease", ExecutionEpoch: 4, AdmissionSourceHash: "source", AdmissionOperation: "prepare"}
 	lease := ExecutionLease{RunID: "run", OwnerID: "owner", LeaseID: "lease", Epoch: 4, ExpiresAt: now}
 	return ManagedTransfer{SafePoint: ManagedSafePoint{Host: binding, OriginalGrant: grant, OriginalLease: lease, Source: snapshot, LifecycleSource: raw()},
-		Selection: selection, SuccessorGrant: grant, SuccessorLease: lease, Terminal: &snapshot}
+		Selection: selection, SuccessorGrant: grant, SuccessorLease: lease, ResultDigest: ManagedDigest(snapshot)}
 }
 
 func mutateManagedSnapshot(v *Snapshot) {
@@ -83,7 +83,7 @@ func TestManagedFiniteCopiesIsolateAllPersistenceLeaves(t *testing.T) {
 		checkManagedCopyIsolation(t, managedCopyFixture(), func(v *ManagedTransfer) {
 			mutateManagedPoint(&v.SafePoint)
 			v.Selection.CancellationReason = "changed"
-			mutateManagedSnapshot(v.Terminal)
+			v.ResultDigest = "changed"
 		})
 	})
 }
@@ -93,7 +93,7 @@ func TestManagedFiniteCopiesPreserveNilEmptyAndMalformedRaw(t *testing.T) {
 		binding := ManagedHostBinding{Source: raw}
 		snapshot := Snapshot{State: raw, Checkpoint: &Checkpoint{Payload: raw, Response: raw}, Result: &Result{Content: raw}}
 		point := ManagedSafePoint{Host: binding, Source: snapshot, LifecycleSource: raw}
-		transfer := ManagedTransfer{SafePoint: point, Terminal: &snapshot}
+		transfer := ManagedTransfer{SafePoint: point, ResultDigest: ManagedDigest(snapshot)}
 		if !reflect.DeepEqual(binding, managedClone(binding)) || !reflect.DeepEqual(snapshot, managedClone(snapshot)) ||
 			!reflect.DeepEqual(point, managedClone(point)) || !reflect.DeepEqual(transfer, managedClone(transfer)) {
 			t.Fatalf("copy normalized nil/empty/malformed evidence: raw=%#v", raw)

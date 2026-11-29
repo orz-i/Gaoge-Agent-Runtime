@@ -48,3 +48,44 @@ func TestLegacyEffectProfilesRefusedWithoutWrites(t *testing.T) {
 		})
 	}
 }
+
+func TestRetiredManagedTerminalWireRefusedWithoutWrites(t *testing.T) {
+	for _, payload := range []string{`{"Terminal":null}`, `{"Terminal":{"Run":{"ID":"original"}}}`} {
+		path := ownedPrivatePath(t, "retired-managed.sqlite")
+		s, err := CreateNew(t.Context(), path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = s.Close(); err != nil {
+			t.Fatal(err)
+		}
+		raw, err := sql.Open("sqlite", "file:"+filepath.ToSlash(path))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = raw.Exec("PRAGMA foreign_keys=OFF"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err = raw.Exec("INSERT INTO runtime_managed_history(suspension_id,recovery_id,run_id,revision,payload_json) VALUES(?,?,?,?,?)", "old", "old-recovery", "old-run", 1, []byte(payload)); err != nil {
+			t.Fatal(err)
+		}
+		if err = raw.Close(); err != nil {
+			t.Fatal(err)
+		}
+		before, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		opened, err := OpenExisting(t.Context(), path)
+		if !errors.Is(err, ErrUnsupportedSchema) {
+			if opened != nil {
+				opened.Close()
+			}
+			t.Fatalf("retired terminal wire accepted: %v", err)
+		}
+		after, err := os.ReadFile(path)
+		if err != nil || string(before) != string(after) {
+			t.Fatalf("rejected profile changed: %v", err)
+		}
+	}
+}

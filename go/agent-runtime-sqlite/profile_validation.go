@@ -8,7 +8,8 @@ import (
 func validateFinalRetirements(ctx context.Context, q schemaQuery) error {
 	var pending int
 	if err := q.QueryRowContext(ctx, `SELECT count(*) FROM runtime_managed_history WHERE json_type(CAST(payload_json AS TEXT),'$.State') IS NOT NULL
-        OR json_type(CAST(payload_json AS TEXT),'$.Selection.ID') IS NOT NULL`).Scan(&pending); err != nil {
+        OR json_type(CAST(payload_json AS TEXT),'$.Selection.ID') IS NOT NULL
+        OR json_type(CAST(payload_json AS TEXT),'$.Terminal') IS NOT NULL`).Scan(&pending); err != nil {
 		return err
 	}
 	if pending != 0 {

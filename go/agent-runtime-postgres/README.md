@@ -16,6 +16,9 @@ reconciling obsolete executions and following
 [`docs/migrations/retire-obsolete-orchestration.sql`](../../docs/migrations/retire-obsolete-orchestration.sql).
 
 Managed recovery derives current state from the unique latest history revision.
+Resolved transfers retain only the result digest; the exact result is read from
+the original Run and native retirement evidence. Profiles containing the retired
+`Terminal` field (including null) must be drained by the previous writer.
 `Migrate` initializes or verifies the current fresh-profile layout; it rejects
 legacy Effect, identity, retirement and Managed-current tables before any
 schema writes. Drain or quarantine obligations with the previous writer and

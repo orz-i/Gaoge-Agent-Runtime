@@ -662,7 +662,7 @@ func (s *Store) Commit(ctx context.Context, runID string, expectedRevision uint6
 		return kernel.Snapshot{}, false, err
 	}
 	if managed {
-		transfer.Terminal = &snapshot
+		transfer.ResultDigest = kernel.ManagedDigest(snapshot)
 		if err = sqliteSaveManaged(ctx, tx, transfer); err != nil {
 			return kernel.Snapshot{}, false, err
 		}

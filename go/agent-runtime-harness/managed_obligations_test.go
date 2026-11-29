@@ -210,9 +210,9 @@ func TestManagedContextCarriesOriginalBudgetAndInputCursor(t *testing.T) {
 				if e != nil {
 					t.Fatal(e)
 				}
-				closure, e := options.Runtime.ManagedRecoveryClosure(ctx, transferred.SafePoint.ID)
+				closure, e := options.Runtime.LoadManagedResult(ctx, transferred.SafePoint.ID, transferred.Selection)
 				l, le := base.LoadBudget(ctx, pending.Turn.ID)
-				if e != nil || !closure.Matches(transferred.Selection) || le != nil || !l.RunCancelled(root.ExecutionRefID) || !l.FinishedRuns[root.ExecutionRefID] {
+				if e != nil || !transferred.MatchesResult(closure) || le != nil || !l.RunCancelled(root.ExecutionRefID) || !l.FinishedRuns[root.ExecutionRefID] {
 					t.Fatalf("native CANCEL did not commit accounting: %v %v", e, le)
 				}
 			}

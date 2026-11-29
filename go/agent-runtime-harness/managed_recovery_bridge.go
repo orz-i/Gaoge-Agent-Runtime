@@ -146,39 +146,15 @@ func (r *Runner) recoverManagedInvocation(ctx context.Context, inv Invocation) (
 	if native == nil {
 		return kernel.Snapshot{}, err != nil, err
 	}
-	// An already committed native closure needs projection only, never a
-	// Host reservation lookup or a second dispatch admission.
-	if transfer.Resolved() {
-		proof, proofErr := r.runtime.ManagedRecoveryClosure(ctx, transfer.SafePoint.ID)
-		if proofErr != nil || !proof.Matches(transfer.Selection) {
-			return kernel.Snapshot{}, true, errors.Join(ErrConflict, proofErr)
-		}
-		snap := proof.Snapshot()
-		return snap, true, r.verifyManagedCancellationScope(ctx, inv)
-	}
-	// The Agent binds the original Host source itself at its native entry
-	// boundary. No separate Host recovery selection precedes that call.
-	snap, proof, runErr := native.RecoverManagedContinuation(ctx, transfer)
-	// A real returned successor may be waiting for its original child
-	// receipt. Do not close the original Host dispatch until retirement.
-	if !proof.Resolved() {
-		return snap, true, runErr
-	}
-	// A known terminal failure is an original result, not an uncertain
-	// callback. Close only with the same durable snapshot and retirement;
-	// return nonterminal errors only after closing the known physical dispatch.
-	if kernel.ManagedDigest(snap) != kernel.ManagedDigest(proof.Snapshot()) {
-		return snap, true, errors.Join(ErrConflict, runErr)
-	}
+	// The Agent returns the verified native result (or the actual unresolved
+	// continuation error); product projection never consumes another proof.
+	snap, runErr := native.RecoverManagedContinuation(ctx, transfer)
 	if snap.Run.Status == kernel.RunStatusCancelled {
 		if e := r.verifyManagedCancellationScope(ctx, inv); e != nil {
 			return snap, true, errors.Join(runErr, e)
 		}
 	}
-	if runErr != nil && !terminalRuntimeStatus(snap.Run.Status) {
-		return snap, true, runErr
-	}
-	return snap, true, nil
+	return snap, true, runErr
 }
 
 // cancelManagedOriginal passes the authorized root cancellation to the same
@@ -203,11 +179,11 @@ func (r *Runner) cancelManagedOriginal(ctx context.Context, turn Turn, inv Invoc
 	}
 	// No new Host cancellation fence or mode reservation. The already
 	// authorized command competes in the original native execution transaction.
-	snap, proof, err := native.CancelManagedContinuation(ctx, t, reason)
+	snap, err := native.CancelManagedContinuation(ctx, t, reason)
 	if err != nil {
 		return Snapshot{}, true, err
 	}
-	if !proof.Resolved() || proof.Transfer().Selection.Mode != kernel.ManagedCancel || snap.Run.Status != kernel.RunStatusCancelled || kernel.ManagedDigest(proof.Snapshot()) != kernel.ManagedDigest(snap) {
+	if snap.Run.Status != kernel.RunStatusCancelled {
 		return Snapshot{}, true, ErrConflict
 	}
 	if err = r.verifyManagedCancellationScope(ctx, inv); err != nil {

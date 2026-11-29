@@ -190,7 +190,8 @@ func TestRealPostgresManagedNativeElectionAfterProcessCrash(t *testing.T) {
 				if _, _, e = peerRT.AdmitManagedContinuation(t.Context(), resume, "loser", time.Second); !errors.Is(e, kernel.ErrExecutionConflict) {
 					t.Fatalf("losing resume: %v", e)
 				}
-				if committed.Terminal == nil || committed.Terminal.Run.ErrorDetail != "original stop" {
+				result, loadErr := peerRT.LoadManagedResult(t.Context(), committed.SafePoint.ID, committed.Selection)
+				if loadErr != nil || !committed.MatchesResult(result) || result.Run.ErrorDetail != "original stop" {
 					t.Fatal("native cancellation reason lost")
 				}
 			}

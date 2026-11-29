@@ -490,7 +490,7 @@ func (store *KernelStore) Commit(ctx context.Context, runID string, expectedRevi
 			return applyErr
 		}
 		if managed {
-			transfer.Terminal = &snapshot
+			transfer.ResultDigest = kernel.ManagedDigest(snapshot)
 			return pgSaveManaged(tx, transfer)
 		}
 		if managedPoint != nil {
