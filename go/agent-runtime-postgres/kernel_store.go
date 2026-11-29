@@ -305,6 +305,10 @@ func (s *KernelStore) Commit(ctx context.Context, id string, rev uint64, m kerne
 		if e = kernel.ValidateEffectCommit(current, m, a); e != nil {
 			return e
 		}
+		if row.ExecutionQuarantineRevision != 0 && !a.ReceiptOnly() &&
+			(a.Control == nil || a.Control.Kind != kernel.ControlCancel && a.Control.Kind != kernel.ControlDeadline) {
+			return kernel.ErrExecutionQuarantined
+		}
 		now, e := pgStoreNow(tx)
 		if e != nil {
 			return e
@@ -324,9 +328,6 @@ func (s *KernelStore) Commit(ctx context.Context, id string, rev uint64, m kerne
 				}
 			} else if !pgLeaseMatches(row, *a.Lease, now) {
 				return kernel.ErrExecutionConflict
-			}
-			if row.ExecutionQuarantineRevision != 0 {
-				return kernel.ErrExecutionQuarantined
 			}
 			if current.Run.Status != kernel.RunStatusRunning && !a.AllowsRemoteEffects(current.Run.Kind) {
 				return kernel.ErrExecutionRequired

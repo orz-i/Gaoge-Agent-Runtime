@@ -350,6 +350,9 @@ func (s *Store) Commit(ctx context.Context, id string, rev uint64, m kernel.Stor
 	}
 	revoked := false
 	if !a.ReceiptOnly() && (a.Control == nil || a.Control.Kind != kernel.ControlCancel && a.Control.Kind != kernel.ControlDeadline) {
+		if quarantine != 0 {
+			return kernel.Snapshot{}, false, kernel.ErrExecutionQuarantined
+		}
 		if e = sqliteValidateLiveRunOwners(ctx, tx, current.Run); e != nil {
 			return kernel.Snapshot{}, false, e
 		}
@@ -369,9 +372,6 @@ func (s *Store) Commit(ctx context.Context, id string, rev uint64, m kernel.Stor
 			}
 		} else if uint64(epoch) != a.Lease.Epoch || owner != a.Lease.OwnerID || token != a.Lease.LeaseID || expiry <= now {
 			return kernel.Snapshot{}, false, kernel.ErrExecutionConflict
-		}
-		if quarantine != 0 {
-			return kernel.Snapshot{}, false, kernel.ErrExecutionQuarantined
 		}
 		if current.Run.Status != kernel.RunStatusRunning && !a.AllowsRemoteEffects(current.Run.Kind) {
 			return kernel.Snapshot{}, false, kernel.ErrExecutionRequired
