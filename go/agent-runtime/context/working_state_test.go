@@ -3,6 +3,7 @@ package context_test
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -197,18 +198,20 @@ func TestWorkingStateRequiresExactCheckpointSource(t *testing.T) {
 	}
 }
 
-func TestWorkingStateCaptureAndCompactionKeepAnIndependentProjection(t *testing.T) {
+func TestWorkingStateRolloverAndCompactionKeepAnIndependentProjection(t *testing.T) {
 	manager, previous := workingStateCheckpoint(t, "u1", "a1", "u2", "a2", "u3")
 	messages := append(runtimectx.Materialize(previous.Window),
 		model.Message{Role: model.RoleAssistant, ToolCalls: []tools.Call{{ID: "working-tool", ToolKey: "lookup", Arguments: json.RawMessage(`{}`)}}},
 		model.Message{Role: model.RoleTool, ToolCallID: "working-tool", Content: model.TextParts(strings.Repeat("exact tool result ", 200))},
 	)
-	captured, err := manager.Capture(t.Context(), runtimectx.CaptureRequest{
-		Previous: previous, StaticFingerprint: previous.StaticFingerprint, RunID: "working-run", Messages: messages,
-	})
+	window := runtimectx.CloneWindow(previous.Window)
+	for i, message := range messages[len(runtimectx.Materialize(previous.Window)):] {
+		window.Entries = append(window.Entries, runtimectx.Entry{ID: fmt.Sprintf("runtime-%d", i), Message: message})
+	}
+	captured, err := manager.Rollover(t.Context(), runtimectx.RolloverRequest{Previous: previous, Window: window, Reason: "pressure"})
 	requireNoError(t, err)
 	if len(captured.Window.Entries) != len(previous.Window.Entries)+2 || !reflect.DeepEqual(captured.Window.WorkingState, previous.Window.WorkingState) {
-		t.Fatal("Capture counted the protected projection as runtime history")
+		t.Fatal("Rollover counted the protected projection as runtime history")
 	}
 	assertOneWorkingStateProjection(t, captured.Window)
 	portable, err := manager.CompactPortable(runtimectx.PortableCompactionRequest{
@@ -247,17 +250,17 @@ func TestWorkingStateCaptureAndCompactionKeepAnIndependentProjection(t *testing.
 	if !reflect.DeepEqual(reset.ArtifactIDs, rolled.ArtifactIDs) || !reflect.DeepEqual(reset.Window.WorkingState, rolled.Window.WorkingState) {
 		t.Fatal("same-branch cache reset lost independent state or its archived evidence")
 	}
-	rebound, err := manager.BindModelWindow(t.Context(), rolled, "first-window")
+	rebound, err := manager.Rollover(t.Context(), runtimectx.RolloverRequest{Previous: rolled, Window: rolled.Window, Reason: "model_window_changed", ModelWindowFingerprint: "first-window"})
 	requireNoError(t, err)
-	rebound, err = manager.BindModelWindow(t.Context(), rebound, "changed-window")
+	rebound, err = manager.Rollover(t.Context(), runtimectx.RolloverRequest{Previous: rebound, Window: rebound.Window, Reason: "model_window_changed", ModelWindowFingerprint: "changed-window"})
 	requireNoError(t, err)
 	assertOneWorkingStateProjection(t, rebound.Window)
 	mutated := runtimectx.Materialize(captured.Window)
 	mutated[1].Content = model.TextParts("replaced task state")
-	if _, err = manager.Capture(t.Context(), runtimectx.CaptureRequest{
-		Previous: captured, StaticFingerprint: captured.StaticFingerprint, RunID: "working-run", Messages: mutated,
+	if _, err = manager.CompactPortable(runtimectx.PortableCompactionRequest{
+		Previous: captured, RunID: "working-run", Messages: mutated, Policy: runtimectx.Policy{PreserveRecentTurns: 1, MaxCompactionTokens: 128},
 	}); !errors.Is(err, runtimectx.ErrLineageConflict) {
-		t.Fatalf("Capture rewrote the protected state prefix: %v", err)
+		t.Fatalf("Compaction rewrote the protected state prefix: %v", err)
 	}
 }
 

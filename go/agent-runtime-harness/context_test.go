@@ -47,9 +47,12 @@ func TestMemoryStoreRoundTripsLosslessContextCheckpointEncoding(t *testing.T) {
 		}},
 		model.Message{Role: model.RoleTool, ToolCallID: "large-call", Content: model.TextParts("result")},
 	)
-	next, err := manager.Capture(t.Context(), runtimecontext.CaptureRequest{
-		Previous: checkpoint, StaticFingerprint: checkpoint.StaticFingerprint, RunID: "memory-run", Messages: messages,
-	})
+	window := runtimecontext.CloneWindow(checkpoint.Window)
+	window.Entries = append(window.Entries,
+		runtimecontext.Entry{ID: "call", Message: messages[len(messages)-2]},
+		runtimecontext.Entry{ID: "result", Message: messages[len(messages)-1]},
+	)
+	next, err := manager.Rollover(t.Context(), runtimecontext.RolloverRequest{Previous: checkpoint, Window: window, Reason: "pressure"})
 	if err != nil {
 		t.Fatal(err)
 	}

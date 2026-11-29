@@ -333,7 +333,9 @@ func TestStoreFindContextCheckpointForPathChoosesNearestSourceAlignedAncestor(t 
 		t.Fatal(err)
 	}
 	requirePutContextCheckpoint(t, store, branchA2)
-	runtimeTail, err := manager.Capture(t.Context(), runtimecontext.CaptureRequest{Previous: branchA2, StaticFingerprint: branchA2.StaticFingerprint, RunID: "run-a2", Messages: append(runtimecontext.Materialize(branchA2.Window), model.Message{Role: model.RoleAssistant, Content: model.TextParts("runtime tail")})})
+	window := runtimecontext.CloneWindow(branchA2.Window)
+	window.Entries = append(window.Entries, runtimecontext.Entry{ID: "runtime-tail", Message: model.Message{Role: model.RoleAssistant, Content: model.TextParts("runtime tail")}})
+	runtimeTail, err := manager.Rollover(t.Context(), runtimecontext.RolloverRequest{Previous: branchA2, Window: window, Reason: "pressure"})
 	if err != nil {
 		t.Fatal(err)
 	}

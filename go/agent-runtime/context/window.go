@@ -385,17 +385,6 @@ type OpenRequest struct {
 	WorkingState       *WorkingState
 }
 
-// CaptureRequest seals one actual model request after verifying that it extends the current
-// active window without mutating its stable prefix.
-type CaptureRequest struct {
-	Previous          Checkpoint
-	StaticFingerprint string
-	RunID             string
-	Messages          []model.Message
-	Artifacts         []Artifact
-	Assessment        *Assessment
-}
-
 // RolloverRequest creates a new generation after an explicit compaction/reset boundary.
 type RolloverRequest struct {
 	Previous               Checkpoint
@@ -636,80 +625,6 @@ func resetCacheIdentity(previous Checkpoint, staticFingerprint string, lineageHa
 	)
 }
 
-// Capture verifies the Codex-style stable-prefix invariant for one real model sampling request.
-// It advances only the runtime tail; a prefix mutation must be handled by an explicit Rollover.
-func (manager *Manager) Capture(_ stdcontext.Context, request CaptureRequest) (Checkpoint, error) {
-	previous := CloneCheckpoint(request.Previous)
-	if !ValidCheckpoint(previous) || strings.TrimSpace(request.RunID) == "" ||
-		strings.TrimSpace(request.StaticFingerprint) == "" || request.StaticFingerprint != previous.StaticFingerprint {
-		return Checkpoint{}, ErrInvalidInput
-	}
-	current := Materialize(previous.Window)
-	incoming := model.CloneMessages(request.Messages)
-	if !messagesPrefix(current, incoming) {
-		return Checkpoint{}, ErrLineageConflict
-	}
-	for _, message := range incoming {
-		if !validMessage(message) {
-			return Checkpoint{}, ErrLineageConflict
-		}
-	}
-	if !validToolTranscriptMessages(incoming) {
-		return Checkpoint{}, ErrLineageConflict
-	}
-	artifactIDs, err := captureArtifactIDs(previous, request.Artifacts)
-	if err != nil {
-		return Checkpoint{}, err
-	}
-	if len(incoming) == len(current) {
-		if slicesEqualStrings(artifactIDs, previous.ArtifactIDs) {
-			return previous, nil
-		}
-		next := previous
-		next.Revision++
-		next.ParentCheckpointID = previous.ID
-		next.ArtifactIDs = artifactIDs
-		next.Trace = previous.Trace
-		next.Trace.Reason = "append_runtime_artifacts"
-		next.Trace.ArtifactCount = len(artifactIDs)
-		next.Trace.LastAssessment = cloneAssessment(request.Assessment)
-		return sealCheckpoint(next)
-	}
-	entries := CloneEntries(previous.Window.Entries)
-	for index, message := range incoming[len(current):] {
-		entry, err := runtimeEntry(request.RunID, previous, len(entries)+index, message)
-		if err != nil {
-			return Checkpoint{}, err
-		}
-		entries = append(entries, entry)
-	}
-	next := previous
-	next.Revision++
-	next.ParentCheckpointID = previous.ID
-	next.Window.Entries = entries
-	next.ArtifactIDs = artifactIDs
-	next.Trace = Trace{
-		Reason: "append_runtime_tail", SourceEntryCount: previous.Trace.SourceEntryCount,
-		ActiveEntryCount: len(entries), AppendedEntryCount: len(incoming) - len(current),
-		ArtifactCount: len(artifactIDs), LastAssessment: cloneAssessment(request.Assessment),
-	}
-	return sealCheckpoint(next)
-}
-
-func captureArtifactIDs(previous Checkpoint, artifacts []Artifact) ([]string, error) {
-	ids := append([]string(nil), previous.ArtifactIDs...)
-	for _, artifact := range CloneArtifacts(artifacts) {
-		if err := normalizeArtifact(&artifact, previous.ScopeID, previous.Generation, false); err != nil {
-			return nil, err
-		}
-		if artifact.ScopeID != previous.ScopeID || artifact.Generation != previous.Generation {
-			return nil, ErrLineageConflict
-		}
-		ids = append(ids, artifact.ID)
-	}
-	return sortedUniqueStrings(ids), nil
-}
-
 func sortedUniqueStrings(values []string) []string {
 	if len(values) == 0 {
 		return nil
@@ -727,18 +642,6 @@ func sortedUniqueStrings(values []string) []string {
 	return result[:write]
 }
 
-func slicesEqualStrings(left, right []string) bool {
-	if len(left) != len(right) {
-		return false
-	}
-	for index := range left {
-		if left[index] != right[index] {
-			return false
-		}
-	}
-	return true
-}
-
 // Rollover creates the only legal stable-prefix rewrite boundary.
 func (manager *Manager) Rollover(_ stdcontext.Context, request RolloverRequest) (Checkpoint, error) {
 	previous := CloneCheckpoint(request.Previous)
@@ -746,6 +649,14 @@ func (manager *Manager) Rollover(_ stdcontext.Context, request RolloverRequest) 
 	reason := strings.TrimSpace(request.Reason)
 	if !ValidCheckpoint(previous) || reason == "" || len(window.Entries) == 0 {
 		return Checkpoint{}, ErrInvalidInput
+	}
+	for _, entry := range window.Entries {
+		if !validMessage(entry.Message) {
+			return Checkpoint{}, ErrLineageConflict
+		}
+	}
+	if !validToolTranscriptMessages(sourceMessages(window.Entries)) {
+		return Checkpoint{}, ErrLineageConflict
 	}
 	if err := ValidateWorkingState(window.WorkingState); err != nil {
 		return Checkpoint{}, err
@@ -787,37 +698,6 @@ func (manager *Manager) Rollover(_ stdcontext.Context, request RolloverRequest) 
 	if !sameWorkingState(previous.Window.WorkingState, window.WorkingState) {
 		next.CacheIdentity = resetCacheIdentity(previous, next.StaticFingerprint, next.LineageHash, next.Generation)
 	}
-	return sealCheckpoint(next)
-}
-
-// BindModelWindow records the routed model-window fingerprint without rewriting the active prompt.
-// The first binding advances the checkpoint revision; a changed non-empty fingerprint creates an
-// explicit new generation boundary because provider/model cache identity may no longer be valid.
-func (manager *Manager) BindModelWindow(
-	ctx stdcontext.Context,
-	previous Checkpoint,
-	fingerprint string,
-) (Checkpoint, error) {
-	previous = CloneCheckpoint(previous)
-	fingerprint = strings.TrimSpace(fingerprint)
-	if !ValidCheckpoint(previous) || fingerprint == "" {
-		return Checkpoint{}, ErrInvalidInput
-	}
-	if previous.ModelWindowFingerprint == fingerprint {
-		return previous, nil
-	}
-	if previous.ModelWindowFingerprint != "" {
-		return manager.Rollover(ctx, RolloverRequest{
-			Previous: previous, Window: previous.Window, Reason: "model_window_changed",
-			ModelWindowFingerprint: fingerprint,
-		})
-	}
-	next := previous
-	next.Revision++
-	next.ParentCheckpointID = previous.ID
-	next.ModelWindowFingerprint = fingerprint
-	next.Trace = previous.Trace
-	next.Trace.Reason = "model_window_bound"
 	return sealCheckpoint(next)
 }
 
@@ -1243,15 +1123,6 @@ func newCheckpoint(request OpenRequest, generation int, revision int, parentID s
 		Trace:  Trace{Reason: reason, SourceEntryCount: len(request.SourcePath), ActiveEntryCount: len(window.Entries), AppendedEntryCount: appended},
 	}
 	return checkpoint
-}
-
-func runtimeEntry(runID string, previous Checkpoint, index int, message model.Message) (Entry, error) {
-	encoded, err := canonicalLosslessJSON(message)
-	if err != nil {
-		return Entry{}, err
-	}
-	id := stableID("ctxe", previous.ScopeID, strconv.Itoa(previous.Generation), runID, strconv.Itoa(index), hashBytes(encoded))
-	return Entry{ID: id, TurnID: strings.TrimSpace(runID), Message: cloneMessage(message)}, nil
 }
 
 func normalizeEntry(value Entry) Entry {

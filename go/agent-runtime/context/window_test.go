@@ -4,6 +4,7 @@ import (
 	stdcontext "context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -56,12 +57,11 @@ func assertArtifactLimitError(t *testing.T, err error, bytes int64) {
 	}
 }
 
-func TestCaptureRejectsMalformedToolTransactions(t *testing.T) {
+func TestRolloverRejectsMalformedToolTransactions(t *testing.T) {
 	t.Parallel()
 	manager := runtimectx.NewManager(runtimectx.Dependencies{})
 	checkpoint, err := manager.Open(t.Context(), openRequest("m1", "m2"))
 	requireNoError(t, err)
-	prefix := runtimectx.Materialize(checkpoint.Window)
 	call := func(id string) tools.Call {
 		return tools.Call{ID: id, ToolKey: testLookupToolKey, Arguments: json.RawMessage(`{}`)}
 	}
@@ -87,13 +87,15 @@ func TestCaptureRejectsMalformedToolTransactions(t *testing.T) {
 	for name, tail := range cases {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			messages := append(model.CloneMessages(prefix), model.CloneMessages(tail)...)
-			_, captureErr := manager.Capture(t.Context(), runtimectx.CaptureRequest{
-				Previous: checkpoint, StaticFingerprint: checkpoint.StaticFingerprint,
-				RunID: "run-malformed-" + name, Messages: messages,
+			window := runtimectx.CloneWindow(checkpoint.Window)
+			for i, msg := range tail {
+				window.Entries = append(window.Entries, runtimectx.Entry{ID: fmt.Sprintf("tail-%d", i), Message: msg})
+			}
+			_, err := manager.Rollover(t.Context(), runtimectx.RolloverRequest{
+				Previous: checkpoint, Window: window, Reason: "malformed",
 			})
-			if !errors.Is(captureErr, runtimectx.ErrLineageConflict) {
-				t.Fatalf("malformed Tool transaction must fail closed, got %v", captureErr)
+			if !errors.Is(err, runtimectx.ErrLineageConflict) {
+				t.Fatalf("malformed Tool transaction must fail closed, got %v", err)
 			}
 		})
 	}
@@ -407,28 +409,29 @@ func TestCompactPortableRejectsBudgetTooSmallForArtifactMarker(t *testing.T) {
 	}
 }
 
-func TestBindModelWindowCreatesRevisionThenGenerationOnChange(t *testing.T) {
+func TestRolloverSealsModelWindowChange(t *testing.T) {
 	t.Parallel()
 	manager := runtimectx.NewManager(runtimectx.Dependencies{})
 	checkpoint, err := manager.Open(t.Context(), openRequest("m1", "m2"))
 	requireNoError(t, err)
 	firstFingerprint := runtimectx.ModelWindowFingerprint(runtimectx.ModelWindow{ContextTokens: 4096})
-	bound, err := manager.BindModelWindow(t.Context(), checkpoint, firstFingerprint)
+	request := runtimectx.RolloverRequest{Previous: checkpoint, Window: checkpoint.Window, Reason: "model_window_changed", ModelWindowFingerprint: firstFingerprint}
+	bound, err := manager.Rollover(t.Context(), request)
 	requireNoError(t, err)
-	requireEqual(t, bound.Generation, checkpoint.Generation, "initial model binding generation")
-	requireEqual(t, bound.Revision, checkpoint.Revision+1, "initial model binding revision")
-	requireEqual(t, bound.ParentCheckpointID, checkpoint.ID, "initial model binding parent")
-	requireEqual(t, bound.ModelWindowFingerprint, firstFingerprint, "initial model binding fingerprint")
-	replayed, err := manager.BindModelWindow(t.Context(), bound, firstFingerprint)
+	requireEqual(t, bound.Generation, checkpoint.Generation+1, "first explicit rollover")
+	requireEqual(t, bound.ParentCheckpointID, checkpoint.ID, "binding parent")
+	requireEqual(t, bound.ModelWindowFingerprint, firstFingerprint, "model fingerprint")
+	replayed, err := manager.Rollover(t.Context(), request)
 	requireNoError(t, err)
-	requireEqual(t, replayed.ID, bound.ID, "same model window idempotency")
-	secondFingerprint := runtimectx.ModelWindowFingerprint(runtimectx.ModelWindow{ContextTokens: 8192})
-	changed, err := manager.BindModelWindow(t.Context(), bound, secondFingerprint)
+	requireEqual(t, replayed.ID, bound.ID, "same rollover idempotency")
+	request.Previous, request.Window = bound, bound.Window
+	request.ModelWindowFingerprint = runtimectx.ModelWindowFingerprint(runtimectx.ModelWindow{ContextTokens: 8192})
+	changed, err := manager.Rollover(t.Context(), request)
 	requireNoError(t, err)
 	requireEqual(t, changed.Generation, bound.Generation+1, "changed model window generation")
 	requireEqual(t, changed.Revision, 1, "changed model window revision")
 	requireEqual(t, changed.ParentCheckpointID, bound.ID, "changed model window parent")
-	requireEqual(t, changed.ModelWindowFingerprint, secondFingerprint, "changed model window fingerprint")
+	requireEqual(t, changed.ModelWindowFingerprint, request.ModelWindowFingerprint, "changed model window fingerprint")
 	requireEqual(t, changed.Trace.Reason, "model_window_changed", "changed model window reason")
 }
 
@@ -535,12 +538,10 @@ func TestManagerFullAncestryOpenPreservesReusableCheckpointState(t *testing.T) {
 	requireNoError(t, err)
 
 	windowFingerprint := runtimectx.ModelWindowFingerprint(runtimectx.ModelWindow{ContextTokens: 8192})
-	bound, err := manager.BindModelWindow(t.Context(), base, windowFingerprint)
-	requireNoError(t, err)
 	artifact, err := runtimectx.NewArtifact(
 		runtimectx.ArtifactToolResult,
-		bound.ScopeID,
-		bound.Generation,
+		base.ScopeID,
+		base.Generation+1,
 		"call-state-parity",
 		`{"value":"durable"}`,
 		nil,
@@ -551,9 +552,9 @@ func TestManagerFullAncestryOpenPreservesReusableCheckpointState(t *testing.T) {
 		AdjustedTokenEstimate: 600, HardTokenEstimate: 700, TokenCountSource: runtimectx.CountEstimated,
 		SerializedBytes: 2048,
 	}
-	seeded, err := manager.Capture(t.Context(), runtimectx.CaptureRequest{
-		Previous: bound, StaticFingerprint: bound.StaticFingerprint, RunID: "run-state-parity",
-		Messages: runtimectx.Materialize(bound.Window), Artifacts: []runtimectx.Artifact{artifact}, Assessment: &assessment,
+	seeded, err := manager.Rollover(t.Context(), runtimectx.RolloverRequest{
+		Previous: base, Window: base.Window, Reason: "model_window_pressure", ModelWindowFingerprint: windowFingerprint,
+		Artifacts: []runtimectx.Artifact{artifact}, Assessment: &assessment,
 	})
 	requireNoError(t, err)
 
@@ -578,36 +579,28 @@ func TestManagerFullAncestryOpenPreservesReusableCheckpointState(t *testing.T) {
 	}
 }
 
-func TestCaptureRejectsStablePrefixMutationAndAcceptsRuntimeTail(t *testing.T) {
+func TestToolPressureRejectsStablePrefixMutationAndPreservesRuntimeTail(t *testing.T) {
 	t.Parallel()
 	manager := runtimectx.NewManager(runtimectx.Dependencies{})
 	checkpoint, err := manager.Open(t.Context(), openRequest("m1", "m2"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	messages := runtimectx.Materialize(checkpoint.Window)
-	messages = append(messages,
+	requireNoError(t, err)
+	messages := append(runtimectx.Materialize(checkpoint.Window),
 		model.Message{Role: model.RoleAssistant, ToolCalls: []tools.Call{{ID: "call-1", ToolKey: testLookupToolKey, Arguments: json.RawMessage(`{"q":"x"}`)}}},
-		model.Message{Role: model.RoleTool, ToolCallID: "call-1", Content: model.TextParts(`{"ok":true}`)},
+		model.Message{Role: model.RoleTool, ToolCallID: "call-1", Content: model.TextParts(strings.Repeat("result", 200))},
 	)
-	advanced, err := manager.Capture(t.Context(), runtimectx.CaptureRequest{
-		Previous: checkpoint, StaticFingerprint: checkpoint.StaticFingerprint, RunID: "run-1", Messages: messages,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if advanced.Generation != checkpoint.Generation || advanced.Revision != checkpoint.Revision+1 || advanced.Trace.AppendedEntryCount != 2 {
-		t.Fatalf("runtime tail was not captured: %#v", advanced)
+	candidate, err := manager.CompactToolPressure(checkpoint, "run-1", messages)
+	requireNoError(t, err)
+	advanced, err := manager.Rollover(t.Context(), runtimectx.RolloverRequest{Previous: checkpoint, Window: candidate.Window, Artifacts: candidate.Artifacts, Reason: "model_window_pressure"})
+	requireNoError(t, err)
+	if advanced.Generation != checkpoint.Generation+1 || advanced.Revision != 1 || len(advanced.Window.Entries) != len(checkpoint.Window.Entries)+2 {
+		t.Fatalf("runtime tail was not preserved: %#v", advanced)
 	}
 	if !runtimectx.SourceAlignedCheckpoint(checkpoint) || runtimectx.SourceAlignedCheckpoint(advanced) {
-		t.Fatalf("source alignment did not distinguish durable source boundary from runtime tail")
+		t.Fatal("source alignment did not distinguish durable source boundary from runtime tail")
 	}
 	mutated := model.CloneMessages(messages)
 	mutated[1].Content = model.TextParts("rewritten")
-	_, err = manager.Capture(t.Context(), runtimectx.CaptureRequest{
-		Previous: checkpoint, StaticFingerprint: checkpoint.StaticFingerprint, RunID: "run-2", Messages: mutated,
-	})
-	if !errors.Is(err, runtimectx.ErrLineageConflict) {
+	if _, err = manager.CompactToolPressure(checkpoint, "run-2", mutated); !errors.Is(err, runtimectx.ErrLineageConflict) {
 		t.Fatalf("stable prefix mutation must be rejected, got %v", err)
 	}
 }

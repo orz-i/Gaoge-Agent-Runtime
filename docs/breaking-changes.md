@@ -3495,3 +3495,19 @@ The continuation-claim Item is now separate from a persisted completion Item, wr
 - Workers no longer serialize Run IDs in a process-local lock. All actual
   resumers must enforce original Runtime execution ownership and CAS; Queue
   leases remain delivery leases.
+
+### AC-08 Context authority and archive hard cut
+
+- Removed `Manager.Capture`, `CaptureRequest`, `Manager.BindModelWindow`,
+  `Manager.CompactToolResults` and `ToolCompactionResult`. Agent sampling
+  retains its original Runtime history; Host transcript evolution uses
+  `Open`, and pressure candidates use `CompactToolPressure` /
+  `CompactPortable` followed by `Rollover` when committed. A rollover seals
+  only a valid, complete Tool transcript.
+- All structured Context artifacts use the lossless JSON encoding, including
+  values representable as float64. Unmarked structured artifacts are rejected.
+  Text-only artifacts retain their encoding. Pressure markers use fixed-width
+  byte counts to avoid recursively archiving already-compacted markers.
+- This is a fresh-profile cut. Resolve original in-flight obligations with
+  the old writer and retain/export the old profile before switching; do not
+  reinterpret old archive IDs or mix writers.

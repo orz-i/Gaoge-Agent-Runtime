@@ -140,12 +140,9 @@ func TestContextRunMiddlewareRehydratesDescendantAgentReadOnly(t *testing.T) {
 func TestContextRunMiddlewareReplacesStaleProcessCheckpointWithDurableTurnHead(t *testing.T) {
 	store, turn, checkpoint, root := contextRunMiddlewareFixture(t)
 	manager := runtimecontext.NewManager(runtimecontext.Dependencies{})
-	messages := runtimecontext.Materialize(checkpoint.Window)
-	messages = append(messages, model.Message{Role: model.RoleAssistant, Content: model.TextParts("durable continuation")})
-	next, err := manager.Capture(t.Context(), runtimecontext.CaptureRequest{
-		Previous: checkpoint, StaticFingerprint: checkpoint.StaticFingerprint,
-		RunID: root.ExecutionRefID, Messages: messages,
-	})
+	window := runtimecontext.CloneWindow(checkpoint.Window)
+	window.Entries = append(window.Entries, runtimecontext.Entry{ID: "continuation", Message: model.Message{Role: model.RoleAssistant, Content: model.TextParts("durable continuation")}})
+	next, err := manager.Rollover(t.Context(), runtimecontext.RolloverRequest{Previous: checkpoint, Window: window, Reason: "pressure"})
 	if err != nil {
 		t.Fatal(err)
 	}
