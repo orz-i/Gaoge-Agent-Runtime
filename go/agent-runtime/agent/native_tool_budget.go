@@ -74,8 +74,6 @@ func (r *Runner) executeNativeTool(ctx context.Context, source kernel.Snapshot, 
 		var next kernel.Snapshot
 		var err error
 		if plan == nil {
-			// The unmetered owner may seal original no-entry across the
-			// intent ACK cut; no ledger reservation is being released.
 			next, err = r.commitToolTransition(callCtx, source, state, source.Checkpoint, kernel.RunStatusRunning, event)
 		} else {
 			if err = r.requireNativeAdmission(callCtx, source.Run); err != nil {
@@ -91,52 +89,20 @@ func (r *Runner) executeNativeTool(ctx context.Context, source kernel.Snapshot, 
 			return source, err
 		}
 		snapshot = next
-		if plan != nil {
-		}
 		return next, nil
-	}, func() {
-		if plan == nil {
-		}
 	})
 	accounting := context.WithoutCancel(ctx)
 	if !entered {
-		if plan == nil {
-			if stageAttempted && snapshot.Run.Revision == source.Run.Revision {
-				// Failed intent ACK is not this caller's no-entry evidence for
-				// an identical target committed by a possible concurrent owner.
-				latest, loadErr := r.runtime.Load(accounting, source.Run.ID)
-				return latest, true, errors.Join(ErrToolOutcomeUnknown, callErr, loadErr)
-			}
-			var next kernel.Snapshot
-			var done bool
-			var err error
-			if stageAttempted {
-				next, done, err = r.parkUnsentAfterDispatchCAS(ctx, source, e, state, callErr)
-			} else {
-				next, done, err = r.parkOriginalUnsentTool(ctx, source, e.state, e.call, callErr)
-			}
-			r.noteNativeAdmissionReturn(next, err)
-			return next, done, err
+		if !stageAttempted {
+			return source, true, callErr
 		}
-		// A metered dispatch ACK that is uncertain cannot refund the
-		// original reservation. Only exact acknowledged non-entry can.
-		current, currentState, loadErr := r.loadState(accounting, source.Run.ID)
-		if loadErr != nil {
-			return snapshot, true, errors.Join(callErr, loadErr)
+		if snapshot.Run.Revision == source.Run.Revision {
+			// A failed admission acknowledgement conveys neither entry nor no-send
+			// authority. In particular, matching durable intent can belong to
+			// a concurrent executor.
+			return source, true, errors.Join(ErrToolOutcomeUnknown, callErr)
 		}
-		if current.Run.Revision == source.Run.Revision {
-			r.noteNativeAdmissionReturn(current, callErr)
-			return current, true, callErr
-		}
-		if currentState.ToolDispatchID != q.Call.ID || current.Run.Revision != source.Run.Revision+1 || currentState.ToolAdmission == nil || currentState.ToolAdmission.LedgerID != scope {
-			return current, true, errors.Join(ErrToolOutcomeUnknown, callErr)
-		}
-		if snapshot.Run.Revision == source.Run.Revision+1 && sameToolTransitionSource(current, snapshot) {
-			next, done, err := r.parkOriginalUnsentTool(accounting, current, currentState, q.Call, callErr)
-			r.noteNativeAdmissionReturn(next, err)
-			return next, done, err
-		}
-		snapshot, state = current, currentState
+		return r.parkOriginalUnsentTool(ctx, snapshot, state, q.Call, callErr)
 	}
 	late := errors.Is(callErr, ErrToolLateResult)
 	receiptErr := callErr
@@ -175,7 +141,7 @@ func (r *Runner) executeNativeTool(ctx context.Context, source kernel.Snapshot, 
 		switch {
 		case terminal:
 			next, err = r.recordBudgetedToolReceipt(accounting, snapshot, state, q, result, receiptErr, settlement)
-		case terminal || pendingKind != "":
+		case pendingKind != "":
 			e.state, e.ledger = state, settlement
 			writeCtx := ctx
 			if plan != nil {
@@ -196,8 +162,6 @@ func (r *Runner) executeNativeTool(ctx context.Context, source kernel.Snapshot, 
 			return snapshot, true, errors.Join(ErrToolOutcomeUnknown, callErr, err)
 		}
 		if settlement != nil {
-			if terminal {
-			}
 			if err = a.ports.Project(accounting, settlement.Next()); err != nil {
 				return next, true, err
 			}

@@ -50,7 +50,7 @@ func (r *Runner) reconcileToolReceipt(ctx context.Context, s kernel.Snapshot, st
 		return s, ErrToolReceiptMismatch
 	}
 	q := tools.ExecutionRequest{RunID: s.Run.ID, Call: tools.CloneCall(call)}
-	e, err := r.runtime.LoadEffect(ctx, "tool:"+s.Run.ID+":"+callID)
+	e, err := r.runtime.LoadEffect(ctx, state.toolEffectID(s.Run.ID, callID))
 	if err != nil || e.RunID != s.Run.ID || e.Kind != "tool" {
 		return s, errors.Join(ErrToolOutcomeUnknown, err)
 	}
@@ -74,7 +74,7 @@ func (r *Runner) reconcileToolReceipt(ctx context.Context, s kernel.Snapshot, st
 			if loadErr != nil {
 				return s, loadErr
 			}
-			res := l.Reservations[e.ID]
+			res := l.Reservations[originalToolReservation(q).ID]
 			if res.Status == budget.ReservationSettled {
 				outcome, err = decodeToolOutcome(res.Receipt, callID)
 				if err != nil {

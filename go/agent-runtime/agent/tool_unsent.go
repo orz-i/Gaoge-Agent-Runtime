@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strconv"
 	"time"
 
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/budget"
@@ -14,6 +15,15 @@ import (
 
 func originalToolReservation(q tools.ExecutionRequest) budget.Reservation {
 	return budget.Reservation{ID: "tool:" + q.RunID + ":" + q.Call.ID, RunID: q.RunID, RequestHash: kernel.Digest(q), Requested: budget.Usage{ToolCalls: 1}}
+}
+
+// The logical call and its usage reservation retain their identity. Only a
+// proven no-send advances the physical attempt, whose retired ID stays closed.
+func (state runState) toolEffectID(runID, callID string) string {
+	if attempt := state.ToolRequeues[callID]; attempt != 0 {
+		return "tool_retry:" + kernel.Digest([3]string{runID, callID, strconv.FormatUint(attempt, 10)})
+	}
+	return "tool:" + runID + ":" + callID
 }
 
 // Plan the accounting change for the exact acknowledged native intent,
@@ -45,6 +55,17 @@ func (r *Runner) planUnsentTool(ctx context.Context, s kernel.Snapshot, state ru
 }
 
 func (r *Runner) commitUnsentTool(ctx context.Context, s kernel.Snapshot, state runState, call tools.Call) (kernel.Snapshot, error) {
+	id := state.toolEffectID(s.Run.ID, call.ID)
+	effect, err := r.runtime.LoadEffect(ctx, id)
+	if err != nil || s.Run.Frontier != id || effect.Phase != kernel.EffectPending ||
+		effect.RunID != s.Run.ID || effect.Kind != "tool" {
+		return s, errors.Join(ErrToolOutcomeUnknown, err)
+	}
+	q := tools.ExecutionRequest{RunID: s.Run.ID, Call: tools.CloneCall(call)}
+	var original tools.ExecutionRequest
+	if json.Unmarshal(effect.Input, &original) != nil || kernel.Digest(original) != kernel.Digest(q) {
+		return s, ErrToolReceiptMismatch
+	}
 	plan, err := r.planUnsentTool(ctx, s, state, call)
 	if err != nil {
 		return s, err
@@ -52,21 +73,28 @@ func (r *Runner) commitUnsentTool(ctx context.Context, s kernel.Snapshot, state 
 	if err := state.markUnsentTool(call); err != nil {
 		return s, err
 	}
-	if plan == nil {
-		return r.commitToolTransition(ctx, s, state, s.Checkpoint, kernel.RunStatusRunning, unsentToolEvent(call, r.clock.Now()))
-	}
 	encoded, err := encodeState(state)
 	if err != nil {
 		return s, err
 	}
-	return r.commitNativeTransition(ctx, s, kernel.Mutation{Ledger: plan, Status: kernel.RunStatusRunning, State: encoded, Checkpoint: s.Checkpoint, Events: []kernel.EventDraft{unsentToolEvent(call, r.clock.Now())}})
+	closed := effect
+	closed.Phase = kernel.EffectConsumed
+	closed.Outcome = json.RawMessage(`{"disposition":"not_sent"}`)
+	frontier := ""
+	if state.ToolDispatchID != "" {
+		frontier = state.toolEffectID(s.Run.ID, state.ToolDispatchID)
+	}
+	return r.applyOperationChanges(ctx, s, kernel.Mutation{
+		Ledger: plan, Status: s.Run.Status, State: encoded, Checkpoint: s.Checkpoint,
+		Events: []kernel.EventDraft{unsentToolEvent(call, r.clock.Now())},
+	}, []kernel.EffectChange{{Before: &effect, After: closed}}, frontier, true)
 }
 func unsentToolEvent(call tools.Call, now time.Time) kernel.EventDraft {
 	return kernel.EventDraft{Type: "tool.admission_unsent", Message: call.ID, Wakeup: true, WakeupAt: agentWakeupAt(now)}
 }
 
 func (state *runState) markUnsentTool(call tools.Call) error {
-	if state.ToolDispatchID != "" && state.ToolDispatchID != call.ID {
+	if state.ToolDispatchID != call.ID || state.ToolRequeues[call.ID] == ^uint64(0) {
 		return ErrToolOutcomeUnknown
 	}
 	if state.toolWait() != nil {
@@ -87,6 +115,10 @@ func (state *runState) markUnsentTool(call tools.Call) error {
 	a.Phase = toolAdmissionUnsent
 	state.ToolAdmission = a
 	state.ToolDispatchID = ""
+	if state.ToolRequeues == nil {
+		state.ToolRequeues = make(map[string]uint64)
+	}
+	state.ToolRequeues[call.ID]++
 	if state.deferredToolCount() != 0 {
 		return state.activateDeferredChild()
 	}
@@ -126,42 +158,11 @@ func (r *Runner) settleUnsentTool(ctx context.Context, s kernel.Snapshot, state 
 	return r.finishUnsentTool(ctx, next, decoded, call)
 }
 
-// Called only when no ToolChain entry occurred or its complete original
-// first-party return proved no dispatch. Caller cancellation cannot
-// interrupt the bounded no-send accounting/CAS handoff.
+// The caller owns the acknowledged intent and has not entered the executor.
+// Caller cancellation cannot interrupt the bounded no-send commit.
 func (r *Runner) parkOriginalUnsentTool(ctx context.Context, s kernel.Snapshot, state runState, call tools.Call, cause error) (kernel.Snapshot, bool, error) {
 	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
 	defer cancel()
 	next, err := r.settleUnsentTool(cleanup, s, state, call)
-	returned := errors.Join(cause, err)
-	// A terminal closure may already have committed its native business
-	// failure. Bind the exact composed return here, while both original
-	// causes are known. A successor or an outer callback cannot do so.
-	if r.rootCallbacks != nil {
-		if original := r.rootCallbacks.knownReturn.Load(); original.matches(next, next, err) {
-			qualified := *original
-			qualified.cause = returned
-			r.rootCallbacks.knownReturn.Store(&qualified)
-		}
-	}
-	return next, true, returned
-}
-
-// Original no-send admission (before entry or an exact returned native
-// denial) can close the unchanged source or its exact committed successor;
-// never rebase onto unrelated state or another call's marker.
-func (r *Runner) parkUnsentAfterDispatchCAS(ctx context.Context, source kernel.Snapshot, e pendingToolExecution, intended runState, cause error) (kernel.Snapshot, bool, error) {
-	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
-	defer cancel()
-	latest, err := r.runtime.Load(cleanup, source.Run.ID)
-	if err != nil {
-		return source, true, errors.Join(cause, err)
-	}
-	if sameToolTransitionSource(latest, source) {
-		return r.parkOriginalUnsentTool(cleanup, latest, e.state, e.call, cause)
-	}
-	if sameToolTransitionTarget(latest, source, intended, source.Checkpoint, kernel.RunStatusRunning) {
-		return r.parkOriginalUnsentTool(cleanup, latest, intended, e.call, cause)
-	}
-	return source, true, errors.Join(cause, ErrToolOutcomeUnknown)
+	return next, true, errors.Join(cause, err)
 }

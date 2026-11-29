@@ -437,6 +437,7 @@ type runState struct {
 	// A fenced Agent Run commits its Tool dispatch ID before invoking
 	// external effects. A missing receipt requires explicit reconciliation.
 	ToolDispatchID   string                     `json:"toolDispatchID,omitempty"`
+	ToolRequeues     map[string]uint64          `json:"toolRequeues,omitempty"`
 	ExternalSignals  []ExternalToolResultSignal `json:"externalSignals,omitempty"`
 	ModelInvocations []ModelInvocation          `json:"modelInvocations,omitempty"`
 
@@ -2337,7 +2338,6 @@ func (runner *Runner) invokePendingTool(
 	definition tools.Definition,
 	permit func(),
 	dispatch func(context.Context) (kernel.Snapshot, error),
-	enter func(),
 ) (tools.ExecutionResult, bool, error) {
 	startedAt := runner.clock.Now().UTC()
 	runner.recordTelemetry(ctx, observability.Event{
@@ -2370,12 +2370,8 @@ func (runner *Runner) invokePendingTool(
 		if err := runner.requireNativeAdmission(callCtx, snapshot.Run); err != nil {
 			return tools.ExecutionResult{}, err
 		}
-		if !entered {
-			enter()
-			entered = true
-		}
-		// From this point onward middleware may have caused external
-		// effects; an error is never proof that the Tool was unsent.
+		entered = true
+		// An error after executor entry is insufficient to prove no send.
 		authority := &toolCallAuthority{id: call.ID}
 		callCtx = callbackscope.BindToolCall(callCtx, authority)
 		terminal := func(nextCtx context.Context) (tools.ExecutionResult, error) {
@@ -2848,6 +2844,7 @@ func (state *runState) consumeToolCall(call tools.Call, content string, charged 
 	state.PendingCalls = remainingPendingCalls(*state)
 	state.removeToolReturn(call.ID)
 	state.clearToolDispatch(call.ID)
+	delete(state.ToolRequeues, call.ID)
 	state.PendingApproval = nil
 	if charged {
 		state.Budget.Usage.ToolCalls++

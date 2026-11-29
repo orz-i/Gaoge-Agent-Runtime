@@ -14,6 +14,7 @@ import (
 
 	postgres "github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-postgres"
 	sqlite "github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-sqlite"
+	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-sqlite/profile/testprofile"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/agent"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/memory"
@@ -32,10 +33,12 @@ func (f nativeModel) Generate(c context.Context, r model.Request) (model.Respons
 
 type nativeCommitFault struct {
 	kernel.Store
-	mu    sync.Mutex
-	phase kernel.EffectPhase
-	after bool
-	fired bool
+	mu        sync.Mutex
+	phase     kernel.EffectPhase
+	kind      string
+	after     bool
+	beforeAck func()
+	fired     bool
 }
 
 type nativeClock struct {
@@ -96,7 +99,7 @@ func (s *nativeCommitFault) Commit(ctx context.Context, id string, rev uint64, m
 	fault := false
 	if !s.fired {
 		for _, c := range m.Effects {
-			if c.After.Phase == s.phase {
+			if c.After.Phase == s.phase && (s.kind == "" || c.After.Kind == s.kind) {
 				fault = true
 				s.fired = true
 				break
@@ -104,14 +107,85 @@ func (s *nativeCommitFault) Commit(ctx context.Context, id string, rev uint64, m
 		}
 	}
 	s.mu.Unlock()
-	if fault && !s.after {
+	if fault && !s.after && s.beforeAck == nil {
 		return kernel.Snapshot{}, false, errors.New("native commit rejected before write")
 	}
 	out, revoked, err := s.Store.Commit(ctx, id, rev, m, a)
+	if fault && err == nil && s.beforeAck != nil {
+		s.beforeAck()
+	}
 	if fault && s.after && err == nil {
 		return out, revoked, errors.New("native commit ACK lost")
 	}
 	return out, revoked, err
+}
+
+func TestNativeToolNoSendCanRequeue(t *testing.T) {
+	for _, backend := range []string{"memory", "sqlite", "postgres"} {
+		for _, lostACK := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/lost-ack=%t", backend, lostACK), func(t *testing.T) {
+				store, reopen := nativeBackend(t, backend)
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				fault := &nativeCommitFault{Store: store, phase: kernel.EffectPending, kind: "tool", after: lostACK, beforeAck: cancel}
+				toolCalls, modelCalls := 0, 0
+				registry, err := tools.NewRegistry([]tools.Registration{{
+					Definition: tools.Definition{Key: "test.finish", Name: "finish", Terminal: true, InputSchema: json.RawMessage(`{"type":"object"}`)},
+					Handler: tools.HandlerFunc(func(_ context.Context, q tools.ExecutionRequest) (tools.ExecutionResult, error) {
+						toolCalls++
+						return tools.ExecutionResult{Content: json.RawMessage(`{"answer":42}`), Receipt: tools.Receipt{ExecutionID: q.Call.ID, Disposition: "committed"}}, nil
+					}),
+				}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				newRunner := func(store kernel.Store) (*kernel.Runtime, *agent.Runner) {
+					rt, err := kernel.New(kernel.Dependencies{Store: store})
+					if err != nil {
+						t.Fatal(err)
+					}
+					r, err := agent.NewRunner(agent.Dependencies{Runtime: rt, Catalog: registry, Executor: registry, Model: nativeModel(func(context.Context, model.Request) (model.Response, error) {
+						modelCalls++
+						return model.Response{ToolCalls: []tools.Call{{ID: "finish-call", ToolKey: "test.finish", Name: "finish", Arguments: json.RawMessage(`{}`)}}}, nil
+					})})
+					if err != nil {
+						t.Fatal(err)
+					}
+					return rt, r
+				}
+				request := nativeRequest("tool-interrupted")
+				request.ToolKeys = []string{"test.finish"}
+				_, r := newRunner(fault)
+				_, startErr := r.StartRun(ctx, request)
+				if !fault.fired || startErr == nil || toolCalls != 0 {
+					t.Fatalf("fired=%t calls=%d error=%v", fault.fired, toolCalls, startErr)
+				}
+				store = reopen()
+				rt, r := newRunner(store)
+				current, err := rt.Load(t.Context(), request.ID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				effect, err := store.LoadEffect(t.Context(), "tool:tool-interrupted:finish-call")
+				if err != nil {
+					t.Fatal(err)
+				}
+				done, err := r.Resume(t.Context(), request.ID, current.Run.Revision)
+				if lostACK {
+					if effect.Phase != kernel.EffectPending || err == nil || toolCalls != 0 || modelCalls != 1 {
+						t.Fatalf("uncertain admission changed: effect=%+v calls=%d models=%d err=%v", effect, toolCalls, modelCalls, err)
+					}
+					return
+				}
+				if effect.Phase != kernel.EffectConsumed || string(effect.Outcome) != `{"disposition":"not_sent"}` {
+					t.Fatalf("original no-send fact not closed: %+v", effect)
+				}
+				if err != nil || done.Run.Status != kernel.RunStatusCompleted || toolCalls != 1 || modelCalls != 1 {
+					t.Fatalf("requeue=%+v calls=%d models=%d err=%v", done.Run, toolCalls, modelCalls, err)
+				}
+			})
+		}
+	}
 }
 
 func TestNativeEffectCommitBoundaries(t *testing.T) {
@@ -269,10 +343,7 @@ func nativeBackend(t *testing.T, backend string) (kernel.Store, func() kernel.St
 		return s, func() kernel.Store { return s }
 	}
 	if backend == "sqlite" {
-		dir := t.TempDir()
-		if e := os.Chmod(dir, 0700); e != nil {
-			t.Fatal(e)
-		}
+		dir := testprofile.Dir(t)
 		path := filepath.Join(dir, "native.sqlite")
 		s, e := sqlite.CreateNew(t.Context(), path)
 		if e != nil {

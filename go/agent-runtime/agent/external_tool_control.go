@@ -7,7 +7,6 @@ import (
 	"strings"
 
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/budget"
-	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/internal/featurecontrol"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/tools"
 )
@@ -107,7 +106,7 @@ func (r *Runner) externalControlWait(ctx context.Context, revision uint64, c Ext
 		return out, ErrToolReceiptMismatch
 	}
 	out.request = tools.ExecutionRequest{RunID: c.RunID, Call: tools.CloneCall(call)}
-	effect, err := r.runtime.LoadEffect(ctx, "tool:"+c.RunID+":"+c.CallID)
+	effect, err := r.runtime.LoadEffect(ctx, state.toolEffectID(c.RunID, c.CallID))
 	if err != nil || effect.Phase != kernel.EffectPending || effect.RunID != c.RunID || effect.Kind != "tool" {
 		return out, errors.Join(ErrToolOutcomeUnknown, err)
 	}
@@ -155,6 +154,7 @@ func (r *Runner) ReconcileExternalToolNoEffectForControl(ctx context.Context, re
 	state.clearToolDispatch(original.request.Call.ID)
 	state.removeToolReturn(original.request.Call.ID)
 	state.PendingCalls = remainingPendingCalls(state)
+	delete(state.ToolRequeues, original.request.Call.ID)
 	state.ExternalToolCancellation = &externalToolCancellation{Receipt: receipt, Call: tools.CloneCall(original.request.Call), EffectID: original.effect.ID, SourceRevision: revision, SourceHash: original.returnHash}
 	next, err := r.applyExternalControlState(ctx, original.snapshot, original.effect, state, ledger)
 	if err != nil {
@@ -190,8 +190,7 @@ func (r *Runner) applyExternalControlState(ctx context.Context, s kernel.Snapsho
 	if frontier == effect.ID {
 		frontier = ""
 	}
-	proof := featurecontrol.Seal(s.Run.ID, s.Run.Revision, "agent_effect_transition", kernel.Digest(s), m.State, kernel.EffectTransitionTarget(m, changes, frontier))
-	return r.runtime.ApplyEffects(ctx, s, m, changes, frontier, proof, true)
+	return r.applyOperationChanges(ctx, s, m, changes, frontier, true)
 }
 
 func (r *Runner) verifyRecordedControl(ctx context.Context, s kernel.Snapshot, p *externalToolCancellation) error {

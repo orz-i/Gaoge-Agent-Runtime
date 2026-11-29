@@ -1,11 +1,7 @@
 package agent
 
 import (
-	"bytes"
 	"context"
-	"errors"
-	"reflect"
-	"time"
 
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/budget"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
@@ -77,53 +73,13 @@ func (runner *Runner) persistChildBatch(ctx context.Context, snapshot kernel.Sna
 	return next, err != nil, err
 }
 
-// One native transition for authorization, capacity waiting, dispatch intent
-// and batch frontier. A retry is only the same pure CAS under the same
-// physical owner, never an approval callback or physical Tool retry.
+// Authorization, capacity and dispatch use the same native commit.
 func (runner *Runner) commitToolTransition(ctx context.Context, snapshot kernel.Snapshot, state runState, checkpoint *kernel.Checkpoint, status kernel.RunStatus, event kernel.EventDraft) (kernel.Snapshot, error) {
 	encoded, err := encodeState(state)
 	if err != nil {
 		return snapshot, err
 	}
-	mutation := kernel.Mutation{Status: status, State: encoded, Checkpoint: checkpoint, Events: []kernel.EventDraft{event}}
-	for attempt := 0; attempt < 2; attempt++ {
-		next, err := runner.commitNativeTransition(ctx, snapshot, mutation)
-		if err == nil {
-			return next, nil
-		}
-		readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
-		latest, loadErr := runner.runtime.Load(readCtx, snapshot.Run.ID)
-		cancel()
-		if loadErr != nil {
-			return snapshot, errors.Join(err, loadErr)
-		}
-		if sameToolTransitionTarget(latest, snapshot, state, checkpoint, status) {
-			return latest, nil
-		}
-		if !sameToolTransitionSource(latest, snapshot) || ctx.Err() != nil {
-			return snapshot, err
-		}
-		if attempt == 1 {
-			return snapshot, err
-		}
-	}
-	return snapshot, kernel.ErrConflict
-}
-
-func sameToolTransitionSource(a, b kernel.Snapshot) bool { return reflect.DeepEqual(a, b) }
-
-func sameToolTransitionTarget(latest, source kernel.Snapshot, state runState, checkpoint *kernel.Checkpoint, status kernel.RunStatus) bool {
-	encoded, err := encodeState(state)
-	if err != nil {
-		return false
-	}
-	expected := source.Run
-	expected.Revision++
-	expected.Status = status
-	expected.ErrorCode, expected.ErrorDetail = "", ""
-	expected.UpdatedAt = latest.Run.UpdatedAt
-	return reflect.DeepEqual(latest.Run, expected) && latest.EventHead == source.EventHead+1 && bytes.Equal(latest.State, encoded) &&
-		reflect.DeepEqual(latest.Checkpoint, checkpoint) && reflect.DeepEqual(latest.Result, source.Result)
+	return runner.commitNativeTransition(ctx, snapshot, kernel.Mutation{Status: status, State: encoded, Checkpoint: checkpoint, Events: []kernel.EventDraft{event}})
 }
 
 func validToolReturns(state runState) bool {
@@ -133,6 +89,11 @@ func validToolReturns(state runState) bool {
 			return false
 		}
 		calls[call.ID] = call
+	}
+	for id, count := range state.ToolRequeues {
+		if count == 0 || calls[id].ID == "" {
+			return false
+		}
 	}
 	seen := make(map[string]bool)
 	for _, entry := range state.ToolReturns {

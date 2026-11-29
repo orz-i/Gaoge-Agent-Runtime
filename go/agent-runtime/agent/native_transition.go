@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"reflect"
+	"strings"
+	"time"
 
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/internal/callbackscope"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/internal/featurecontrol"
@@ -29,8 +31,7 @@ func (r *Runner) commitOperationTransition(ctx context.Context, s kernel.Snapsho
 	}
 	var changes []kernel.EffectChange
 	frontier := s.Run.Frontier
-	put := func(next kernel.Effect) error {
-		old, e := r.runtime.LoadEffect(ctx, next.ID)
+	put := func(old kernel.Effect, e error, next kernel.Effect) error {
 		if errors.Is(e, kernel.ErrNotFound) {
 			if next.Phase != kernel.EffectPending {
 				return kernel.ErrEffectPending
@@ -81,7 +82,7 @@ func (r *Runner) commitOperationTransition(ctx context.Context, s kernel.Snapsho
 		if e2 == nil && old.Phase == kernel.EffectConsumed {
 			continue
 		}
-		if err = put(e); err != nil {
+		if err = put(old, e2, e); err != nil {
 			return s, err
 		}
 	}
@@ -98,8 +99,15 @@ func (r *Runner) commitOperationTransition(ctx context.Context, s kernel.Snapsho
 	for id, call := range ids {
 		q := tools.ExecutionRequest{RunID: s.Run.ID, Call: tools.CloneCall(call)}
 		input, _ := json.Marshal(q)
-		e := kernel.Effect{ID: "tool:" + s.Run.ID + ":" + id, RunID: s.Run.ID, Kind: "tool", Input: input, Phase: kernel.EffectPending}
+		known := before.ToolDispatchID == id || before.toolReturn(id) != nil
+		e := kernel.Effect{ID: after.toolEffectID(s.Run.ID, id), RunID: s.Run.ID, Kind: "tool", Input: input, Phase: kernel.EffectPending}
+		if known {
+			e.ID = before.toolEffectID(s.Run.ID, id)
+		}
 		old, loadErr := r.runtime.LoadEffect(ctx, e.ID)
+		if loadErr == nil && !known {
+			return s, ErrToolReceiptMismatch
+		}
 		if old.Phase == kernel.EffectConsumed {
 			if after.ToolDispatchID == id {
 				return s, ErrToolReceiptMismatch
@@ -126,36 +134,37 @@ func (r *Runner) commitOperationTransition(ctx context.Context, s kernel.Snapsho
 				return s, kernel.ErrEffectPending
 			}
 		}
-		if loadErr != nil && after.ToolDispatchID != id {
+		if errors.Is(loadErr, kernel.ErrNotFound) && after.ToolDispatchID != id && !known {
 			continue
 		}
-		if err = put(e); err != nil {
+		if err = put(old, loadErr, e); err != nil {
 			return s, err
 		}
 	}
 	if after.ToolDispatchID != "" {
-		frontier = "tool:" + s.Run.ID + ":" + after.ToolDispatchID
+		frontier = after.toolEffectID(s.Run.ID, after.ToolDispatchID)
 	} else if v, ok := activeModelInvocation(after); ok && v.DispatchAttempt != 0 {
 		frontier = v.ID
 	} else if frontier == "" {
 		for _, entry := range after.ToolReturns {
-			frontier = "tool:" + s.Run.ID + ":" + entry.CallID
+			frontier = after.toolEffectID(s.Run.ID, entry.CallID)
 			break
 		}
 	}
-	if len(changes) == 0 && frontier == s.Run.Frontier {
-		if receiptOnly {
-			return s, kernel.ErrEffectPending
-		}
+	if receiptOnly && len(changes) == 0 {
+		return s, kernel.ErrEffectPending
 	}
-	proof := featurecontrol.Seal(s.Run.ID, s.Run.Revision, "agent_effect_transition", kernel.Digest(s), m.State, kernel.EffectTransitionTarget(m, changes, frontier))
 	// Recording an actual original return is not execution. An expired or
 	// replaced computation lease must not discard its model/tool receipt.
 	originalReturn := len(changes) > 0 && m.Status == s.Run.Status
 	for _, change := range changes {
 		originalReturn = originalReturn && change.Before != nil && change.Before.Phase == kernel.EffectPending && change.After.Phase == kernel.EffectRecorded
 	}
-	receiptOnly = receiptOnly || originalReturn
+	return r.applyOperationChanges(ctx, s, m, changes, frontier, receiptOnly || originalReturn)
+}
+
+func (r *Runner) applyOperationChanges(ctx context.Context, s kernel.Snapshot, m kernel.Mutation, changes []kernel.EffectChange, frontier string, receiptOnly bool) (kernel.Snapshot, error) {
+	proof := featurecontrol.Seal(s.Run.ID, s.Run.Revision, "agent_effect_transition", kernel.Digest(s), m.State, kernel.EffectTransitionTarget(m, changes, frontier))
 	out, err := r.runtime.ApplyEffects(ctx, s, m, changes, frontier, proof, receiptOnly)
 	if err != nil {
 		// A failed admission ACK is never permission to send. Another caller
@@ -167,10 +176,23 @@ func (r *Runner) commitOperationTransition(ctx context.Context, s kernel.Snapsho
 		}
 		// Recover only the exact already-committed target after lost ACK. This
 		// observation never permits another physical callback.
-		actual, readErr := r.runtime.Load(context.WithoutCancel(ctx), s.Run.ID)
-		if readErr == nil && actual.Run.Revision == s.Run.Revision+1 && actual.Run.Status == m.Status && reflect.DeepEqual(actual.State, m.State) && actual.Run.Frontier == frontier {
-			return actual, nil
+		readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+		defer cancel()
+		actual, readErr := r.runtime.Load(readCtx, s.Run.ID)
+		if readErr != nil || actual.Run.Revision != s.Run.Revision+1 ||
+			actual.Run.Status != m.Status || actual.Run.ErrorCode != strings.TrimSpace(m.ErrorCode) ||
+			actual.Run.ErrorDetail != strings.TrimSpace(m.ErrorDetail) || actual.Run.Frontier != frontier ||
+			actual.EventHead != s.EventHead+int64(len(m.Events)) || !reflect.DeepEqual(actual.State, m.State) ||
+			!reflect.DeepEqual(actual.Result, m.Result) || !reflect.DeepEqual(actual.Checkpoint, m.Checkpoint) {
+			return out, err
 		}
+		for _, change := range changes {
+			effect, effectErr := r.runtime.LoadEffect(readCtx, change.After.ID)
+			if effectErr != nil || !reflect.DeepEqual(effect, change.After) {
+				return out, err
+			}
+		}
+		return actual, nil
 	}
 	return out, err
 }
