@@ -41,6 +41,19 @@
 
 - Agent physical return recovery now exposes only `Runner.ReconcilePhysicalExecution(ctx, runID)`, replacing `ReconcileChildPhysicalGrant` and `ReconcileRootPhysicalExecution`. The persisted Run parent relation selects the original ownership constraint; an unreturned callback remains fenced. Original Tool ledger outcomes always require their original opaque evidence.
 
+## Mandatory Kernel Store contract (AC-08)
+
+All native execution, custody, physical admission/retirement, quarantine, and
+managed-recovery operations are mandatory methods on `kernel.Store`.
+The former `ExecutionStore`, `PhysicalExecutionStore`,
+`ExecutionCustodyStore`, `ExecutionQuarantineStore` and
+`ManagedRecoveryStore` interfaces and corresponding Runtime capability
+queries are removed. Custom Stores implement the complete contract; wrappers
+and fault fixtures may embed it and override individual methods. No optional
+port selection or legacy execution fallback remains. Existing transactional
+qualification, lease, receipt, and control invariants are unchanged. This
+interface cut requires no additional SQL profile change.
+
 ## Native SQL Profile hard cut (AC-03)
 
 SQLite v14 and the matching PostgreSQL layout store one permanent Effect

@@ -29,7 +29,7 @@ The experimental Stage 2 Phase 1 branch adds
 **Epoch-derived sticky fencing**, owner/lease identity and Store-owned
 expiry to the Kernel Run record, without a redundant fence boolean.
 An explicit migration is required before trying these APIs on PostgreSQL.
-The new `ExecutionStore` port uses PostgreSQL row locking and
+The mandatory execution methods on `kernel.Store` use PostgreSQL row locking and
 `clock_timestamp()` for authoritative epoch/expiry CAS. A real PostgreSQL
 16 test is available via `TEST_POSTGRES_DSN`, while ordinary GORM SQLite
 unit tests do **not** certify PostgreSQL fencing. The experimental

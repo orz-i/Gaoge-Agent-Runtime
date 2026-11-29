@@ -200,7 +200,7 @@ re-executed** during these tested crash windows.
 
 ## Stage 2 Phase 1 — opt-in execution fencing (development only)
 
-`ExecutionStore` is now implemented by this adapter. A host can acquire
+The mandatory execution methods on `kernel.Store` are implemented by this adapter. A host can acquire
 an owner/epoch/lease for an **already-running** Run, bind that lease via
 `kernel.Runtime.WithExecution(lease)` and make several Run `Apply`
 commits using that same segment. SQLite engine time and the exact
