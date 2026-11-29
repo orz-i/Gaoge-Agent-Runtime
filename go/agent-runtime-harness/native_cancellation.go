@@ -14,7 +14,7 @@ import (
 // their identity in the Runtime; absence is never a terminal receipt.
 func (r *Runner) needsHostCancellation(ctx context.Context, turn Turn, runID string) (bool, error) {
 	native := r.agent
-	if r.cancellation != r.runtime || r.interactions != nil {
+	if r.cancellation != r.runtime {
 		return true, nil
 	}
 	owners, targets, affected, err := r.collectCancellationScope(ctx, turn, runID)
@@ -31,6 +31,22 @@ func (r *Runner) needsHostCancellation(ctx context.Context, turn Turn, runID str
 	root, ok := topLevelInvocation(owners)
 	if !ok {
 		return true, ErrConflict
+	}
+	// Merely composing a Host response handler must not elect a second
+	// cancellation. Only an actual affected external response can race it.
+	interactions, err := r.store.ListInteractions(ctx, turn.ID)
+	if err != nil {
+		return true, err
+	}
+	for _, interaction := range interactions {
+		if _, affected := targets[interaction.InvocationID]; !affected {
+			continue
+		}
+		for _, owner := range owners {
+			if owner.ID == interaction.InvocationID && !terminalInvocationStatus(owner.Status) {
+				return true, nil
+			}
+		}
 	}
 	byID, byRun := make(map[string]Invocation), make(map[string]Invocation)
 	for _, owner := range owners {

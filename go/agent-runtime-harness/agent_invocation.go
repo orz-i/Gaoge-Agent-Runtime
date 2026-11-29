@@ -324,9 +324,6 @@ func (runner *Runner) CancelInvocation(ctx context.Context, invocationID, reason
 			_, checkErr := runner.inspectRelatedCancellation(ctx, turn, invocation.ExecutionRefID)
 			return checkErr
 		},
-		func(writeAttempted *bool) error {
-			return runner.fenceRelatedCancellation(ctx, turn, invocation.ExecutionRefID, writeAttempted)
-		},
 		invocation,
 	)
 	if err != nil {

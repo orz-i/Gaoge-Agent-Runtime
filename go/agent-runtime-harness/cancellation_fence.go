@@ -5,33 +5,6 @@ import (
 	"strings"
 )
 
-// fenceRelatedCancellation checks the complete known RunRelation subtree BEFORE
-// any Kernel cancellation, shared-budget revocation or subtask intent Item.
-// The parent Invocation alone is not sufficient: a descendant may already
-// hold the Store CAS grant for a physical Host business callback.
-//
-// Discovery is read-only. The subsequent waiting-Invocation CAS operations
-// compete with late Interaction responses, as on the existing direct
-// cancellation path. An unknown relation owner conservatively fences the
-// entire Turn rather than claim the cancellation was unrelated to an effect.
-func (runner *Runner) fenceRelatedCancellation(ctx context.Context, turn Turn, rootRunID string, writeAttempted *bool) error {
-	if _, err := runner.inspectRelatedCancellation(ctx, turn, rootRunID); err != nil {
-		return err
-	}
-	// Admission may conservatively inspect all owners when relations are
-	// unavailable. Its fallback is not authority to mutate waiting siblings.
-	_, targets, _, err := runner.collectCancellationScope(ctx, turn, rootRunID)
-	if err != nil {
-		return err
-	}
-	for invocationID := range targets {
-		if err = runner.fenceInteractionCancellation(ctx, turn, invocationID, writeAttempted); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
 // collectCancellationScope closes over both physical RunRelation edges and
 // frozen/Item Invocation ownership. Neither graph alone describes a mixed
 // native -> Application -> native subtree. Preflight and cleanup share this

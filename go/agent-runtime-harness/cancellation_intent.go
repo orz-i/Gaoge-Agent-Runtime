@@ -223,14 +223,12 @@ func (runner *Runner) finishCancellationFence(ctx context.Context, intent Item) 
 	return err
 }
 
-// Only a failed read-only preflight can retire its fresh cancellation intent.
-// The post-intent claim may contain Host Invocation CAS writes; an attempted
-// write makes even a conflict/error with no reply outcome-unknown. Mark that
-// boundary BEFORE invoking any write-capable Host Store method.
+// The external-effect fence serializes the original external claim. The
+// same read-only inspection runs before and after it; no native Invocation
+// status is written before the Runtime accepts control.
 func (runner *Runner) cancelPreflightWithIntent(
 	ctx context.Context, turn Turn, rootRunID string,
-	inspect func() error, claim func(writeAttempted *bool) error,
-	original ...Invocation,
+	inspect func() error, original ...Invocation,
 ) (Item, error) {
 	if err := inspect(); err != nil {
 		return Item{}, err
@@ -240,8 +238,6 @@ func (runner *Runner) cancelPreflightWithIntent(
 		return Item{}, err
 	}
 	if !host {
-		// Validate the original Attempt; Runtime control arbitrates its
-		// physical identity. No independent Host CAS is needed.
 		_, err = runner.bindCancellationAttempt(ctx, turn, rootRunID, original...)
 		return Item{}, err
 	}
@@ -249,15 +245,8 @@ func (runner *Runner) cancelPreflightWithIntent(
 	if err != nil {
 		return Item{}, err
 	}
-	// Admission and the intent commit now compete in the same Store
-	// transaction. Re-read all existing owners after sealing so work
-	// admitted before this boundary cannot escape the cancellation check.
-	writeAttempted := false
-	if err = claim(&writeAttempted); err != nil {
-		// A read-only failure can retire only this attempt's fresh intent.
-		// A Host Store CAS can commit before an error/ACK loss, so never
-		// infer no-effect from fresh=true after such a call was attempted.
-		if fresh && !writeAttempted {
+	if err = inspect(); err != nil {
+		if fresh {
 			err = errors.Join(err, runner.finishCancellationFenceAfterRequest(ctx, intent))
 		}
 		return Item{}, err

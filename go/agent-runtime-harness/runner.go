@@ -1071,16 +1071,6 @@ func (runner *Runner) Cancel(ctx context.Context, turnID string, reason string) 
 			}
 			return nil
 		},
-		func(writeAttempted *bool) error {
-			pending, checkErr := runner.pendingExecutionDispatch(ctx, turn.ID, nil, nil)
-			if checkErr != nil {
-				return checkErr
-			}
-			if pending {
-				return ErrConflict
-			}
-			return runner.fenceInteractionCancellation(ctx, turn, "", writeAttempted)
-		},
 		invocation,
 	)
 	if err != nil {
@@ -1260,9 +1250,17 @@ func (runner *Runner) syncRuntimeSnapshotWithCancellationProof(
 		return Snapshot{}, err
 	}
 	if pending {
-		// Even a verified callback for this Invocation cannot bypass an
-		// independently claimed, still-unverified sibling effect.
-		return runner.loadSnapshot(ctx, turn, &runtimeSnapshot)
+		// A cancelled native Run may close a response whose external
+		// callback never acquired its claim. The original external fence
+		// excludes a late claim; a Running/unknown response still blocks.
+		intent, _ := ctx.Value(cancellationElectionKey{}).(Item)
+		if !verifiedCancellation || runtimeSnapshot.Run.Status != kernel.RunStatusCancelled ||
+			intent.ID == "" || intent.TurnID != turn.ID || !ValidCancellationFenceIntentAdmission(intent) {
+			return runner.loadSnapshot(ctx, turn, &runtimeSnapshot)
+		}
+		if err = runner.checkInteractionCancellation(ctx, turn, ""); err != nil {
+			return Snapshot{}, err
+		}
 	}
 	// Every physical root observation can drive status or lifecycle facts,
 	// even with no Result (failed, cancelled, waiting, etc.). Validate its

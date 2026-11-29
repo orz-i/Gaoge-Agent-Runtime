@@ -550,64 +550,33 @@ func (runner *Runner) unverifiedResolvedInteraction(
 	return false, nil
 }
 
-func (runner *Runner) fenceInteractionCancellation(ctx context.Context, turn Turn, invocationID string, writeAttempted *bool) error {
-	return runner.fenceInteractionCancellationWithClaim(ctx, turn, invocationID, writeAttempted)
-}
-
+// Cancellation does not transition a first-party Invocation. Its original
+// external response receipt is checked here, and the native Run result alone
+// supplies the terminal product projection.
 func (runner *Runner) checkInteractionCancellation(ctx context.Context, turn Turn, invocationID string) error {
-	return runner.fenceInteractionCancellationWithClaim(ctx, turn, invocationID, nil)
-}
-
-// The optional marker is present only during a post-intent claim. Reads do
-// not set it; the first write-capable Host CAS does, before calling Store.
-func (runner *Runner) fenceInteractionCancellationWithClaim(ctx context.Context, turn Turn, invocationID string, writeAttempted *bool) error {
-	// A parent Turn may be running while one of its child Invocations owns
-	// a resolved Interaction's physical business callback. The Invocation
-	// CAS, not the top-level Turn projection, arbitrates dispatch/cancel.
 	interactions, err := runner.store.ListInteractions(ctx, turn.ID)
 	if err != nil {
 		return err
 	}
 	for _, interaction := range interactions {
-		if invocationID != "" && interaction.InvocationID != invocationID {
+		if invocationID != "" && interaction.InvocationID != invocationID || interaction.Status != InteractionResolved {
 			continue
 		}
-		if interaction.Status != InteractionWaiting && interaction.Status != InteractionResolved {
-			continue
+		owner, err := runner.store.GetInvocation(ctx, interaction.InvocationID)
+		if err != nil {
+			return err
 		}
-		owner, loadErr := runner.store.GetInvocation(ctx, interaction.InvocationID)
-		if loadErr != nil {
-			return loadErr
+		if owner.TurnID != turn.ID {
+			return ErrConflict
 		}
-		switch owner.Status {
-		case InvocationRunning:
-			if interaction.Status == InteractionResolved {
-				verified, err := runner.readInteractionResponse(ctx, interaction, owner)
-				if err != nil {
-					return err
-				}
-				if !verified {
-					return ErrConflict
-				}
+		if owner.Status == InvocationRunning {
+			verified, err := runner.readInteractionResponse(ctx, interaction, owner)
+			if err != nil {
+				return err
 			}
-		case InvocationWaitingInput:
-			if writeAttempted == nil || runner.nativeBudget() {
-				continue
+			if !verified {
+				return ErrConflict
 			}
-			owner.Status = InvocationCancelled
-			owner.UpdatedAt = runner.clock.Now().UTC()
-			// Do not clear the cancellation intent if Store commits this
-			// CAS then drops its reply (or rejects without a snapshot).
-			*writeAttempted = true
-			// The waiting Invocation belongs to the read-verified target
-			// set of this original committed cancellation intent.
-			// Only that precise owner may consume this private CAS grant.
-			claimCtx := withOriginalWaitingCancellationWitness(ctx, owner)
-			if _, updateErr := runner.store.UpdateInvocation(claimCtx, owner, owner.Revision); updateErr != nil {
-				return updateErr
-			}
-		case InvocationAccepted, InvocationPausedBudget, InvocationCompleted, InvocationFailed, InvocationCancelled:
-			// These do not carry a dispatched response-handler claim.
 		}
 	}
 	return nil
