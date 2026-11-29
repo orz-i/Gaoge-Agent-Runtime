@@ -118,9 +118,9 @@ func nativePendingToolReceipt(t *testing.T, parented bool) {
 	var e error
 	var lease kernel.ExecutionLease
 	if parented {
-		request.ParentRunID = "parent"
+		request.LogicalParentRunID = "parent"
 		request.OriginFingerprint = agent.FrozenOriginFingerprint([]byte(`{"source":"parent"}`))
-		if _, e = rt.Create(t.Context(), kernel.CreateRequest{ID: request.ParentRunID, Kind: "agent", Actor: request.Actor, Thread: request.Thread, Goal: "parent", State: json.RawMessage(`{}`)}); e != nil {
+		if _, e = rt.Create(t.Context(), kernel.CreateRequest{ID: request.LogicalParentRunID, Kind: "agent", Actor: request.Actor, Thread: request.Thread, Goal: "parent", State: json.RawMessage(`{}`)}); e != nil {
 			t.Fatal(e)
 		}
 		prepared, prepareErr := runner.PrepareRun(t.Context(), request)

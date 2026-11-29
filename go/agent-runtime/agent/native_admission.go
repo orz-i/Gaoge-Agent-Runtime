@@ -34,7 +34,7 @@ func (r *Runner) invokeNativeRun(ctx context.Context, source kernel.Snapshot, in
 	if source.Run.BudgetScopeID != "" && r.boundedBudget == nil {
 		return source, budget.ErrLedgerConflict
 	}
-	if source.Run.ID != inv.RunID || inv.ParentRunID != source.Run.ParentRunID {
+	if source.Run.ID != inv.RunID || inv.ParentRunID != source.Run.LogicalParentRunID {
 		return source, kernel.ErrExecutionConflict
 	}
 	// The durable Run binding is the authority, not a newly selected

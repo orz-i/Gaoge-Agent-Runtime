@@ -75,7 +75,7 @@ func (r *Runner) externalControlWait(ctx context.Context, revision uint64, c Ext
 		return out, err
 	}
 	out.snapshot, out.state = s, state
-	if s.Run.Kind != RunKind || s.Run.Actor != c.Actor || s.Run.ParentRunID != "" || s.Run.LogicalParentRunID != c.ParentRunID {
+	if s.Run.Actor != c.Actor || s.Run.LogicalParentRunID != c.ParentRunID {
 		return out, ErrToolReceiptMismatch
 	}
 	if previous := state.ExternalToolCancellation; previous != nil {

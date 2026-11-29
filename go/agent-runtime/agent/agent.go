@@ -193,7 +193,7 @@ type CompletionPolicy interface {
 func runInvocation(operation plugin.RunOperation, snapshot kernel.Snapshot) plugin.RunInvocation {
 	return plugin.RunInvocation{
 		Operation: operation, Kind: snapshot.Run.Kind, RunID: snapshot.Run.ID,
-		ParentRunID: snapshot.Run.ParentRunID, Actor: snapshot.Run.Actor, Thread: snapshot.Run.Thread, Goal: snapshot.Run.Goal,
+		ParentRunID: snapshot.Run.LogicalParentRunID, Actor: snapshot.Run.Actor, Thread: snapshot.Run.Thread, Goal: snapshot.Run.Goal,
 	}
 }
 
@@ -251,16 +251,10 @@ type Dependencies struct {
 	Executor         tools.Executor
 	Approvals        plugin.ApprovalHandler
 	ApprovalPolicies []plugin.ApprovalPolicy
-	// ApprovalControlPreflight authenticates the original approval for a
-	// directly parented Run before committing the decision.
-	ApprovalControlPreflight func(context.Context, kernel.Snapshot) error
-	// StartControlPreflight validates a directly parented Run's original
-	// selection before creation.
-	StartControlPreflight func(context.Context, StartRequest) error
-	HostedTools           HostedToolCatalog
-	ToolDiscovery         ToolDiscovery
-	Observers             []plugin.Observer
-	Telemetry             []observability.Recorder
+	HostedTools      HostedToolCatalog
+	ToolDiscovery    ToolDiscovery
+	Observers        []plugin.Observer
+	Telemetry        []observability.Recorder
 	// ToolTimeline projects the fixed Tool lifecycle; it cannot dispatch Tools.
 	ToolTimeline *BoundedToolTimelineAdapter
 	// PrepareModelRequest is the only pre-commit message/Tool schema projection.
@@ -303,7 +297,6 @@ type StartRequest struct {
 	Actor              kernel.ActorRef
 	Thread             kernel.ThreadRef
 	RequestID          string
-	ParentRunID        string
 	LogicalParentRunID string
 	OriginFingerprint  string
 	RetryOf            string `json:",omitempty"`
@@ -327,11 +320,6 @@ type StartRequest struct {
 	Limits           Limits
 	// CallAllowance is a renewable segment allowance, never the absolute hard ceiling.
 	CallAllowance *CallAllowance
-	// DisableInputs restricts the selected Host input log for this new Run.
-	// A logical Handoff child is an independent Kernel root, but must not
-	// inherit its supervisor's steering source. This field only removes
-	// capability; the persisted InputBinding owns every later continuation.
-	DisableInputs bool
 }
 
 // Runner owns only the Agent model and Tool loop, not Host intent routing.
@@ -342,8 +330,6 @@ type Runner struct {
 	catalog                  tools.Catalog
 	executor                 tools.Executor
 	approvals                plugin.ApprovalHandler
-	approvalControlPreflight func(context.Context, kernel.Snapshot) error
-	startControlPreflight    func(context.Context, StartRequest) error
 	boundedContext           *BoundedContextAdapter
 	boundedBudget            *BoundedBudgetAdapter
 	runBudget                *runBudgetAdmission
@@ -557,9 +543,7 @@ func NewRunner(dependencies Dependencies) (*Runner, error) {
 	return &Runner{
 		runtime: dependencies.Runtime, model: dependencies.Model, clock: dependencies.Clock, catalog: dependencies.Catalog,
 		executor: dependencies.Executor, approvals: dependencies.Approvals,
-		approvalControlPreflight: dependencies.ApprovalControlPreflight,
-		startControlPreflight:    dependencies.StartControlPreflight,
-		hostedTools:              dependencies.HostedTools, discovery: dependencies.ToolDiscovery, observers: observers, telemetry: telemetry, approvalPolicies: approvalPolicies,
+		hostedTools: dependencies.HostedTools, discovery: dependencies.ToolDiscovery, observers: observers, telemetry: telemetry, approvalPolicies: approvalPolicies,
 		completionPolicies:       compactCompletionPolicies(dependencies.CompletionPolicies),
 		toolProgressPolicy:       progressPolicy,
 		inputs:                   dependencies.Inputs,
@@ -604,7 +588,7 @@ func (runner *Runner) PrepareRun(ctx context.Context, request StartRequest) (ker
 
 func (runner *Runner) startRun(ctx context.Context, request StartRequest, deferred bool) (kernel.Snapshot, error) {
 	if runner == nil || strings.TrimSpace(request.Goal) == "" ||
-		((!runner.defaultRunOwner || request.ParentRunID != "" || request.LogicalParentRunID != "" || request.RetryOf != "") && strings.TrimSpace(request.ID) == "") {
+		((!runner.defaultRunOwner || request.LogicalParentRunID != "" || request.RetryOf != "") && strings.TrimSpace(request.ID) == "") {
 		// Native durability cannot recover an uncertain Create when the
 		// caller never knew the generated Run ID. RequestID alone is not a
 		// Store-enforced unique idempotency key.
@@ -621,18 +605,6 @@ func (runner *Runner) startRun(ctx context.Context, request StartRequest, deferr
 	if err != nil {
 		return kernel.Snapshot{}, nativeStartNoEffect(err)
 	}
-	if request.ParentRunID != "" {
-		if runner.startControlPreflight != nil {
-			if err := runner.startControlPreflight(ctx, request); err != nil {
-				// The read-only preflight precedes Run creation.
-				return kernel.Snapshot{}, nativeStartNoEffect(err)
-			}
-		}
-	}
-	invocation := plugin.RunInvocation{
-		Operation: plugin.RunStart, Kind: RunKind, RunID: strings.TrimSpace(request.ID),
-		ParentRunID: request.ParentRunID, Actor: request.Actor, Thread: request.Thread, Goal: strings.TrimSpace(request.Goal),
-	}
 	created, createErr := runner.createPreparedRun(ctx, request, encoded)
 	if createErr != nil {
 		if kernel.IsRunBudgetEnrollmentDenied(createErr) {
@@ -640,9 +612,8 @@ func (runner *Runner) startRun(ctx context.Context, request StartRequest, deferr
 		}
 		return kernel.Snapshot{}, createErr
 	}
-	invocation.RunID = created.Run.ID
 	out, err := runner.withNativeSegment(ctx, created, func(ctx context.Context, scoped *Runner, current kernel.Snapshot) (kernel.Snapshot, error) {
-		return scoped.invokeNativeRun(ctx, current, invocation, func(ctx context.Context) (kernel.Snapshot, error) {
+		return scoped.invokeNativeRun(ctx, current, runInvocation(plugin.RunStart, current), func(ctx context.Context) (kernel.Snapshot, error) {
 			return scoped.continuePreparedRun(ctx, current, deferred)
 		})
 	})
@@ -654,11 +625,9 @@ func (runner *Runner) startRun(ctx context.Context, request StartRequest, deferr
 
 // prepareStartState freezes the original request before Run creation.
 func (runner *Runner) prepareStartState(ctx context.Context, request StartRequest) (json.RawMessage, error) {
-	if request.ParentRunID != "" && runner.inputs != nil {
-		return nil, ErrInvalidRequest // root-scoped input is never inherited by a child
-	}
+	parented := request.LogicalParentRunID != ""
 	if ValidateWorkingStateSummaryPolicy(request.WorkingStateSummary) != nil ||
-		(request.WorkingStateSummary != nil && (runner.contextSummary == nil || request.ParentRunID != "" || request.MaxModelOutputTokens <= 0)) {
+		(request.WorkingStateSummary != nil && (runner.contextSummary == nil || parented || request.MaxModelOutputTokens <= 0)) {
 		return nil, ErrInvalidRequest
 	}
 	if request.WorkingStateSummary != nil {
@@ -666,11 +635,8 @@ func (runner *Runner) prepareStartState(ctx context.Context, request StartReques
 			return nil, err
 		}
 	}
-	parented := request.ParentRunID != "" || request.LogicalParentRunID != ""
 	if request.MaxModelOutputTokens < 0 || parented != (request.OriginFingerprint != "") ||
-		(parented && request.RetryOf != "") ||
-		(parented && !validFrozenOriginFingerprint(request.OriginFingerprint)) ||
-		(request.ParentRunID != "" && request.LogicalParentRunID != "") {
+		(parented && (request.RetryOf != "" || !validFrozenOriginFingerprint(request.OriginFingerprint))) {
 		return nil, ErrInvalidRequest
 	}
 	if err := runner.validateOutputCapability(ctx, request.Model, request.OutputContract); err != nil {
@@ -747,7 +713,7 @@ func (runner *Runner) prepareStartState(ctx context.Context, request StartReques
 
 		ToolProgressPolicy: freezeToolProgressPolicy(runner.toolProgressPolicy, toolKeys),
 	}
-	if !request.DisableInputs {
+	if !parented {
 		state.InputBinding = runner.inputBinding
 	}
 	if instructions := strings.TrimSpace(request.Instructions); instructions != "" {
@@ -769,13 +735,16 @@ func (runner *Runner) createPreparedRun(ctx context.Context, request StartReques
 		if e != nil {
 			return kernel.Snapshot{}, nativeStartNoEffect(e)
 		}
+		if enrollment != nil && enrollment.Binding.ParentRunID != request.LogicalParentRunID {
+			return kernel.Snapshot{}, nativeStartNoEffect(runtimebudget.ErrLedgerConflict)
+		}
 	}
 	return runner.runtime.Create(ctx, kernel.CreateRequest{
 		ID: request.ID, Kind: RunKind, Actor: request.Actor, Thread: request.Thread,
 		Budget:            enrollment,
 		ExecutionRequired: true,
 		RetryOf:           request.RetryOf,
-		RequestID:         request.RequestID, ParentRunID: request.ParentRunID, LogicalParentRunID: request.LogicalParentRunID,
+		RequestID:         request.RequestID, LogicalParentRunID: request.LogicalParentRunID,
 		Goal: request.Goal, DeadlineAt: request.DeadlineAt, State: encoded,
 		Events: []kernel.EventDraft{{
 			Type: "agent.started", Message: "Agent loop started", Wakeup: true,
@@ -819,14 +788,6 @@ func (runner *Runner) ResolveApproval(
 	}
 	if snapshot.Run.Status != kernel.RunStatusWaitingInput || len(state.PendingCalls) == 0 {
 		return kernel.Snapshot{}, ErrApprovalRequired
-	}
-	if snapshot.Run.ParentRunID != "" {
-		if runner.approvalControlPreflight == nil {
-			return kernel.Snapshot{}, ErrApprovalRequired
-		}
-		if preflightErr := runner.approvalControlPreflight(ctx, snapshot); preflightErr != nil {
-			return kernel.Snapshot{}, preflightErr
-		}
 	}
 	return runner.resolveApproval(ctx, snapshot, state, response)
 }
@@ -2571,10 +2532,13 @@ func (runner *Runner) loadState(ctx context.Context, runID string) (kernel.Snaps
 	if err != nil {
 		return kernel.Snapshot{}, runState{}, err
 	}
-	if snapshot.Run.Kind != RunKind {
+	if snapshot.Run.Kind != RunKind || snapshot.Run.ParentRunID != "" {
 		return snapshot, runState{}, ErrInvalidRequest
 	}
 	state, err := decodeState(snapshot.State)
+	if kernel.RunParentID(snapshot.Run) != "" && (state.InputBinding != "" || state.WorkingStateSummary != nil) {
+		return snapshot, runState{}, ErrInvalidRequest
+	}
 	return snapshot, state, err
 }
 

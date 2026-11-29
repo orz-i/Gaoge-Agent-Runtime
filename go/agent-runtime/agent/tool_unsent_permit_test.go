@@ -76,7 +76,7 @@ func TestNativeToolPermitPrecedesSharedCapacity(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			r, err := NewRunner(Dependencies{Runtime: rt, Model: m, Catalog: reg, Executor: reg, ApprovalPolicies: []plugin.ApprovalPolicy{policy}, BoundedBudget: adapter, StartControlPreflight: func(context.Context, StartRequest) error { return nil },
+			r, err := NewRunner(Dependencies{Runtime: rt, Model: m, Catalog: reg, Executor: reg, ApprovalPolicies: []plugin.ApprovalPolicy{policy}, BoundedBudget: adapter,
 				Execution: ExecutionPolicy{Tool: CallPolicy{Timeout: time.Second, MaxAttempts: 1, MaxConcurrency: 1}}})
 			if err != nil {
 				t.Fatal(err)
@@ -89,7 +89,7 @@ func TestNativeToolPermitPrecedesSharedCapacity(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				req.ParentRunID = parent.Run.ID
+				req.LogicalParentRunID = parent.Run.ID
 				req.OriginFingerprint = FrozenOriginFingerprint([]byte("{}"))
 			}
 			held, err := r.toolLimiter.acquire(ctx)

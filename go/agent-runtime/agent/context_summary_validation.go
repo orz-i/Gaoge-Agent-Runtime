@@ -187,7 +187,7 @@ func workingStateFingerprint(state *runtimecontext.WorkingState) string {
 func VerifyWorkingStateSummaryOrigin(ctx context.Context, runtime *kernel.Runtime, snapshot kernel.Snapshot, state *runtimecontext.WorkingState, sessionID string, actor kernel.ActorRef, thread kernel.ThreadRef) bool {
 	if state == nil || state.Derivation == nil || runtimecontext.ValidateWorkingState(state) != nil ||
 		state.Derivation.Kind != runtimecontext.WorkingStateDerivationSummary || state.Derivation.PolicyVersion != WorkingStateSummaryVersion ||
-		snapshot.Run.ID != state.Derivation.RunID || snapshot.Run.Kind != RunKind || snapshot.Run.ParentRunID != "" ||
+		snapshot.Run.ID != state.Derivation.RunID || snapshot.Run.Kind != RunKind || kernel.RunParentID(snapshot.Run) != "" ||
 		snapshot.Run.Actor != actor || snapshot.Run.Thread != thread {
 		return false
 	}

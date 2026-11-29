@@ -88,7 +88,7 @@ func (p contextSummaryPorts) loadRoot(ctx context.Context, runID string, turn Tu
 	if err != nil {
 		return kernel.Snapshot{}, err
 	}
-	if snapshot.Run.ParentRunID != "" || snapshot.Run.Kind != agent.RunKind || snapshot.Run.Actor != session.Actor ||
+	if snapshot.Run.Kind != agent.RunKind || snapshot.Run.Actor != session.Actor ||
 		validateRootRuntimeOwnership(invocation, snapshot) != nil {
 		return kernel.Snapshot{}, ErrConflict
 	}

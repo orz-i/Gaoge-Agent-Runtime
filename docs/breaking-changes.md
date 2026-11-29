@@ -29,6 +29,11 @@
   `AgentSessionOptions.RemoteChildren` supplies explicitly selected remote
   adapters. Remote start and cancellation require the original protocol
   evidence. The opaque local execution path is retired.
+- Start a local child Agent with `StartRequest.LogicalParentRunID` and the
+  frozen `OriginFingerprint`. Runtime qualifies the original ancestor at
+  creation and execution. Host steering and working-state summary are
+  root-scoped. The Agent's old `ParentRunID`, `DisableInputs` and Start or
+  approval preflight hooks are retired.
 - Runtime SQLite uses profile v16 and Harness SQLite uses profile v5.
   PostgreSQL verifies the current native Effect schema before writing. Earlier
   draft profiles contain a different Run state and operation evidence format,

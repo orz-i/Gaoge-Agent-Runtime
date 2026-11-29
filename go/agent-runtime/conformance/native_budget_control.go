@@ -65,12 +65,11 @@ func runNativeBudgetControl(t *testing.T, factory func(*testing.T) ExecutionBudg
 			if err != nil {
 				t.Fatal(err)
 			}
-			runner, err := agent.NewRunner(agent.Dependencies{Runtime: rt, Model: modelClient, Catalog: reg, Executor: reg, BoundedBudget: a, Approvals: interactionadapter.New(gate), ApprovalPolicies: []plugin.ApprovalPolicy{policy},
-				StartControlPreflight: func(context.Context, agent.StartRequest) error { return nil }, ApprovalControlPreflight: func(context.Context, kernel.Snapshot) error { return nil }})
+			runner, err := agent.NewRunner(agent.Dependencies{Runtime: rt, Model: modelClient, Catalog: reg, Executor: reg, BoundedBudget: a, Approvals: interactionadapter.New(gate), ApprovalPolicies: []plugin.ApprovalPolicy{policy}})
 			if err != nil {
 				t.Fatal(err)
 			}
-			waiting, err := runner.StartRun(ctx, agent.StartRequest{ID: "child", ParentRunID: "parent", RequestID: "source", OriginFingerprint: agent.FrozenOriginFingerprint([]byte(`{}`)), Actor: actor, Thread: thread, Goal: "finish", Model: "test", ToolKeys: []string{"effect"}})
+			waiting, err := runner.StartRun(ctx, agent.StartRequest{ID: "child", LogicalParentRunID: "parent", RequestID: "source", OriginFingerprint: agent.FrozenOriginFingerprint([]byte(`{}`)), Actor: actor, Thread: thread, Goal: "finish", Model: "test", ToolKeys: []string{"effect"}})
 			if err != nil || waiting.Run.Status != kernel.RunStatusWaitingInput || waiting.Checkpoint == nil || sends != 1 {
 				t.Fatalf("real second approval wait: %s %v sends=%d", waiting.Run.Status, err, sends)
 			}

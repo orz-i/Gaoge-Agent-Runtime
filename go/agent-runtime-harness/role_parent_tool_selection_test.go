@@ -16,7 +16,7 @@ func TestHostSelectedAgentRequestCannotInventPhysicalAuthority(t *testing.T) {
 		{"run-id", func(d *DelegateRequest) { d.Agent.ID = "forged" }},
 		{"actor", func(d *DelegateRequest) { d.Agent.Actor.TenantID = "foreign" }},
 		{"goal", func(d *DelegateRequest) { d.Agent.Goal = "forged" }},
-		{"parent", func(d *DelegateRequest) { d.Agent.ParentRunID = "foreign" }},
+		{"parent", func(d *DelegateRequest) { d.Agent.LogicalParentRunID = "foreign" }},
 		{"request-id", func(d *DelegateRequest) { d.Agent.RequestID = "foreign" }},
 		{"unbound-initial-tool", func(d *DelegateRequest) { d.Agent.InitialToolKeys = []string{"unknown"} }},
 		{"unversioned-hosted", func(d *DelegateRequest) { d.Agent.HostedToolGrants = []agent.HostedToolGrant{{Key: "hosted.search"}} }},

@@ -18,7 +18,7 @@ func workingStateSummaryContract() *model.OutputContract {
 }
 
 func summaryEligible(snapshot kernel.Snapshot, state runState) bool {
-	return state.WorkingStateSummary != nil && snapshot.Run.ParentRunID == "" && len(state.ModelInvocations) == 0 &&
+	return state.WorkingStateSummary != nil && kernel.RunParentID(snapshot.Run) == "" && len(state.ModelInvocations) == 0 &&
 		len(state.Messages) == 1 && state.Messages[0].Role == model.RoleUser && state.Messages[0].ProviderReplay == nil &&
 		len(state.Messages[0].ToolCalls) == 0 && len(state.PendingCalls) == 0 && state.ToolDispatchID == "" &&
 		state.Budget.Limits.MaxLLMCalls-state.Budget.Usage.LLMCalls >= 2 &&

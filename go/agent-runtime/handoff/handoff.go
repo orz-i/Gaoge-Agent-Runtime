@@ -271,7 +271,6 @@ func childStartRequest(parent kernel.Run, delegation Delegation) agent.StartRequ
 		ToolKeys:             append([]string(nil), delegation.ToolKeys...),
 		InitialToolKeys:      append([]string(nil), delegation.InitialToolKeys...),
 		HostedToolGrants:     append([]agent.HostedToolGrant(nil), delegation.HostedToolGrants...),
-		DisableInputs:        !delegation.Remote,
 	}
 }
 

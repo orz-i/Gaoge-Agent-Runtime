@@ -61,7 +61,7 @@ func runNativeToolBudget(t *testing.T, factory func(*testing.T) ExecutionBudgetS
 				if _, err := rt.Create(ctx, kernel.CreateRequest{ID: "parent", Kind: "workflow", Budget: &budget.RunEnrollment{ScopeID: "scope", Limits: budget.Limits{MaxLLMCalls: 2, MaxToolCalls: 2, MaxConcurrentRuns: 2}}, Actor: actor, Thread: thread, Goal: "parent", State: json.RawMessage(`{}`)}); err != nil {
 					t.Fatal(err)
 				}
-				start.ID, start.ParentRunID, start.RequestID, start.OriginFingerprint = "child", "parent", "child-source", agent.FrozenOriginFingerprint([]byte(`{}`))
+				start.ID, start.LogicalParentRunID, start.RequestID, start.OriginFingerprint = "child", "parent", "child-source", agent.FrozenOriginFingerprint([]byte(`{}`))
 			}
 			models, sends := 0, 0
 			var physical tools.ExecutionRequest
@@ -106,7 +106,7 @@ func runNativeToolBudget(t *testing.T, factory func(*testing.T) ExecutionBudgetS
 				if e != nil {
 					t.Fatal(e)
 				}
-				d := agent.Dependencies{Runtime: rt, Model: p, Catalog: registry, Executor: registry, BoundedBudget: b, StartControlPreflight: func(context.Context, agent.StartRequest) error { return nil }}
+				d := agent.Dependencies{Runtime: rt, Model: p, Catalog: registry, Executor: registry, BoundedBudget: b}
 				if verify {
 					d.ToolOutcomeVerifier = agent.ToolOutcomeVerifierFunc(func(_ context.Context, q tools.ExecutionRequest) (tools.ExecutionResult, error) {
 						if tc.sends == 0 {

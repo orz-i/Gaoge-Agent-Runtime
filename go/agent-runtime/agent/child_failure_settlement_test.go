@@ -125,13 +125,12 @@ func TestChildPhysicalFailureSettlement(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			deps := Dependencies{Runtime: rt, Model: m, BoundedContext: adapter, StartControlPreflight: func(context.Context, StartRequest) error { return nil },
-				ApprovalControlPreflight: func(context.Context, kernel.Snapshot) error { return nil }}
+			deps := Dependencies{Runtime: rt, Model: m, BoundedContext: adapter}
 			if tc.fault == "completion" {
 				deps.CompletionPolicies = []CompletionPolicy{childFailureCompletion{}}
 			}
 			toolCalls := 0
-			request := StartRequest{ID: "child", RequestID: "request", ParentRunID: parent.Run.ID, OriginFingerprint: FrozenOriginFingerprint([]byte("{}")), Actor: actor, Thread: thread, Goal: strings.Repeat("B", 512), Model: "model"}
+			request := StartRequest{ID: "child", RequestID: "request", LogicalParentRunID: parent.Run.ID, OriginFingerprint: FrozenOriginFingerprint([]byte("{}")), Actor: actor, Thread: thread, Goal: strings.Repeat("B", 512), Model: "model"}
 			if approval {
 				registry, e := tools.NewRegistry([]tools.Registration{{
 					Definition: tools.Definition{Key: "effect", Name: "effect", InputSchema: json.RawMessage(`{"type":"object"}`)},
