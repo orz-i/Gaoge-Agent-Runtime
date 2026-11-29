@@ -1200,6 +1200,10 @@ func (runner *Runner) consumeCompletedModel(ctx context.Context, snapshot kernel
 		failed, e := runner.fail(ctx, snapshot, state, "agent.model_invocation_invalid", ErrInvalidRequest)
 		return failed, true, e
 	}
+	receipt, err := runner.originalModelReceipt(ctx, snapshot.Run.ID, *invocation)
+	if err != nil {
+		return snapshot, true, err
+	}
 	ledgerID := ""
 	if invocation.SamplingPlan != nil {
 		ledgerID = invocation.SamplingPlan.LedgerID
@@ -1214,6 +1218,7 @@ func (runner *Runner) consumeCompletedModel(ctx context.Context, snapshot kernel
 		failed, failErr := runner.fail(ctx, snapshot, state, "agent.model_invocation_invalid", ErrInvalidRequest)
 		return failed, true, failErr
 	}
+	consumed.Response = receipt.Response
 	budgetDimension, budgetErr := chargeConsumedModelUsage(&state, consumed)
 	if budgetErr != nil {
 		failed, failErr := runner.fail(ctx, snapshot, state, "agent.usage_invalid", budgetErr)
@@ -2058,8 +2063,8 @@ func (runner *Runner) consumeRecoveredPending(ctx context.Context, snapshot kern
 	if err != nil || effect.Phase != kernel.EffectRecorded {
 		return snapshot, true, errors.Join(ErrToolReceiptMismatch, err), true
 	}
-	var outcome toolOutcomeReceipt
-	if err = json.Unmarshal(effect.Outcome, &outcome); err != nil {
+	outcome, err := decodeToolOutcomeReceipt(effect.Outcome)
+	if err != nil {
 		return snapshot, true, errors.Join(ErrToolReceiptMismatch, err), true
 	}
 	refusal, err := outcome.terminalError(execution.call.ID)

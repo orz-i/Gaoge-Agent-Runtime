@@ -49,6 +49,12 @@ func (runner *Runner) ReconcileModelOutcome(ctx context.Context, runID string, r
 	if inv.SamplingPlan == nil || !inv.SamplingPlan.valid(inv.Request) || inv.SamplingPlan.LedgerID != snapshot.Run.BudgetScopeID {
 		return snapshot, ErrModelOutcomeUnknown
 	}
+	if inv.Status == ModelInvocationPending {
+		effect, err := runner.originalModelEffect(ctx, snapshot.Run.ID, inv)
+		if err != nil || effect.Phase != kernel.EffectPending {
+			return snapshot, errors.Join(ErrModelOutcomeUnknown, err)
+		}
+	}
 	request := inv.SamplingPlan.request(inv.Request)
 	response, receiptErr := runner.recoveryModelReceipt(ctx, inv, request, true)
 	originalInvocation := inv
@@ -75,9 +81,11 @@ func (runner *Runner) ReconcileModelOutcome(ctx context.Context, runID string, r
 		return snapshot, err
 	}
 	if originalInvocation.Status == ModelInvocationCompleted {
-		// Immutable original evidence: neither another receipt nor another
-		// verifier response may overwrite it, even under the same call ID.
-		if !samePersistedModelResponse(originalInvocation.Response, inv.Response) || originalInvocation.ProviderResponseID != inv.ProviderResponseID || originalInvocation.ErrorCode != inv.ErrorCode {
+		original, err := runner.originalModelReceipt(ctx, snapshot.Run.ID, originalInvocation)
+		if err != nil {
+			return snapshot, err
+		}
+		if !samePersistedModelResponse(original.Response, inv.Response) || originalInvocation.ProviderResponseID != inv.ProviderResponseID || original.ErrorCode != inv.ErrorCode {
 			return snapshot, ErrInvalidModelResponse
 		}
 		return snapshot, nil
@@ -96,9 +104,7 @@ func (runner *Runner) ReconcileModelOutcome(ctx context.Context, runID string, r
 	return repaired, nil
 }
 
-// Both an ordinary returned callback and a qualified managed successor
-// use the same exact receipt identity and rejection reducer. The caller
-// still owns its separate Store mutation/retirement authority.
+// Qualify the original physical receipt before planning its native commit.
 func (runner *Runner) qualifiedRecoveredModelReceipt(state runState, inv ModelInvocation, response model.Response, receiptErr error, clearDiagnostic bool) (ModelInvocation, error) {
 	if inv.SamplingPlan == nil || !inv.SamplingPlan.valid(inv.Request) {
 		return ModelInvocation{}, ErrModelOutcomeUnknown

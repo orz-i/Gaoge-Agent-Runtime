@@ -55,16 +55,10 @@ func (r *Runner) planUnsentTool(ctx context.Context, s kernel.Snapshot, state ru
 }
 
 func (r *Runner) commitUnsentTool(ctx context.Context, s kernel.Snapshot, state runState, call tools.Call) (kernel.Snapshot, error) {
-	id := state.toolEffectID(s.Run.ID, call.ID)
-	effect, err := r.runtime.LoadEffect(ctx, id)
-	if err != nil || s.Run.Frontier != id || effect.Phase != kernel.EffectPending ||
-		effect.RunID != s.Run.ID || effect.Kind != "tool" {
-		return s, errors.Join(ErrToolOutcomeUnknown, err)
-	}
 	q := tools.ExecutionRequest{RunID: s.Run.ID, Call: tools.CloneCall(call)}
-	var original tools.ExecutionRequest
-	if json.Unmarshal(effect.Input, &original) != nil || kernel.Digest(original) != kernel.Digest(q) {
-		return s, ErrToolReceiptMismatch
+	effect, err := r.loadOriginalToolEffect(ctx, s, state, q)
+	if err != nil || s.Run.Frontier != effect.ID || effect.Phase != kernel.EffectPending {
+		return s, errors.Join(ErrToolOutcomeUnknown, err)
 	}
 	plan, err := r.planUnsentTool(ctx, s, state, call)
 	if err != nil {

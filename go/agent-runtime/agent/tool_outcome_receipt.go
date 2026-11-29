@@ -1,21 +1,57 @@
 package agent
 
 import (
+	"encoding/json"
 	"errors"
 	"slices"
 
+	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/jsoncontract"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/tools"
 )
 
 const toolRetryExhausted = "agent.tool_retry_exhausted"
+const toolEffectResultEvidence = "agent-tool-effect-result-v1"
+const toolEffectRequestEvidence = "agent-tool-effect-request-v1"
+
+type toolEffectRequest struct {
+	tools.ExecutionRequest
+	Evidence *jsoncontract.OpaqueEvidence `json:"evidence"`
+}
+
+func encodeToolEffectRequest(request tools.ExecutionRequest) (json.RawMessage, error) {
+	evidence, err := jsoncontract.SealOpaque(toolEffectRequestEvidence, request)
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(toolEffectRequest{ExecutionRequest: request, Evidence: &evidence})
+}
+
+func decodeToolEffectRequest(encoded json.RawMessage) (tools.ExecutionRequest, error) {
+	var input toolEffectRequest
+	if json.Unmarshal(encoded, &input) != nil ||
+		jsoncontract.RestoreOpaque(toolEffectRequestEvidence, &input.ExecutionRequest, input.Evidence) != nil {
+		return tools.ExecutionRequest{}, ErrToolReceiptMismatch
+	}
+	return input.ExecutionRequest, nil
+}
 
 // toolOutcomeReceipt is the immutable terminal result in the original Effect.
 type toolOutcomeReceipt struct {
-	Result          tools.ExecutionResult `json:"result"`
-	ErrorCode       string                `json:"errorCode,omitempty"`
-	ErrorMessage    string                `json:"errorMessage,omitempty"`
-	BlockedTools    []string              `json:"blockedTools,omitempty"`
-	AllowCompletion bool                  `json:"allowCompletion,omitempty"`
+	Result          tools.ExecutionResult        `json:"result"`
+	ErrorCode       string                       `json:"errorCode,omitempty"`
+	ErrorMessage    string                       `json:"errorMessage,omitempty"`
+	BlockedTools    []string                     `json:"blockedTools,omitempty"`
+	AllowCompletion bool                         `json:"allowCompletion,omitempty"`
+	Evidence        *jsoncontract.OpaqueEvidence `json:"evidence"`
+}
+
+func decodeToolOutcomeReceipt(encoded json.RawMessage) (toolOutcomeReceipt, error) {
+	var outcome toolOutcomeReceipt
+	if json.Unmarshal(encoded, &outcome) != nil ||
+		jsoncontract.RestoreOpaque(toolEffectResultEvidence, &outcome.Result, outcome.Evidence) != nil {
+		return toolOutcomeReceipt{}, ErrToolReceiptMismatch
+	}
+	return outcome, nil
 }
 
 func newToolOutcomeReceipt(result tools.ExecutionResult, err error) toolOutcomeReceipt {

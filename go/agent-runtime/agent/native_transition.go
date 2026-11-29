@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/internal/featurecontrol"
+	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/jsoncontract"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/tools"
 )
@@ -72,12 +73,24 @@ func (r *Runner) commitOperationTransition(ctx context.Context, s kernel.Snapsho
 		e := kernel.Effect{ID: v.ID, RunID: s.Run.ID, Kind: kind, Input: input, Phase: kernel.EffectPending}
 		if v.Status == ModelInvocationCompleted || v.Status == ModelInvocationConsumed {
 			e.Phase = kernel.EffectRecorded
-			e.Outcome, _ = json.Marshal(v)
+			if v.Status == ModelInvocationCompleted {
+				seal, err := jsoncontract.SealOpaque(modelEffectEvidence, v.Response)
+				if err != nil {
+					return s, err
+				}
+				e.Outcome, err = json.Marshal(modelEffectReceipt{Response: v.Response, ErrorCode: v.ErrorCode, Evidence: &seal})
+				if err != nil {
+					return s, err
+				}
+			}
 			if v.Status == ModelInvocationConsumed && (kind != "summary" || v.SummaryTargetHash != "" || summaryConsumedEvent(m.Events, v.ID)) {
 				e.Phase = kernel.EffectConsumed
 			}
 		}
 		old, e2 := r.runtime.LoadEffect(ctx, v.ID)
+		if previous, ok := activeModelInvocation(before); ok && previous.ID == v.ID && previous.DispatchAttempt != 0 && e2 != nil {
+			return s, errors.Join(ErrModelOutcomeUnknown, e2)
+		}
 		if e2 == nil && old.Phase == kernel.EffectConsumed {
 			continue
 		}
@@ -97,15 +110,17 @@ func (r *Runner) commitOperationTransition(ctx context.Context, s kernel.Snapsho
 	}
 	for id, call := range ids {
 		q := tools.ExecutionRequest{RunID: s.Run.ID, Call: tools.CloneCall(call)}
-		input, _ := json.Marshal(q)
 		known := before.ToolDispatchID == id || before.toolReturn(id) != nil
-		e := kernel.Effect{ID: after.toolEffectID(s.Run.ID, id), RunID: s.Run.ID, Kind: "tool", Input: input, Phase: kernel.EffectPending}
+		e := kernel.Effect{ID: after.toolEffectID(s.Run.ID, id), RunID: s.Run.ID, Kind: "tool", Phase: kernel.EffectPending}
 		if known {
 			e.ID = before.toolEffectID(s.Run.ID, id)
 		}
 		old, loadErr := r.runtime.LoadEffect(ctx, e.ID)
 		if loadErr == nil && !known {
 			return s, ErrToolReceiptMismatch
+		}
+		if known && loadErr != nil {
+			return s, errors.Join(ErrToolOutcomeUnknown, loadErr)
 		}
 		if old.Phase == kernel.EffectConsumed {
 			if after.ToolDispatchID == id {
@@ -135,6 +150,12 @@ func (r *Runner) commitOperationTransition(ctx context.Context, s kernel.Snapsho
 		}
 		if errors.Is(loadErr, kernel.ErrNotFound) && after.ToolDispatchID != id && !known {
 			continue
+		}
+		if !known {
+			e.Input, err = encodeToolEffectRequest(q)
+			if err != nil {
+				return s, err
+			}
 		}
 		if err = put(old, loadErr, e); err != nil {
 			return s, err

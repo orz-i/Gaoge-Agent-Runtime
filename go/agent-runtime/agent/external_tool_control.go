@@ -89,9 +89,10 @@ func (r *Runner) externalControlWait(ctx context.Context, revision uint64, c Ext
 		if err != nil {
 			return out, err
 		}
+		out.request, err = decodeToolEffectRequest(effect.Input)
 		var receipt ExternalToolNoEffectReceipt
-		if effect.RunID != c.RunID || effect.Kind != "tool" || effect.Phase != kernel.EffectConsumed ||
-			json.Unmarshal(effect.Input, &out.request) != nil || out.request.RunID != c.RunID || out.request.Call.ID != c.CallID ||
+		if err != nil || effect.RunID != c.RunID || effect.Kind != "tool" || effect.Phase != kernel.EffectConsumed ||
+			out.request.RunID != c.RunID || out.request.Call.ID != c.CallID ||
 			json.Unmarshal(effect.Outcome, &receipt) != nil || receipt.ExternalToolControl != c || !controlIdentity(receipt.ReceiptID) {
 			return out, ErrToolReceiptMismatch
 		}

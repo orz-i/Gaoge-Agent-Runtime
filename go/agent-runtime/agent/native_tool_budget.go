@@ -6,6 +6,7 @@ import (
 	"errors"
 
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/budget"
+	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/jsoncontract"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/plugin"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/tools"
@@ -229,6 +230,11 @@ func (r *Runner) recordOriginalToolReceipt(ctx context.Context, s kernel.Snapsho
 	}
 	recorded := original
 	recorded.Phase = kernel.EffectRecorded
+	seal, err := jsoncontract.SealOpaque(toolEffectResultEvidence, outcome.Result)
+	if err != nil {
+		return s, err
+	}
+	outcome.Evidence = &seal
 	recorded.Outcome, err = json.Marshal(outcome)
 	if err != nil {
 		return s, err

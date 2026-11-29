@@ -2,7 +2,6 @@ package agent
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"reflect"
 
@@ -125,8 +124,8 @@ func (r *Runner) loadOriginalToolEffect(ctx context.Context, s kernel.Snapshot, 
 	if err != nil {
 		return effect, err
 	}
-	var original tools.ExecutionRequest
-	if effect.RunID != s.Run.ID || effect.Kind != "tool" || json.Unmarshal(effect.Input, &original) != nil || !reflect.DeepEqual(original, request) {
+	original, err := decodeToolEffectRequest(effect.Input)
+	if err != nil || effect.RunID != s.Run.ID || effect.Kind != "tool" || !reflect.DeepEqual(original, request) {
 		return kernel.Effect{}, ErrToolReceiptMismatch
 	}
 	return effect, nil

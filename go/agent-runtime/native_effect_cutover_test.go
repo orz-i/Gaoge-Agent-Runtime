@@ -16,6 +16,7 @@ import (
 	sqlite "github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-sqlite"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-sqlite/profile/testprofile"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/agent"
+	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/jsoncontract"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/memory"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/model"
@@ -44,6 +45,18 @@ type nativeCommitFault struct {
 type nativeClock struct {
 	mu  sync.Mutex
 	now time.Time
+}
+
+type missingNativeEffect struct {
+	kernel.Store
+	id string
+}
+
+func (s missingNativeEffect) LoadEffect(ctx context.Context, id string) (kernel.Effect, error) {
+	if id == s.id {
+		return kernel.Effect{}, kernel.ErrNotFound
+	}
+	return s.Store.LoadEffect(ctx, id)
 }
 
 func (c *nativeClock) Now() time.Time          { c.mu.Lock(); defer c.mu.Unlock(); return c.now }
@@ -80,6 +93,21 @@ func TestNativeOriginalReceiptSurvivesExpiredComputationLease(t *testing.T) {
 	effect, e := store.LoadEffect(t.Context(), view.ModelInvocations[0].ID)
 	if e != nil || effect.Phase != kernel.EffectRecorded {
 		t.Fatalf("original result lost after expiry: %+v %v", effect, e)
+	}
+	blockedRuntime, e := kernel.New(kernel.Dependencies{Store: missingNativeEffect{Store: store, id: effect.ID}, Clock: clock})
+	if e != nil {
+		t.Fatal(e)
+	}
+	blocked, e := agent.NewRunner(agent.Dependencies{Runtime: blockedRuntime, Clock: clock, Model: nativeModel(func(context.Context, model.Request) (model.Response, error) {
+		t.Error("missing original receipt triggered another model call")
+		return model.Response{}, errors.New("forbidden")
+	})})
+	if e != nil {
+		t.Fatal(e)
+	}
+	if unchanged, e := blocked.Resume(t.Context(), s.Run.ID, s.Run.Revision); !errors.Is(e, agent.ErrModelOutcomeUnknown) ||
+		unchanged.Run.Revision != s.Run.Revision {
+		t.Fatalf("Run projection supplied a missing receipt: %+v %v", unchanged.Run, e)
 	}
 	fresh, e := agent.NewRunner(agent.Dependencies{Runtime: rt, Clock: clock, Model: nativeModel(func(context.Context, model.Request) (model.Response, error) {
 		t.Error("original result replayed")
@@ -620,15 +648,20 @@ func TestNativeEffectCutover(t *testing.T) {
 				t.Fatalf("recovery=%+v err=%v", completed.Run, e)
 			}
 			toolCalls := 0
+			const rawArguments = `{ "tag" : "<original>" }`
+			const rawToolResult = `{ "answer": 42 }`
 			registry, e := tools.NewRegistry([]tools.Registration{{Definition: tools.Definition{Key: "test.finish", Name: "finish", InputSchema: json.RawMessage(`{"type":"object"}`), Terminal: true}, Handler: tools.HandlerFunc(func(_ context.Context, q tools.ExecutionRequest) (tools.ExecutionResult, error) {
 				toolCalls++
-				return tools.ExecutionResult{Content: json.RawMessage(`{"answer":42}`), Receipt: tools.Receipt{ExecutionID: q.Call.ID, Disposition: "committed"}}, nil
+				if string(q.Call.Arguments) != rawArguments {
+					t.Fatalf("changed original Tool args: %s", q.Call.Arguments)
+				}
+				return tools.ExecutionResult{Content: json.RawMessage(rawToolResult), Receipt: tools.Receipt{ExecutionID: q.Call.ID, Disposition: "committed"}}, nil
 			})}})
 			if e != nil {
 				t.Fatal(e)
 			}
 			toolRunner, e := agent.NewRunner(agent.Dependencies{Runtime: rt, Catalog: registry, Executor: registry, Model: nativeModel(func(context.Context, model.Request) (model.Response, error) {
-				return model.Response{ToolCalls: []tools.Call{{ID: "finish-call", ToolKey: "test.finish", Name: "finish", Arguments: json.RawMessage(`{}`)}}}, nil
+				return model.Response{ToolCalls: []tools.Call{{ID: "finish-call", ToolKey: "test.finish", Name: "finish", Arguments: json.RawMessage(rawArguments)}}}, nil
 			})})
 			if e != nil {
 				t.Fatal(e)
@@ -639,12 +672,18 @@ func TestNativeEffectCutover(t *testing.T) {
 			if e != nil || toolDone.Run.Status != kernel.RunStatusCompleted || toolCalls != 1 {
 				t.Fatalf("tool=%+v calls=%d err=%v", toolDone.Run, toolCalls, e)
 			}
+			store = reopen()
 			toolEffect, e := store.LoadEffect(t.Context(), "tool:native-tool:finish-call")
 			if e != nil || toolEffect.Phase != kernel.EffectConsumed {
 				t.Fatalf("tool effect=%+v err=%v", toolEffect, e)
 			}
-			var originalTool struct{ Result tools.ExecutionResult }
-			if json.Unmarshal(toolEffect.Outcome, &originalTool) != nil || originalTool.Result.Receipt.ExecutionID != "finish-call" {
+			var originalTool struct {
+				Result   tools.ExecutionResult
+				Evidence jsoncontract.OpaqueEvidence
+			}
+			if json.Unmarshal(toolEffect.Outcome, &originalTool) != nil ||
+				jsoncontract.RestoreOpaque(originalTool.Evidence.Version, &originalTool.Result, &originalTool.Evidence) != nil ||
+				originalTool.Result.Receipt.ExecutionID != "finish-call" || string(originalTool.Result.Content) != rawToolResult {
 				t.Fatalf("lost raw original tool outcome: %s", toolEffect.Outcome)
 			}
 		})

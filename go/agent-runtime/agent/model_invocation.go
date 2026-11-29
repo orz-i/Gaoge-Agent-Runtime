@@ -1,9 +1,11 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"reflect"
 	"slices"
@@ -33,8 +35,7 @@ const (
 
 const rejectedModelResponseCode = "agent.model_response_rejected"
 
-// ModelInvocation is the Agent-owned durable intent/receipt for one logical
-// model step. Kernel persists it only as opaque feature state.
+// ModelInvocation is the Run's logical model step and transcript projection.
 // ErrorCode marks a known completed but unusable response; its usage is still
 // consumed exactly once, without executing any local Tools from that response.
 type ModelInvocation struct {
@@ -159,6 +160,48 @@ func activeModelInvocation(state runState) (*ModelInvocation, bool) {
 		return last, true
 	}
 	return nil, false
+}
+
+type modelEffectReceipt struct {
+	Response  model.Response               `json:"response"`
+	ErrorCode string                       `json:"errorCode,omitempty"`
+	Evidence  *jsoncontract.OpaqueEvidence `json:"evidence"`
+}
+
+const modelEffectEvidence = "agent-model-effect-response-v1"
+
+func (r *Runner) originalModelEffect(ctx context.Context, runID string, inv ModelInvocation) (kernel.Effect, error) {
+	if inv.SamplingPlan == nil {
+		return kernel.Effect{}, ErrModelOutcomeUnknown
+	}
+	effect, err := r.runtime.LoadEffect(ctx, inv.ID)
+	if err != nil {
+		return effect, errors.Join(ErrModelOutcomeUnknown, err)
+	}
+	expectedKind := "model"
+	if inv.Purpose == ModelInvocationContextSummary {
+		expectedKind = "summary"
+	}
+	input, err := json.Marshal(inv.SamplingPlan.request(inv.Request))
+	if err != nil || effect.ID != inv.ID || effect.RunID != runID || effect.Kind != expectedKind || !bytes.Equal(effect.Input, input) {
+		return kernel.Effect{}, errors.Join(ErrModelOutcomeUnknown, ErrInvalidModelResponse)
+	}
+	return effect, nil
+}
+
+func (r *Runner) originalModelReceipt(ctx context.Context, runID string, inv ModelInvocation) (modelEffectReceipt, error) {
+	effect, err := r.originalModelEffect(ctx, runID, inv)
+	if err != nil {
+		return modelEffectReceipt{}, err
+	}
+	var receipt modelEffectReceipt
+	if effect.Phase != kernel.EffectRecorded ||
+		json.Unmarshal(effect.Outcome, &receipt) != nil || receipt.ErrorCode != inv.ErrorCode ||
+		jsoncontract.RestoreOpaque(modelEffectEvidence, &receipt.Response, receipt.Evidence) != nil ||
+		!samePersistedModelResponse(receipt.Response, inv.Response) {
+		return modelEffectReceipt{}, errors.Join(ErrModelOutcomeUnknown, ErrInvalidModelResponse)
+	}
+	return receipt, nil
 }
 
 func replaceLastModelInvocation(state *runState, invocation ModelInvocation) bool {
