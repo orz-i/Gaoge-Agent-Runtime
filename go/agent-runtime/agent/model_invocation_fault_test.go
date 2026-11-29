@@ -115,8 +115,12 @@ func TestModelInvocationKnownRejectionHasOneToolFreeTerminalRepair(t *testing.T)
 				t.Fatalf("known completion usage lost: %+v", view.Budget.Usage)
 			}
 			for _, invocation := range view.ModelInvocations {
-				if invocation.Status != agent.ModelInvocationConsumed || invocation.CompletedAt == nil || invocation.ConsumedAt == nil || invocation.Response.Usage == nil || invocation.ExecutionLeaseUntil != nil {
+				if invocation.Status != agent.ModelInvocationConsumed || invocation.CompletedAt == nil || invocation.ConsumedAt == nil || invocation.Response.Usage == nil {
 					t.Fatalf("known completion left pending: %+v", invocation)
+				}
+				effect, loadErr := runtime.LoadEffect(t.Context(), invocation.ID)
+				if loadErr != nil || effect.Phase != kernel.EffectConsumed {
+					t.Fatalf("known response left an Effect open: %+v %v", effect, loadErr)
 				}
 				if invocation.ErrorCode != "" && (invocation.Response.Content != "" ||
 					len(invocation.Response.ToolCalls) != 0 || len(invocation.Response.HostedToolCalls) != 0 ||
@@ -164,7 +168,7 @@ func TestModelTerminalRepairBoundSurvivesRestart(t *testing.T) {
 	for _, rejections := range []int{1, 3} {
 		t.Run(fmt.Sprint(rejections), func(t *testing.T) {
 			base := memory.NewStore()
-			faults := &modelInvocationFaultStore{Store: base, eventType: "agent.completion_corrected", afterCommit: true}
+			faults := &modelInvocationFaultStore{Store: base, eventType: "agent.completion_corrected", afterCommit: true, blockReadback: true}
 			provider := &rejectedInvocationModel{t: t, rejections: rejections}
 			runner := newModelInvocationRunner(t, faults, provider)
 			_, err := runner.StartRun(t.Context(), startRequest("repair-restart", "repair-request", "finish"))
@@ -187,7 +191,7 @@ func TestModelInvocationRecoversCrashAfterPendingCommitBeforeProviderCall(t *tes
 	t.Parallel()
 	base := memory.NewStore()
 	faults := &modelInvocationFaultStore{
-		Store: base, eventType: "agent.model_invocation.pending", afterCommit: true,
+		Store: base, eventType: "agent.model_invocation.pending", afterCommit: true, blockReadback: true,
 	}
 	provider := &invocationRecordingModel{}
 	runner := newModelInvocationRunner(t, faults, provider)
@@ -230,11 +234,11 @@ func TestModelInvocationRecoversCrashAfterPendingCommitBeforeProviderCall(t *tes
 	}
 }
 
-func TestModelInvocationRecoversCrashAfterExecutionClaimBeforeProviderCall(t *testing.T) {
+func TestModelInvocationDoesNotSendAfterLostDispatchAdmissionACK(t *testing.T) {
 	t.Parallel()
 	base := memory.NewStore()
 	faults := &modelInvocationFaultStore{
-		Store: base, eventType: "agent.model_invocation.claimed", afterCommit: true,
+		Store: base, eventType: "agent.model_invocation.dispatch_intent", afterCommit: true,
 	}
 	provider := &invocationRecordingModel{}
 	runner := newModelInvocationRunner(t, faults, provider)
@@ -243,24 +247,23 @@ func TestModelInvocationRecoversCrashAfterExecutionClaimBeforeProviderCall(t *te
 		t.Fatalf("start error = %v", err)
 	}
 	if calls := provider.callsCopy(); len(calls) != 0 {
-		t.Fatalf("provider called after injected claim crash: %#v", calls)
+		t.Fatalf("provider called after lost admission ACK: %#v", calls)
 	}
 
 	runtime := newModelInvocationRuntime(t, base)
-	claimed := mustLoadModelInvocationRun(t, runtime, "model-after-claim")
-	assertInvocationState(t, claimed, agent.ModelInvocationPending, 0)
+	pending := mustLoadModelInvocationRun(t, runtime, "model-after-claim")
+	assertInvocationState(t, pending, agent.ModelInvocationPending, 0)
+	effect, err := runtime.LoadEffect(t.Context(), pending.Run.Frontier)
+	if err != nil || effect.Kind != "model" || effect.Phase != kernel.EffectPending {
+		t.Fatalf("lost ACK erased original Effect: %+v %v", effect, err)
+	}
 	restarted := newModelInvocationRunnerWithClock(
 		t, runtime, provider, modelInvocationClock{offset: 3 * time.Minute},
 	)
-	completed, err := restarted.Resume(t.Context(), claimed.Run.ID, claimed.Run.Revision)
-	if err != nil {
-		t.Fatal(err)
+	if _, err = restarted.Resume(t.Context(), pending.Run.ID, pending.Run.Revision); !errors.Is(err, agent.ErrModelOutcomeUnknown) ||
+		len(provider.callsCopy()) != 0 {
+		t.Fatalf("unknown dispatch ACK authorized a send: %v", err)
 	}
-	calls := provider.callsCopy()
-	if len(calls) != 1 || calls[0].InvocationID == "" {
-		t.Fatalf("recovered provider calls = %#v", calls)
-	}
-	assertConsumedInvocation(t, mustModelInvocationView(t, completed), calls[0].InvocationID)
 }
 
 func TestModelInvocationRecoversCrashAfterProviderResponseBeforeReceipt(t *testing.T) {
@@ -301,7 +304,7 @@ func TestModelInvocationRecoversCrashAfterReceiptBeforeConsumption(t *testing.T)
 	t.Parallel()
 	base := memory.NewStore()
 	faults := &modelInvocationFaultStore{
-		Store: base, eventType: "agent.model_invocation.completed", afterCommit: true,
+		Store: base, eventType: "agent.model_invocation.completed", afterCommit: true, blockReadback: true,
 	}
 	provider := &invocationRecordingModel{}
 	runner := newModelInvocationRunner(t, faults, provider)
@@ -340,9 +343,11 @@ func TestModelInvocationDuplicateExecutionConsumesOneLogicalReceipt(t *testing.T
 	t.Parallel()
 	base := memory.NewStore()
 	faults := &modelInvocationFaultStore{
-		Store: base, eventType: "agent.model_invocation.pending", afterCommit: true,
+		Store: base, eventType: "agent.model_invocation.pending", afterCommit: true, blockReadback: true,
 	}
 	provider := newBlockingInvocationModel()
+	release := sync.OnceFunc(func() { close(provider.release) })
+	defer release()
 	preparing := newModelInvocationRunner(t, faults, provider)
 	_, err := preparing.StartRun(t.Context(), startRequest("model-duplicate", "req-duplicate", "answer"))
 	if !errors.Is(err, errInjectedModelInvocationCrash) {
@@ -371,7 +376,7 @@ func TestModelInvocationDuplicateExecutionConsumesOneLogicalReceipt(t *testing.T
 	if !errors.Is(secondErr, kernel.ErrConflict) {
 		t.Fatalf("second duplicate execution error = %v", secondErr)
 	}
-	close(provider.release)
+	release()
 	first := <-results
 	if first.err != nil {
 		t.Fatalf("winning duplicate execution failed: %v", first.err)
@@ -442,52 +447,38 @@ func TestModelInvocationPersistsStreamingResponseMetadata(t *testing.T) {
 
 type modelInvocationFaultStore struct {
 	kernel.Store
-	mu          sync.Mutex
-	eventType   string
-	afterCommit bool
-	failed      bool
+	mu            sync.Mutex
+	eventType     string
+	afterCommit   bool
+	blockReadback bool
+	failed        bool
 }
 
-func (store *modelInvocationFaultStore) Commit(commitCtx context.Context, commitID string, commitRev uint64, commitMutation kernel.StoreMutation, commitAuth kernel.CommitAuthority) (kernel.Snapshot, bool, error) {
-	if commitAuth.Lease == nil && commitAuth.Control == nil && commitAuth.Recovery == nil {
-		store.mu.Lock()
-		shouldFail := !store.failed && mutationHasEvent(commitMutation.Events, store.eventType)
-		if shouldFail {
-			store.failed = true
-		}
-		store.mu.Unlock()
-		if !shouldFail {
-			return store.Store.Commit(commitCtx, commitID, commitRev, commitMutation, commitAuth)
-		}
-		if !store.afterCommit {
-			return kernel.Snapshot{}, false, errInjectedModelInvocationCrash
-		}
-		snapshot, _, err := store.Store.Commit(commitCtx, commitID, commitRev, commitMutation, commitAuth)
-		if err != nil {
-			return snapshot, false, err
-		}
+func (store *modelInvocationFaultStore) Load(ctx context.Context, id string) (kernel.Snapshot, error) {
+	store.mu.Lock()
+	blocked := store.blockReadback && store.failed
+	store.mu.Unlock()
+	if blocked {
+		return kernel.Snapshot{}, errInjectedModelInvocationCrash
+	}
+	return store.Store.Load(ctx, id)
+}
+
+func (store *modelInvocationFaultStore) Commit(ctx context.Context, id string, rev uint64, mutation kernel.StoreMutation, authority kernel.CommitAuthority) (kernel.Snapshot, bool, error) {
+	store.mu.Lock()
+	fault := !store.failed && mutationHasEvent(mutation.Events, store.eventType)
+	if fault {
+		store.failed = true
+	}
+	store.mu.Unlock()
+	if fault && !store.afterCommit {
 		return kernel.Snapshot{}, false, errInjectedModelInvocationCrash
 	}
-	if commitAuth.Recovery != nil || commitAuth.Lease != nil {
-		store.mu.Lock()
-		fail := !store.failed && mutationHasEvent(commitMutation.Events, store.eventType)
-		if fail {
-			store.failed = true
-		}
-		store.mu.Unlock()
-		if fail && !store.afterCommit {
-			return kernel.Snapshot{}, false, errInjectedModelInvocationCrash
-		}
-		out, _, err := store.Store.Commit(commitCtx, commitID, commitRev, commitMutation, commitAuth)
-		if err != nil {
-			return out, false, err
-		}
-		if fail {
-			return kernel.Snapshot{}, false, errInjectedModelInvocationCrash
-		}
-		return out, false, nil
+	next, revoked, err := store.Store.Commit(ctx, id, rev, mutation, authority)
+	if fault && err == nil {
+		return kernel.Snapshot{}, false, errInjectedModelInvocationCrash
 	}
-	return store.Store.Commit(commitCtx, commitID, commitRev, commitMutation, commitAuth)
+	return next, revoked, err
 }
 
 func mutationHasEvent(events []kernel.EventDraft, eventType string) bool {

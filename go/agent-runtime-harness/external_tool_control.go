@@ -6,7 +6,6 @@ import (
 
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/agent"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
-	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/runrelation"
 )
 
 // VerifyExternalToolControlScope checks the original pending operation and
@@ -59,18 +58,12 @@ func (r *Runner) VerifyExternalToolControlScope(ctx context.Context, turnID, tar
 }
 
 func (r *Runner) externalToolDelegationParent(ctx context.Context, owner Invocation, s kernel.Snapshot) (string, error) {
-	coordinator := r.handoffs
-	original := r.agent
-	if coordinator == nil || r.relationReader == nil || !isHandoffDelegationInvocation(owner) {
+	if !isHandoffDelegationInvocation(owner) {
 		return "", ErrRuntimeCancellationUnverified
 	}
 	d, parent, err := r.localHandoffCancellationAuthority(ctx, owner, s)
-	if err != nil || d.Remote || original == nil || coordinator.LocalAgent(r.runtime) != original {
+	if err != nil || !d.NativeLocal || r.nativeLocalDelegation(d) == nil {
 		return "", errors.Join(ErrRuntimeCancellationUnverified, err)
-	}
-	relation, err := r.relationReader.GetByChild(ctx, s.Run.ID)
-	if err != nil || relation.Kind != runrelation.KindDelegation || relation.ParentRunID != parent.ID || relation.ChildRunID != s.Run.ID || relation.OwnerNodeID != d.ID {
-		return "", errors.Join(ErrConflict, err)
 	}
 	return parent.ID, nil
 }

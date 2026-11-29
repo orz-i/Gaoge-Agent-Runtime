@@ -34,8 +34,7 @@ func TestRoleDelegationFreezesExecutionAndProjectsChildApproval(t *testing.T) {
 	}
 }
 
-// An active child physical grant must prevent the parent from reaching a
-// terminal state while a delegated approval remains pending.
+// The parent cannot become terminal while a linked child awaits approval.
 func TestRoleDelegationParentCancellationFencedByActiveChild(t *testing.T) {
 	testRoleDelegationChildApproval(t, false, true)
 }
@@ -166,8 +165,7 @@ func testRoleDelegationChildApproval(t *testing.T, wrongRoute bool, terminalPare
 	if _, err = runner.ResolveSubtaskApproval(t.Context(), started.Turn.ID, task.ID, "old-checkpoint", harness.ResolveApprovalRequest{Decision: harness.ApprovalApprove}); !errors.Is(err, harness.ErrConflict) {
 		t.Fatalf("stale approval=%v", err)
 	}
-	// The delegated Agent has a frozen Child Invocation. Its approval
-	// must still compete with the same Turn-wide cancellation intent.
+	// Historical Host records cannot authorize or block first-party control.
 	rootInvocation, ok := harness.TopLevelInvocation(started)
 	if !ok {
 		t.Fatal("missing owning Invocation")
@@ -176,33 +174,18 @@ func testRoleDelegationChildApproval(t *testing.T, wrongRoute bool, terminalPare
 	intent := harness.Item{
 		ID: "role-cancellation-admission", TurnID: started.Turn.ID, RunID: rootInvocation.ExecutionRefID,
 		Kind: harness.ItemDiagnostic, Status: harness.ItemStarted,
-		ParentItemID: harness.CancellationFenceParentItemID,
+		ParentItemID: "harness.cancel.fence",
 		Payload:      json.RawMessage(`{"boundary":"cancel_scope_pending","runID":"` + rootInvocation.ExecutionRefID + `"}`),
 		CreatedAt:    now, UpdatedAt: now,
 	}
-	if _, fresh, appendErr := store.AppendItem(t.Context(), intent); appendErr != nil || !fresh {
-		t.Fatalf("create cancellation intent: fresh=%v err=%v", fresh, appendErr)
+	if _, fresh, appendErr := store.AppendItem(t.Context(), intent); !errors.Is(appendErr, harness.ErrConflict) || fresh {
+		t.Fatalf("legacy cancellation authority accepted: fresh=%v err=%v", fresh, appendErr)
 	}
-	beforeApprovalCalls := len(meteredModel.requests)
-	if _, blockedErr := runner.ResolveSubtaskApproval(t.Context(), started.Turn.ID, task.ID, task.Approval.CheckpointID,
-		harness.ResolveApprovalRequest{Decision: harness.ApprovalApprove}); !errors.Is(blockedErr, harness.ErrConflict) ||
-		len(meteredModel.requests) != beforeApprovalCalls {
-		t.Fatalf("delegated approval crossed cancellation intent: err=%v calls=%d->%d", blockedErr, beforeApprovalCalls, len(meteredModel.requests))
-	}
-	if _, _, closeErr := store.AppendItem(t.Context(), harness.Item{
-		ID: testAuthorityReceiptID("hcancelclosed", intent.ID), TurnID: started.Turn.ID,
-		Kind: harness.ItemDiagnostic, Status: harness.ItemCompleted,
-		ParentItemID: intent.ID, RunID: intent.RunID, Payload: json.RawMessage(`{"boundary":"cancel_scope_settled"}`),
-		CreatedAt: now, UpdatedAt: now,
-	}); closeErr != nil {
-		t.Fatal(closeErr)
-	}
-	// A Host grant cannot impersonate the delegated child's native admission.
 	grant := harness.Item{
 		ID: "role-child-approval-grant", TurnID: started.Turn.ID,
 		Kind: harness.ItemDiagnostic, Status: harness.ItemStarted,
 		InvocationID: rootInvocation.ID, RunID: rootInvocation.ExecutionRefID,
-		ParentItemID: harness.ExecutionDispatchParentItemID,
+		ParentItemID: "harness.execution.dispatch",
 		Payload:      json.RawMessage(`{"phase":"resolve-subtask-approval","physicalRunID":"` + task.RunID + `"}`),
 		CreatedAt:    now, UpdatedAt: now,
 	}
@@ -215,8 +198,8 @@ func testRoleDelegationChildApproval(t *testing.T, wrongRoute bool, terminalPare
 			t.Fatal(readErr)
 		}
 		before := len(meteredModel.requests)
-		if _, cancelErr := runtime.Cancel(t.Context(), root.Run.ID, root.Run.Revision, "parent terminal before child approval"); !errors.Is(cancelErr, kernel.ErrChildExecutionBusy) {
-			t.Fatalf("parent terminal CAS bypassed pending child physical grant: %v", cancelErr)
+		if _, cancelErr := runtime.Cancel(t.Context(), root.Run.ID, root.Run.Revision, "parent terminal before child approval"); !errors.Is(cancelErr, kernel.ErrChildExecutionBusy) && !errors.Is(cancelErr, kernel.ErrEffectPending) {
+			t.Fatalf("parent terminal CAS bypassed original child: %v", cancelErr)
 		}
 		after, readErr := runtime.Load(t.Context(), root.Run.ID)
 		if readErr != nil || after.Run.Status != root.Run.Status || after.Run.Revision != root.Run.Revision || len(meteredModel.requests) != before {
@@ -233,19 +216,22 @@ func testRoleDelegationChildApproval(t *testing.T, wrongRoute bool, terminalPare
 		}
 		_, blockedErr := runner.CancelSubtask(t.Context(), started.Turn.ID, task.ID, "cancel during delegated approval")
 		after, readErr := runtime.Load(t.Context(), task.RunID)
-		if (!errors.Is(blockedErr, kernel.ErrChildExecutionBusy) && !errors.Is(blockedErr, harness.ErrConflict)) || readErr != nil || kernel.ManagedDigest(before) != kernel.ManagedDigest(after) {
-			t.Fatalf("subtask cancellation crossed original native approval callback: cancel=%v read=%v", blockedErr, readErr)
+		if (!errors.Is(blockedErr, kernel.ErrEffectPending) && !errors.Is(blockedErr, kernel.ErrChildExecutionBusy)) || readErr != nil || kernel.Digest(before) != kernel.Digest(after) {
+			t.Fatalf("subtask cancellation crossed a pending original Tool: cancel=%v read=%v", blockedErr, readErr)
 		}
 	}
 	approved, err := runner.ResolveSubtaskApproval(t.Context(), started.Turn.ID, task.ID, task.Approval.CheckpointID, harness.ResolveApprovalRequest{Decision: harness.ApprovalApprove})
 	if err != nil || !checkedNativeOwner || len(approved.Subtasks) != 1 || approved.Subtasks[0].Status != "completed" {
 		t.Fatalf("approval=%+v %v", approved.Subtasks, err)
 	}
-	root, err := runtime.Load(t.Context(), snapshotExecutionRef(t, started))
+	root, err := runtime.Load(t.Context(), rootInvocation.ExecutionRefID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	verified := reconcileDelegationRoot(t, direct, root)
+	verified, err := direct.ReconcileToolOutcome(t.Context(), root.Run.ID, root.Run.Revision, "delegate")
+	if err != nil {
+		t.Fatal(err)
+	}
 	if _, err = direct.Resume(t.Context(), root.Run.ID, verified.Run.Revision); err != nil {
 		t.Fatal(err)
 	}

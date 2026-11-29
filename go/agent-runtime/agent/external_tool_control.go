@@ -39,11 +39,8 @@ type ExternalToolNoEffectVerifier interface {
 }
 
 type externalToolCancellation struct {
-	Receipt        ExternalToolNoEffectReceipt `json:"receipt"`
-	Call           tools.Call                  `json:"call"`
-	EffectID       string                      `json:"effectID"`
-	SourceRevision uint64                      `json:"sourceRevision"`
-	SourceHash     string                      `json:"sourceHash"`
+	EffectID       string `json:"effectID"`
+	SourceRevision uint64 `json:"sourceRevision"`
 }
 
 func controlIdentity(value string) bool {
@@ -51,15 +48,15 @@ func controlIdentity(value string) bool {
 }
 
 type originalExternalControlWait struct {
-	snapshot   kernel.Snapshot
-	state      runState
-	effect     kernel.Effect
-	request    tools.ExecutionRequest
-	returnHash string
+	snapshot kernel.Snapshot
+	state    runState
+	effect   kernel.Effect
+	request  tools.ExecutionRequest
+	receipt  *ExternalToolNoEffectReceipt
 }
 
-// VerifyExternalToolControlWait checks native callback return before the owner
-// elects a no-effect receipt. The owner independently checks its own election.
+// VerifyExternalToolControlWait checks the original native Tool Effect. The
+// external owner separately validates its operation and withdrawal.
 func (r *Runner) VerifyExternalToolControlWait(ctx context.Context, revision uint64, control ExternalToolControl) error {
 	_, err := r.externalControlWait(ctx, revision, control)
 	return err
@@ -78,21 +75,28 @@ func (r *Runner) externalControlWait(ctx context.Context, revision uint64, c Ext
 		return out, err
 	}
 	out.snapshot, out.state = s, state
-	if s.Run.Kind != RunKind || s.Run.Actor != c.Actor || s.Run.ParentRunID != "" {
+	if s.Run.Kind != RunKind || s.Run.Actor != c.Actor || s.Run.ParentRunID != "" || s.Run.LogicalParentRunID != c.ParentRunID {
 		return out, ErrToolReceiptMismatch
 	}
 	if previous := state.ExternalToolCancellation; previous != nil {
-		if previous.Receipt.ExternalToolControl != c {
-			return out, ErrToolReceiptMismatch
-		}
-		out.request = tools.ExecutionRequest{RunID: c.RunID, Call: tools.CloneCall(previous.Call)}
-		if previous.Call.ID != c.CallID || !previous.validSource(s) {
+		if s.Run.Status != kernel.RunStatusRunning || previous.SourceRevision == 0 || previous.SourceRevision >= s.Run.Revision {
 			return out, ErrToolReceiptMismatch
 		}
 		if revision != s.Run.Revision && revision != previous.SourceRevision {
 			return out, kernel.ErrConflict
 		}
-		return out, r.verifyRecordedControl(ctx, s, previous)
+		effect, err := r.runtime.LoadEffect(ctx, previous.EffectID)
+		if err != nil {
+			return out, err
+		}
+		var receipt ExternalToolNoEffectReceipt
+		if effect.RunID != c.RunID || effect.Kind != "tool" || effect.Phase != kernel.EffectConsumed ||
+			json.Unmarshal(effect.Input, &out.request) != nil || out.request.RunID != c.RunID || out.request.Call.ID != c.CallID ||
+			json.Unmarshal(effect.Outcome, &receipt) != nil || receipt.ExternalToolControl != c || !controlIdentity(receipt.ReceiptID) {
+			return out, ErrToolReceiptMismatch
+		}
+		out.receipt = &receipt
+		return out, nil
 	}
 	if s.Run.Revision != revision {
 		return out, kernel.ErrConflict
@@ -106,16 +110,11 @@ func (r *Runner) externalControlWait(ctx context.Context, revision uint64, c Ext
 		return out, ErrToolReceiptMismatch
 	}
 	out.request = tools.ExecutionRequest{RunID: c.RunID, Call: tools.CloneCall(call)}
-	effect, err := r.runtime.LoadEffect(ctx, state.toolEffectID(c.RunID, c.CallID))
-	if err != nil || effect.Phase != kernel.EffectPending || effect.RunID != c.RunID || effect.Kind != "tool" {
+	effect, err := r.loadOriginalToolEffect(ctx, s, state, out.request)
+	if err != nil || effect.Phase != kernel.EffectPending {
 		return out, errors.Join(ErrToolOutcomeUnknown, err)
 	}
-	var original tools.ExecutionRequest
-	if json.Unmarshal(effect.Input, &original) != nil || kernel.Digest(original) != kernel.Digest(out.request) {
-		return out, ErrToolReceiptMismatch
-	}
 	out.effect = effect
-	out.returnHash = kernel.Digest(effect.Input)
 	return out, nil
 }
 
@@ -134,54 +133,49 @@ func (r *Runner) ReconcileExternalToolNoEffectForControl(ctx context.Context, re
 	if receipt.ExternalToolControl != control || !controlIdentity(receipt.ReceiptID) {
 		return original.snapshot, ErrToolReceiptMismatch
 	}
-	if previous := original.state.ExternalToolCancellation; previous != nil {
-		if previous.Receipt != receipt {
+	if original.receipt != nil {
+		if *original.receipt != receipt {
 			return original.snapshot, ErrToolReceiptMismatch
 		}
 		return original.snapshot, nil
 	}
-	state := original.state
+	raw, err := json.Marshal(receipt)
+	if err != nil {
+		return original.snapshot, err
+	}
 	var ledger *budget.LedgerMutation
 	if scope := original.snapshot.Run.BudgetScopeID; scope != "" {
-		raw, marshalErr := json.Marshal(receipt)
-		if marshalErr != nil {
-			return original.snapshot, marshalErr
+		if r.boundedBudget == nil {
+			return original.snapshot, ErrToolReceiptMismatch
 		}
-		if ledger, err = r.planVerifiedToolSettlement(ctx, original.request, scope, budget.Usage{}, raw); err != nil {
+		l, res, err := r.boundedBudget.originalDispatchedTool(ctx, scope, original.request)
+		if err != nil {
+			return original.snapshot, errors.Join(ErrToolOutcomeUnknown, err)
+		}
+		ledger, err = budget.PlanLedgerMutation(ctx, l, func(c budget.Coordinator) error {
+			_, err := c.Settle(ctx, scope, res.ID, budget.Usage{}, nil)
+			return err
+		})
+		if err != nil {
 			return original.snapshot, errors.Join(ErrToolOutcomeUnknown, err)
 		}
 	}
+	state := original.state
 	state.clearToolDispatch(original.request.Call.ID)
 	state.removeToolReturn(original.request.Call.ID)
 	state.PendingCalls = remainingPendingCalls(state)
 	delete(state.ToolRequeues, original.request.Call.ID)
-	state.ExternalToolCancellation = &externalToolCancellation{Receipt: receipt, Call: tools.CloneCall(original.request.Call), EffectID: original.effect.ID, SourceRevision: revision, SourceHash: original.returnHash}
-	next, err := r.applyExternalControlState(ctx, original.snapshot, original.effect, state, ledger)
-	if err != nil {
-		return original.snapshot, err
-	}
-	if ledger != nil {
-		if e := r.boundedBudget.ports.Project(ctx, ledger.Next()); e != nil {
-			return next, e
-		}
-	}
-	return next, nil
-}
-
-func (r *Runner) applyExternalControlState(ctx context.Context, s kernel.Snapshot, effect kernel.Effect, state runState, ledger *budget.LedgerMutation) (kernel.Snapshot, error) {
+	state.ExternalToolCancellation = &externalToolCancellation{EffectID: original.effect.ID, SourceRevision: revision}
+	s, effect := original.snapshot, original.effect
 	encoded, err := encodeState(state)
 	if err != nil {
 		return s, err
 	}
 	m := kernel.Mutation{Ledger: ledger, Status: s.Run.Status, State: encoded, Checkpoint: s.Checkpoint, ErrorCode: s.Run.ErrorCode, ErrorDetail: s.Run.ErrorDetail}
 	if ledger != nil {
-		m.Events = []kernel.EventDraft{{Type: "tool.external_no_effect", Message: state.ExternalToolCancellation.Call.ID}}
+		m.Events = []kernel.EventDraft{{Type: "tool.external_no_effect", Message: control.CallID}}
 	}
 
-	raw, err := json.Marshal(state.ExternalToolCancellation.Receipt)
-	if err != nil {
-		return s, err
-	}
 	next := effect
 	next.Phase = kernel.EffectConsumed
 	next.Outcome = raw
@@ -190,22 +184,12 @@ func (r *Runner) applyExternalControlState(ctx context.Context, s kernel.Snapsho
 	if frontier == effect.ID {
 		frontier = ""
 	}
-	return r.applyOperationChanges(ctx, s, m, changes, frontier, true)
-}
-
-func (r *Runner) verifyRecordedControl(ctx context.Context, s kernel.Snapshot, p *externalToolCancellation) error {
-	e, err := r.runtime.LoadEffect(ctx, p.EffectID)
+	result, err := r.applyOperationChanges(ctx, s, m, changes, frontier, true)
 	if err != nil {
-		return err
+		return s, err
 	}
-	raw, _ := json.Marshal(p.Receipt)
-	if e.RunID != s.Run.ID || e.Phase != kernel.EffectConsumed || kernel.Digest(e.Outcome) != kernel.Digest(raw) || kernel.Digest(e.Input) != p.SourceHash {
-		return ErrToolReceiptMismatch
+	if ledger != nil {
+		err = r.boundedBudget.ports.Project(ctx, ledger.Next())
 	}
-	return nil
-}
-
-func (proof *externalToolCancellation) validSource(s kernel.Snapshot) bool {
-	return proof.SourceRevision != 0 && proof.SourceRevision < s.Run.Revision &&
-		proof.EffectID != "" && len(proof.SourceHash) == 64 && s.Run.Status == kernel.RunStatusRunning
+	return result, err
 }
