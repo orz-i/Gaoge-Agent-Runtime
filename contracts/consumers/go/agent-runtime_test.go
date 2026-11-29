@@ -26,20 +26,10 @@ type storeContract interface {
 	RenewExecution(context.Context, kernel.ExecutionRenewRequest) (kernel.ExecutionLease, error)
 	ReleaseExecution(context.Context, kernel.ExecutionLease) error
 	CheckExecution(context.Context, string, *kernel.ExecutionLease) error
-	LoadOwnedRetirement(context.Context, string) (kernel.OwnedRetirementReceipt, error)
-	LookupOwnedRetirementForRun(context.Context, string) (kernel.OwnedRetirementReceipt, error)
-	LookupChildExecution(context.Context, string) (kernel.ChildExecutionGrant, error)
-	FinishChildExecution(context.Context, kernel.ChildExecutionGrant, kernel.ChildExecutionSettlement) error
-	RecordPhysicalCallbackReturn(context.Context, kernel.ChildExecutionGrant, uint64, kernel.PhysicalCallbackOutcome, kernel.PhysicalCallbackReturn) error
-	LookupPhysicalCallbackReturn(context.Context, kernel.ChildExecutionGrant) (kernel.PhysicalCallbackCompletion, error)
-	BeginPhysicalExecution(context.Context, kernel.PhysicalAdmission) (kernel.PhysicalAdmissionResult, error)
-	CheckOwnedPhysicalEntry(context.Context, kernel.ChildExecutionGrant, kernel.ExecutionLease, kernel.Snapshot) (kernel.OwnedPhysicalEntryWindow, error)
-	VerifyExecutionCustody(context.Context, kernel.Snapshot, kernel.ExecutionCustody) error
+	LoadEffect(context.Context, string) (kernel.Effect, error)
+	ListChildren(context.Context, string) ([]kernel.Snapshot, error)
 	QuarantineExecution(context.Context, kernel.ExecutionQuarantine) error
 	RepairExecutionQuarantine(context.Context, kernel.ExecutionQuarantine) error
-	ManagedRecoveryAuthority(context.Context) (kernel.ManagedAuthority, error)
-	LoadManagedRecovery(context.Context, string) (kernel.ManagedTransfer, error)
-	LoadManagedRecoveryByID(context.Context, string) (kernel.ManagedTransfer, error)
 	ListEvents(context.Context, string, int64, int) ([]kernel.Event, error)
 	ClaimTransitions(context.Context, kernel.TransitionClaimRequest) ([]kernel.TransitionClaim, error)
 	AckTransition(context.Context, kernel.TransitionLeaseRequest) error
@@ -103,21 +93,16 @@ var (
 	_ func(*agent.WorkingStateSummaryPolicy) *agent.WorkingStateSummaryPolicy                             = agent.CloneWorkingStateSummaryPolicy
 	_ func(*agent.BoundedContextAdapter, agent.ContextSummaryPorts) (*agent.ContextSummaryAdapter, error) = agent.NewContextSummaryAdapter
 	_                                                                                                     = agent.ModelInvocationContextSummary
-
-	_ func(*agent.Runner) bool = (*agent.Runner).SupportsManagedRecovery
 )
 
 var (
-	_                                                                                    = (*kernel.Runtime).AdmitPhysicalExecution
-	_ func(*kernel.Runtime, context.Context, string) (kernel.ChildExecutionGrant, error) = (*kernel.Runtime).LookupChildExecution
-	_ func(*agent.Runner, context.Context, string) error                                 = (*agent.Runner).ReconcilePhysicalExecution
-	_ func(*kernel.Runtime) *kernel.Runtime                                              = (*kernel.Runtime).WithoutPhysicalGrant
-	_ func([]byte) string                                                                = agent.FrozenOriginFingerprint
-	_ func(kernel.Snapshot, []byte) bool                                                 = agent.MatchesFrozenOrigin
-	_                                                                                    = agent.Dependencies{
-		ApprovalControlPreflight: func(context.Context, kernel.Snapshot) error { return nil },
-		StartControlPreflight:    func(context.Context, agent.StartRequest) error { return nil },
-	}
+	_ func(*kernel.Runtime, context.Context, string) (kernel.Effect, error)                 = (*kernel.Runtime).LoadEffect
+	_ func(*agent.Runner, context.Context, string, uint64, string) (kernel.Snapshot, error) = (*agent.Runner).ReconcileToolOutcome
+	_ func(*agent.Runner, context.Context, string, uint64) (kernel.Snapshot, error)         = (*agent.Runner).ReconcileModelOutcome
+	_ func(context.Context, *kernel.Runtime, agent.ModelInvocation) (model.Response, error) = agent.ReadModelResponse
+	_ func([]byte) string                                                                   = agent.FrozenOriginFingerprint
+	_ func(kernel.Snapshot, []byte) bool                                                    = agent.MatchesFrozenOrigin
+	_                                                                                       = agent.StartRequest{RetryOf: "terminal-origin"}
 )
 
 // SubAgent uses the same original Agent loop, not a composite executor.
@@ -125,8 +110,6 @@ var (
 	_ handoff.ChildRunner                                           = (*agent.Runner)(nil)
 	_ func(handoff.Config) (*handoff.Coordinator, error)            = handoff.New
 	_ func(*agent.Runner, kernel.Snapshot, agent.StartRequest) bool = (*agent.Runner).VerifyFrozenStartRequest
-	_ func(kernel.Snapshot) bool                                    = agent.TerminalPhysicalEffectsSettled
-	_ func(*agent.Runner, *kernel.Runtime, kernel.Snapshot) bool    = (*agent.Runner).QuiescentApprovalCancellation
 )
 
 type externalWaitContract interface {
@@ -175,5 +158,13 @@ func TestHostRunsAgentWithoutGaoge(t *testing.T) {
 	loaded, err := runtime.Load(ctx, snapshot.Run.ID)
 	if err != nil || loaded.Run.Revision != snapshot.Run.Revision || loaded.EventHead == 0 {
 		t.Fatalf("load durable result: %#v, %v", loaded, err)
+	}
+	view, err := agent.ViewState(loaded)
+	if err != nil || len(view.ModelInvocations) != 1 {
+		t.Fatalf("load original model invocation: %#v %v", view, err)
+	}
+	receipt, err := agent.ReadModelResponse(ctx, runtime, view.ModelInvocations[0])
+	if err != nil || receipt.Content != "hello from the host" {
+		t.Fatalf("load original model response: %#v %v", receipt, err)
 	}
 }

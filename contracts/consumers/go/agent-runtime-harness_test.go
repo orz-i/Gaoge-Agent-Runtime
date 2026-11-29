@@ -39,9 +39,6 @@ type harnessStoreContract interface {
 	GetContextArtifact(context.Context, string) (runtimecontext.Artifact, error)
 	AppendItem(context.Context, harness.Item) (harness.Item, bool, error)
 	GetItem(context.Context, string) (harness.Item, error)
-	// Pre-v1 hard-cut: globally indexed original-parent proof is now
-	// mandatory on every Harness Store (no Turn-scoped fallback).
-	ListItemChildren(context.Context, string, harness.ItemChildProofScope) ([]harness.Item, error)
 	ListItems(context.Context, string, uint64, int) ([]harness.Item, error)
 }
 
@@ -55,18 +52,19 @@ var (
 	_                                                                   = runtimecontext.Checkpoint{ContentHashEncoding: runtimecontext.CheckpointContentHashEncodingLosslessJSON}
 	_ func(harness.AgentSessionOptions) (*harness.SessionClient, error) = harness.OpenAgentSession
 
-	_                                                                                         = harness.ConfigSnapshot{AgentSpec: harness.AgentSpec{MaxModelOutputTokens: 1024}}
-	_ *kernel.Runtime                                                                         = harness.Dependencies{}.Runtime
-	_ func(*kernel.Runtime, context.Context, string, uint64, string) (kernel.Snapshot, error) = (*kernel.Runtime).Cancel
-	_ func(context.Context, string, uint64, string) bool                                      = harness.VerifiedSubtaskApprovalDispatch
-	_ harness.Store                                                                           = (harnessStoreContract)(nil)
-	_ harnessStoreContract                                                                    = (harness.Store)(nil)
-	_ harness.Store                                                                           = (*harness.MemoryStore)(nil)
-	_ func(harness.Dependencies) (*harness.Runner, error)                                     = harness.NewRunner
-	_ func() *harness.MemoryStore                                                             = harness.NewMemoryStore
-	_ func(*harness.Runner, context.Context, harness.StartRequest) (harness.Snapshot, error)  = (*harness.Runner).StartAgentTurn
-	_ func(*harness.Runner, context.Context, string) (harness.Snapshot, error)                = (*harness.Runner).ResumeTurn
-	_ func(*harness.SessionClient, context.Context, string) (harness.Snapshot, error)         = (*harness.SessionClient).Resume
+	_                                                                                                       = harness.ConfigSnapshot{AgentSpec: harness.AgentSpec{MaxModelOutputTokens: 1024}}
+	_ *kernel.Runtime                                                                                       = harness.Dependencies{}.Runtime
+	_ func(*kernel.Runtime, context.Context, string, uint64, string) (kernel.Snapshot, error)               = (*kernel.Runtime).Cancel
+	_ harness.Store                                                                                         = (harnessStoreContract)(nil)
+	_ harnessStoreContract                                                                                  = (harness.Store)(nil)
+	_ harness.Store                                                                                         = (*harness.MemoryStore)(nil)
+	_ func(harness.Dependencies) (*harness.Runner, error)                                                   = harness.NewRunner
+	_ func() *harness.MemoryStore                                                                           = harness.NewMemoryStore
+	_ func(*harness.Runner, context.Context, harness.StartRequest) (harness.Snapshot, error)                = (*harness.Runner).StartAgentTurn
+	_ func(*harness.Runner, context.Context, string) (harness.Snapshot, error)                              = (*harness.Runner).ResumeTurn
+	_ func(*harness.Runner, context.Context, string, string) (harness.Snapshot, error)                      = (*harness.Runner).ReconcileInteraction
+	_ func(*harness.SessionClient, context.Context, string) (harness.Snapshot, error)                       = (*harness.SessionClient).Resume
+	_ func(*harness.SessionClient, context.Context, string, string, string, string) (agent.RunInput, error) = (*harness.SessionClient).Steer
 )
 
 var (

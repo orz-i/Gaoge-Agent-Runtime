@@ -12,10 +12,7 @@ import (
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
 )
 
-var (
-	_ harness.Store                   = (*harnesssqlite.Store)(nil)
-	_ kernel.ManagedRecoveryHostStore = (*harnesssqlite.Store)(nil)
-)
+var _ harness.Store = (*harnesssqlite.Store)(nil)
 
 func TestStandaloneHarnessSQLiteConsumerReopensSession(t *testing.T) {
 	ctx := t.Context()
