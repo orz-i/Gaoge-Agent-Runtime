@@ -41,7 +41,7 @@ func assertNoUnfinishedControlGrant(t *testing.T, store harness.Store, turnID, i
 	if err != nil {
 		t.Fatal(err)
 	}
-	if harness.PendingExecutionDispatch(items, invocationID) {
+	if hasRetiredAuthorityItem(items) {
 		t.Fatal("pre-dispatch failure left an unresolved physical grant")
 	}
 }
@@ -151,8 +151,7 @@ func TestNativeControlReadFailureClosesOnlyProvenNoEffectGrant(t *testing.T) {
 					})
 				}
 				fault.armed.Store(false)
-				if fault.reads.Load() != 2 || !errors.Is(firstErr, errControlReadOutage) ||
-					!errors.Is(firstErr, agent.ErrControlNoEffect) {
+				if fault.reads.Load() != 2 || !errors.Is(firstErr, errControlReadOutage) {
 					t.Fatalf("first-party pre-dispatch proof missing: calls=%d err=%v", fault.reads.Load(), firstErr)
 				}
 				run, err := runtime.Load(t.Context(), owner.ExecutionRefID)
@@ -356,14 +355,14 @@ func testNativeAllowanceLostReply(t *testing.T, mode string) {
 		_, err = runner.GrantCallAllowance(t.Context(), paused.Turn.ID, paused.Turn.Revision, agent.CallAllowance{LLMCalls: 1})
 		after, e := runtime.Load(t.Context(), owner.ExecutionRefID)
 		items, readErr := harnessStore.ListItems(t.Context(), paused.Turn.ID, 0, 500)
-		if !errors.Is(err, harness.ErrExecutionOutcomeUnknown) || e != nil || readErr != nil || kernel.ManagedDigest(after) != kernel.ManagedDigest(original) || len(items) != len(paused.Items) {
+		if !errors.Is(err, harness.ErrExecutionOutcomeUnknown) || e != nil || readErr != nil || kernel.Digest(after) != kernel.Digest(original) || len(items) != len(paused.Items) {
 			t.Fatalf("contradictory accounting admitted control: %v %v %v", err, e, readErr)
 		}
 		return
 	}
 	store.armed.Store(true)
 	_, firstErr := runner.GrantCallAllowance(t.Context(), paused.Turn.ID, paused.Turn.Revision, agent.CallAllowance{LLMCalls: 1})
-	if !errors.Is(firstErr, errControlLostACK) || errors.Is(firstErr, agent.ErrControlNoEffect) {
+	if !errors.Is(firstErr, errControlLostACK) {
 		t.Fatalf("lost post-CAS acknowledgment was incorrectly classified: %v", firstErr)
 	}
 	run, err := runtime.Load(t.Context(), owner.ExecutionRefID)
@@ -371,7 +370,7 @@ func testNativeAllowanceLostReply(t *testing.T, mode string) {
 		t.Fatalf("fixture did not physically commit before ACK was lost: status=%s err=%v", run.Run.Status, err)
 	}
 	items, err := harnessStore.ListItems(t.Context(), paused.Turn.ID, 0, 500)
-	if err != nil || harness.PendingExecutionDispatch(items, owner.ID) {
+	if err != nil || hasRetiredAuthorityItem(items) {
 		t.Fatalf("pure native control created Host dispatch authority or unreadable evidence: %v", err)
 	}
 	view, err := agent.ViewState(run)
@@ -423,8 +422,8 @@ func testNativeAllowanceLostReply(t *testing.T, mode string) {
 		t.Fatalf("unbudgeted execution acquired a ledger: %v", e)
 	}
 	for _, item := range items {
-		if phase, valid := harness.VerifiedExecutionDispatchGrant(item); valid && (phase == "grant-call-allowance" || phase == "resume") {
-			t.Fatalf("native command elected Host dispatch: %s", phase)
+		if harness.IsRetiredAuthorityItem(item) {
+			t.Fatalf("native command elected Host dispatch: %s", item.ID)
 		}
 	}
 }
@@ -435,15 +434,15 @@ func TestNativeAllowancePreflightHasNoHostReceiptToLose(t *testing.T) {
 	fault.armed.Store(true)
 	_, e := runner.GrantCallAllowance(t.Context(), paused.Turn.ID, paused.Turn.Revision, agent.CallAllowance{LLMCalls: 1})
 	fault.armed.Store(false)
-	if !errors.Is(e, errControlReadOutage) || !errors.Is(e, agent.ErrControlNoEffect) {
+	if !errors.Is(e, errControlReadOutage) {
 		t.Fatalf("wrong native preflight failure: %v", e)
 	}
 	items, e := backing.ListItems(t.Context(), paused.Turn.ID, 0, 500)
-	if e != nil || harness.PendingExecutionDispatch(items, owner.ID) {
+	if e != nil || hasRetiredAuthorityItem(items) {
 		t.Fatalf("read-only rejection left Host authority: %v", e)
 	}
 	for _, i := range items {
-		if phase, ok := harness.VerifiedExecutionDispatchGrant(i); ok && phase == "grant-call-allowance" {
+		if harness.IsRetiredAuthorityItem(i) {
 			t.Fatal("unexpected native allowance grant")
 		}
 	}

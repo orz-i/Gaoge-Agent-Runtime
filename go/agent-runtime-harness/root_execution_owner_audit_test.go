@@ -46,20 +46,8 @@ func TestRootCancelMustNotControlForeignPhysicalRun(t *testing.T) {
 // already admitted original request may project a physical result.
 func TestRootRejectsWrongOriginalRequestID(t *testing.T) {
 	runner, store, turn, root, actor, thread := rootOutputOwnedNativeFixture(t)
-	unrelated, err := runner.runtime.Create(t.Context(), kernel.CreateRequest{
-		ID: root.ExecutionRefID, Kind: agent.RunKind, Actor: actor, Thread: thread,
-		RequestID: "unrelated-request-not-native-owned", Goal: "answer", State: json.RawMessage(`{}`),
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, err = runner.runtime.Apply(t.Context(), unrelated.Run.ID, unrelated.Run.Revision, kernel.Mutation{
-		Status: kernel.RunStatusCompleted, State: unrelated.State,
-		Result: &kernel.Result{ContentType: "text/plain", Content: json.RawMessage(`"UNRELATED-REQUEST-RESULT"`)},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	startRootFixtureResult(t, runner, agent.StartRequest{ID: root.ExecutionRefID, Actor: actor, Thread: thread,
+		RequestID: "unrelated-request-not-native-owned", Goal: "answer"}, "UNRELATED-REQUEST-RESULT")
 	result, refreshErr := runner.Refresh(t.Context(), turn.ID)
 	persisted, err := store.GetTurn(t.Context(), turn.ID)
 	if err != nil {

@@ -5,14 +5,15 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/agent"
 )
 
 func TestHostSelectedMemberModelOptionsAreNotInheritedAcrossModels(t *testing.T) {
 	options := json.RawMessage(`{"reasoning":{"effort":"high"}}`)
-	f := newPR82HandoffFixture(t, agent.StartRequest{Model: "parent-model", ModelOptions: options})
-	now := pr82HandoffClock{}.Now()
+	f := newDelegationPolicyFixture(t, agent.StartRequest{Model: "parent-model", ModelOptions: options})
+	now := time.Now().UTC()
 	config, err := SealConfigSnapshot(f.turn.ID, ConfigSnapshot{
 		AdmissionHash: strings.Repeat("a", 64), AgentSpec: AgentSpec{Model: "parent-model", ModelOptions: options},
 	}, now)

@@ -11,6 +11,7 @@ import (
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/budget"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/handoff"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
+	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/tools"
 )
 
 func nonAssignableRuntimeTool(key string) bool {
@@ -314,7 +315,11 @@ func (r *Runner) dispatchNativeHandoff(ctx context.Context, turn Turn, parent ke
 			if _, err = r.syncChildInvocationSnapshot(ctx, turn, child, current); err != nil {
 				return handoff.Delegation{}, errors.Join(ErrExecutionOutcomeUnknown, err)
 			}
-			return handoff.ProjectChild(original, current), startErr
+			out := handoff.ProjectChild(original, current)
+			if out.Status == handoff.StatusFailed || out.Status == handoff.StatusCancelled {
+				startErr = errors.Join(handoff.ErrChildFailed, startErr)
+			}
+			return out, startErr
 		}
 		if agent.IsNativeStartNoEffect(startErr) && errors.Is(startErr, budget.ErrWaiting) {
 			return handoff.Delegation{}, startErr
@@ -325,5 +330,13 @@ func (r *Runner) dispatchNativeHandoff(ctx context.Context, turn Turn, parent ke
 		return handoff.Delegation{}, errors.Join(ErrExecutionOutcomeUnknown, startErr, e)
 	}
 	result, e := r.projectUncreatedNativeChild(ctx, turn, child, decision)
+	if dimension, ok := budget.DeniedDimension(startErr); e == nil && ok &&
+		dimension == budget.DimensionChildRuns && decision.Status == kernel.RunStatusFailed {
+		return result, tools.NewRecoverableCallErrorWithBlockedTools(
+			"delegation.child_runs_exhausted",
+			"No more child runs are available for this task. Finish with the evidence already collected.",
+			startErr, DelegationToolKey,
+		)
+	}
 	return result, errors.Join(handoff.ErrChildFailed, startErr, e)
 }

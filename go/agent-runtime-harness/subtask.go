@@ -282,11 +282,39 @@ func (runner *Runner) CancelSubtask(ctx context.Context, turnID, taskID, reason 
 		return Snapshot{}, ErrConflict
 	}
 	owner, err := verifiedRunInvocation(ctx, runner.store, task.RunID)
+	if errors.Is(err, ErrNotFound) {
+		// The immutable Started Item can commit before its Invocation. Recover
+		// that same product selection so cancellation can use the usual Run
+		// creation decision without dispatching the child.
+		itemID := stableID("hid", turn.ID, task.ID, string(ItemStarted))
+		item, e := runner.store.GetItem(ctx, itemID)
+		if e != nil {
+			return Snapshot{}, errors.Join(ErrConflict, e)
+		}
+		var payload delegationItemPayload
+		if item.ID != itemID || item.TurnID != turn.ID || item.RunID != task.RunID || item.Seq == 0 ||
+			item.Kind != ItemDelegation || item.Status != ItemStarted ||
+			!decodeTypedAuthorityJSON(item.Payload, &payload) || payload.Execution == nil ||
+			payload.DelegationID != task.ID || !matchesDelegationPayload(payload, *payload.Execution, task.ParentRunID) {
+			return Snapshot{}, ErrConflict
+		}
+		parent, e := verifiedRunInvocation(ctx, runner.store, task.ParentRunID)
+		if e != nil || parent.ID != item.InvocationID || parent.TurnID != turn.ID {
+			return Snapshot{}, errors.Join(ErrConflict, e)
+		}
+		if e = runner.prepareHandoffChild(ctx, turn, parent, *payload.Execution, item.ID); e != nil {
+			return Snapshot{}, e
+		}
+		owner, err = verifiedRunInvocation(ctx, runner.store, task.RunID)
+	}
 	if err != nil || owner.TurnID != turn.ID {
 		return Snapshot{}, errors.Join(ErrConflict, err)
 	}
 	task.CancelAttempt++
 	snapshot, err := runner.CancelInvocation(ctx, owner.ID, reason)
+	if errors.Is(err, ErrConflict) && !errors.Is(err, ErrCancellationOutcomeUnknown) {
+		return snapshot, err
+	}
 	if err != nil {
 		task.CancelStatus, task.CancelError = "failed", err.Error()
 	} else {

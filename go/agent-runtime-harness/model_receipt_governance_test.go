@@ -122,7 +122,7 @@ func TestSettledQuotaRejectionSurvivesRootReceiptFault(t *testing.T) {
 				base := memory.NewStore()
 				var backing kernel.Store = base
 				if fault {
-					backing = &receiptFaultStore{Store: base, afterCommit: mode == "external_success_cannot_override_rejection"}
+					backing = &receiptFaultStore{Store: base, afterCommit: mode == "external_success_cannot_override_rejection", loseReadback: true}
 				}
 				now := time.Now().UTC()
 				rt, err := kernel.New(kernel.Dependencies{Store: backing, Clock: durabilityTestClock{now: now}})
@@ -179,17 +179,13 @@ func TestSettledQuotaRejectionSurvivesRootReceiptFault(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
+				fact, e := rt.LoadEffect(t.Context(), physical.InvocationID)
+				wantPhase := kernel.EffectRecorded
 				if mode == "lost_receipt_commit" {
-					grant, e := rt.LookupChildExecution(t.Context(), req.RunID)
-					if e != nil {
-						t.Fatal(e)
-					}
-					cb, e := rt.LookupPhysicalCallbackReturn(t.Context(), grant)
-					if e != nil || !cb.HostCompleted {
-						t.Fatal("fixture must retain returned Host", cb, e)
-					}
-				} else if _, e := rt.LookupChildExecution(t.Context(), req.RunID); !errors.Is(e, kernel.ErrNotFound) {
-					t.Fatal("ACKed native receipt did not retire", e)
+					wantPhase = kernel.EffectPending
+				}
+				if e != nil || fact.Phase != wantPhase || (len(fact.Outcome) == 0) != (wantPhase == kernel.EffectPending) {
+					t.Fatalf("receipt cut lost original effect boundary: %+v %v", fact, e)
 				}
 				if mode == "external_success_cannot_override_rejection" {
 					deps.ModelOutcomeVerifier = agent.ModelOutcomeVerifierFunc(func(context.Context, model.Request) (model.Response, error) {
@@ -323,7 +319,7 @@ func TestModelReceiptPresenceDoesNotChangeToolExecutionAuthority(t *testing.T) {
 					client := &governanceReceiptModel{responses: []model.Response{first, {ResponseID: "done", Content: "done", Usage: &model.Usage{InputTokens: 1, OutputTokens: 1}}}}
 					var backing kernel.Store = memory.NewStore()
 					if fault != "ordinary" {
-						backing = &receiptFaultStore{Store: backing, afterCommit: fault == "after_receipt_commit"}
+						backing = &receiptFaultStore{Store: backing, afterCommit: fault == "after_receipt_commit", loseReadback: true}
 					}
 					rt, err := kernel.New(kernel.Dependencies{Store: backing})
 					if err != nil {

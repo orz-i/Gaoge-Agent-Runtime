@@ -185,7 +185,7 @@ func testRootRetryCommittedAckLoss(t *testing.T, historicalTerminalChild bool) {
 		t.Fatalf("partial cancellation CAS after lost ACK: %+v %v", committed, err)
 	}
 	before, err := store.ListItems(t.Context(), first.Turn.ID, 0, 1000)
-	if err != nil || harness.ActiveCancellationFence(before) {
+	if err != nil || hasRetiredAuthorityItem(before) {
 		t.Fatalf("completed product-only child must not retain a Host cancellation fence: %v", err)
 	}
 	decision, err := rt.LoadCreationDecision(t.Context(), inv.ExecutionRefID)
@@ -197,7 +197,7 @@ func testRootRetryCommittedAckLoss(t *testing.T, historicalTerminalChild bool) {
 		t.Fatalf("no-Run Cancel: %+v %v", stopped.Turn, err)
 	}
 	items, err := store.ListItems(t.Context(), first.Turn.ID, 0, 1000)
-	if err != nil || harness.ActiveCancellationFence(items) {
+	if err != nil || hasRetiredAuthorityItem(items) {
 		t.Fatalf("original cancellation fence not settled: %v", err)
 	}
 	ledger, err = rt.BudgetStore().LoadBudget(t.Context(), first.Turn.ID)

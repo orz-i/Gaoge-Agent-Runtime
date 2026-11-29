@@ -37,7 +37,7 @@ func TestHarnessToolCapacityWaitIsNotPhysicalDispatch(t *testing.T) {
 			if _, err := coord.RegisterRun(c, ledgerID, "peer-run", budget.RunBudget{}); err != nil {
 				return "", err
 			}
-			if _, err := coord.Reserve(c, ledgerID, budget.Reservation{ID: "peer-slot", RunID: "peer-run", RequestHash: kernel.ManagedDigest("peer-slot"), Requested: budget.Usage{ToolCalls: 1}}, true); err != nil {
+			if _, err := coord.Reserve(c, ledgerID, budget.Reservation{ID: "peer-slot", RunID: "peer-run", RequestHash: kernel.Digest("peer-slot"), Requested: budget.Usage{ToolCalls: 1}}, true); err != nil {
 				return "", err
 			}
 			if _, err := coord.Dispatch(c, ledgerID, "peer-slot"); err != nil {
@@ -102,10 +102,10 @@ func TestHarnessToolCapacityWaitIsNotPhysicalDispatch(t *testing.T) {
 	if wait.ID != "" || wait.Dispatched || wait.Active {
 		t.Fatal("capacity wait dispatched", wait)
 	}
-	if _, err = ks.LookupChildExecution(ctx, cur.Run.ID); !errors.Is(err, kernel.ErrNotFound) {
-		t.Fatal("capacity wait retained grant", err)
+	if _, err = ks.LoadEffect(ctx, "tool:hosted-run:held-call"); !errors.Is(err, kernel.ErrNotFound) {
+		t.Fatal("capacity wait admitted original Tool effect", err)
 	}
-	if _, err = r.ReconcileToolOutcome(ctx, cur.Run.ID, cur.Run.Revision, "held-call"); !errors.Is(err, agent.ErrToolOutcomeUnknown) || lookups != 0 {
+	if _, err = r.ReconcileToolOutcome(ctx, cur.Run.ID, cur.Run.Revision, "held-call"); !errors.Is(err, agent.ErrToolReceiptMismatch) || lookups != 0 {
 		t.Fatal("capacity wait used receipt verifier", err)
 	}
 	if _, err = coord.Settle(ctx, ledgerID, "peer-slot", budget.Usage{}, json.RawMessage("{}")); err != nil {

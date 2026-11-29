@@ -33,11 +33,11 @@ func TestPR72NativeAgentPreCreateInputErrorRetiresGrant(t *testing.T) {
 		t.Fatalf("native pre-Create error permanently stranded start: status=%s err=%v", first.Turn.Status, err)
 	}
 	items, loadErr := runner.ListTimeline(t.Context(), first.Turn.ID, 0, 500)
-	if loadErr != nil || harness.PendingExecutionDispatch(items, "") {
+	if loadErr != nil {
 		t.Fatalf("no-effect native start retained a physical grant: error=%v", loadErr)
 	}
 	for _, item := range items {
-		if item.ParentItemID == harness.ExecutionDispatchParentItemID {
+		if harness.IsRetiredAuthorityItem(item) {
 			t.Fatal("native Start still wrote Host execution grant")
 		}
 	}
@@ -117,7 +117,7 @@ func TestPR72NativeAgentNoEffectReceiptLostACKDoesNotInferFailure(t *testing.T) 
 		t.Fatalf("read-only decision reconciliation failed: %s %v", recovered.Turn.Status, replayErr)
 	}
 	for _, item := range recovered.Items {
-		if item.ParentItemID == harness.ExecutionDispatchParentItemID {
+		if harness.IsRetiredAuthorityItem(item) {
 			t.Fatal("decision replay created a Host dispatch")
 		}
 	}

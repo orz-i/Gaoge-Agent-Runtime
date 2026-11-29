@@ -138,8 +138,9 @@ func TestBudgetProjectionFailureCannotEraseSettledModelReceipt(t *testing.T) {
 			if err != nil || original.Run.Status != kernel.RunStatusCompleted || client.calls != 1 {
 				t.Fatal("committed success did not resume", err, original.Run.Status, client.calls)
 			}
-			if _, err = rt.LookupChildExecution(t.Context(), request.RunID); !errors.Is(err, kernel.ErrNotFound) {
-				t.Fatal("settled grant retained", err)
+			fact, err := rt.LoadEffect(t.Context(), v.ModelInvocations[0].ID)
+			if err != nil || fact.Phase != kernel.EffectConsumed || original.Run.Frontier != "" {
+				t.Fatalf("original receipt was not consumed: %+v %v", fact, err)
 			}
 		})
 	}
@@ -148,6 +149,16 @@ func TestBudgetProjectionFailureCannotEraseSettledModelReceipt(t *testing.T) {
 type receiptFaultStore struct {
 	kernel.Store
 	afterCommit, fired bool
+	loseReadback       bool
+	readbackRun        string
+}
+
+func (store *receiptFaultStore) Load(ctx context.Context, id string) (kernel.Snapshot, error) {
+	if id != "" && id == store.readbackRun {
+		store.readbackRun = ""
+		return kernel.Snapshot{}, errBudgetResponseRejected
+	}
+	return store.Store.Load(ctx, id)
 }
 
 func (store *receiptFaultStore) Commit(commitCtx context.Context, commitID string, commitRev uint64, commitMutation kernel.StoreMutation, commitAuth kernel.CommitAuthority) (kernel.Snapshot, bool, error) {
@@ -158,6 +169,9 @@ func (store *receiptFaultStore) Commit(commitCtx context.Context, commitID strin
 				if store.afterCommit {
 					if _, _, err := store.Store.Commit(commitCtx, commitID, commitRev, commitMutation, commitAuth); err != nil {
 						return kernel.Snapshot{}, false, err
+					}
+					if store.loseReadback {
+						store.readbackRun = commitID
 					}
 				}
 				return kernel.Snapshot{}, false, errBudgetResponseRejected

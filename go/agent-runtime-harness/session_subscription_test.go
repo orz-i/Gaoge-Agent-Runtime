@@ -8,7 +8,6 @@ import (
 	"time"
 
 	harness "github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-harness"
-	runtimecontext "github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/context"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/memory"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/model"
@@ -173,62 +172,5 @@ func TestSessionSubscribeAuthenticatesOriginalActorAndThread(t *testing.T) {
 	}
 	if len(client.requests) != 1 {
 		t.Fatal("read subscription dispatched a model")
-	}
-}
-
-func TestSessionResumeCannotChangeOriginalRecoveryModeBeforeDispatch(t *testing.T) {
-	for _, managed := range []bool{false, true} {
-		t.Run(map[bool]string{false: "unmanaged-to-managed", true: "managed-to-unmanaged"}[managed], func(t *testing.T) {
-			runs, store, client := memory.NewStore(), harness.NewMemoryStore(), &agentSessionModel{}
-			options := agentSessionOptions(t, runs, store, client)
-			dependencies := kernel.Dependencies{Store: runs}
-			if managed {
-				dependencies.ManagedRecoveryHost = store
-			}
-			var err error
-			options.Runtime, err = kernel.New(dependencies)
-			if err != nil {
-				t.Fatal(err)
-			}
-			options.Context.ResolveWindow = func(context.Context, model.Request) (runtimecontext.ModelWindow, error) {
-				return runtimecontext.ModelWindow{}, errResumeTurnInterrupted
-			}
-			original, err := harness.OpenAgentSession(options)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if _, err := original.Prompt(t.Context(), "turn", "pending work"); !errors.Is(err, errResumeTurnInterrupted) || len(client.requests) != 0 {
-				t.Fatalf("preparation interruption: %v", err)
-			}
-			pending, err := original.Load(t.Context(), "turn")
-			if err != nil {
-				t.Fatal(err)
-			}
-			root, _ := harness.TopLevelInvocation(pending)
-			before, err := options.Runtime.Load(t.Context(), root.ExecutionRefID)
-			if err != nil || before.Run.Status != kernel.RunStatusRunning {
-				t.Fatalf("original running Run missing: %v", err)
-			}
-			dependencies.ManagedRecoveryHost = nil
-			if !managed {
-				dependencies.ManagedRecoveryHost = store
-			}
-			options.Runtime, err = kernel.New(dependencies)
-			if err != nil {
-				t.Fatal(err)
-			}
-			options.Session.Transcript = nil
-			reopened, err := harness.OpenAgentSession(options)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if _, err := reopened.Resume(t.Context(), "turn"); !errors.Is(err, harness.ErrInvalidRequest) || len(client.requests) != 0 {
-				t.Fatalf("changed native recovery authority dispatched: %v", err)
-			}
-			after, err := options.Runtime.Load(t.Context(), root.ExecutionRefID)
-			if err != nil || after.Run.Revision != before.Run.Revision {
-				t.Fatal("rejected recovery mode changed the original Run")
-			}
-		})
 	}
 }

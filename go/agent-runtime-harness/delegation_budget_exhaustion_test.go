@@ -3,6 +3,7 @@ package harness_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"sync"
 	"testing"
@@ -82,12 +83,27 @@ func TestDelegationChildRunExhaustionBecomesRecoverableModelGuidance(t *testing.
 		t.Fatalf("budget=%#v", snapshot.Budget)
 	}
 	children, err := relations.ListChildren(t.Context(), snapshotExecutionRef(t, snapshot))
-	if err != nil || len(children) != 1 {
-		t.Fatalf("relations=%#v err=%v", children, err)
+	if err != nil || len(children) != 2 {
+		t.Fatalf("original selections missing: %+v %v", children, err)
 	}
-	delegations := itemsOfKind(snapshot.Items, harness.ItemDelegation)
-	if len(delegations) != 2 {
-		t.Fatalf("exhausted delegation left topology facts: %#v", delegations)
+	created, denied := 0, 0
+	for _, child := range children {
+		original, e := runtime.Load(t.Context(), child.ChildRunID)
+		if e == nil && original.Run.Status == kernel.RunStatusCompleted {
+			created++
+			continue
+		}
+		if !errors.Is(e, kernel.ErrNotFound) {
+			t.Fatalf("denied child ran: %+v %v", original.Run, e)
+		}
+		decision, e := runtime.LoadCreationDecision(t.Context(), child.ChildRunID)
+		if e != nil || decision.Status != kernel.RunStatusFailed {
+			t.Fatalf("denial has no native decision: %+v %v", decision, e)
+		}
+		denied++
+	}
+	if created != 1 || denied != 1 {
+		t.Fatalf("budget allowed %d children and denied %d", created, denied)
 	}
 	client.assertRecovered(t)
 }

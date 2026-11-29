@@ -22,7 +22,7 @@ type heldToolRecoveryFault struct {
 }
 
 func (s *heldToolRecoveryFault) Commit(commitCtx context.Context, commitID string, commitRev uint64, commitMutation kernel.StoreMutation, commitAuth kernel.CommitAuthority) (kernel.Snapshot, bool, error) {
-	if commitAuth.Recovery != nil {
+	if commitAuth.ReceiptOnly() {
 		for _, ev := range commitMutation.Events {
 			if ev.Type == "tool.receipt_recovered" && !s.fired {
 				s.fired = true
@@ -106,23 +106,15 @@ func TestVerifiedToolOutcomeSettlementIsIdempotentAndFrozen(t *testing.T) {
 			if e != nil || started.Run.Status != kernel.RunStatusRunning || physical != 1 || len(m.requests) != 1 {
 				t.Fatal("original held call not reached", e, started.Run.Status, physical)
 			}
-			g, e := base.LookupChildExecution(ctx, started.Run.ID)
-			if e != nil {
-				t.Fatal(e)
+			pending, e := base.LoadEffect(ctx, started.Run.Frontier)
+			if e != nil || pending.ID != "tool:hosted-run:held-call" || pending.Phase != kernel.EffectPending || len(pending.Outcome) != 0 {
+				t.Fatalf("missing original pending Tool: %+v %v", pending, e)
 			}
-			c, e := base.LookupPhysicalCallbackReturn(ctx, g)
-			if e != nil {
-				t.Fatal(e)
-			}
-			b, found, e := c.ToolReturns.Find("held-call")
-			if e != nil || !found || b.ReceiptDigest != "" || b.PendingKind != kind || !c.HostCompleted {
-				t.Fatal("missing original Call-bound held return", c, e)
-			}
-			if _, e = r.ReconcileToolOutcome(ctx, started.Run.ID, started.Run.Revision, "foreign-call"); !errors.Is(e, agent.ErrToolOutcomeUnknown) || lookups != 0 {
+			if _, e = r.ReconcileToolOutcome(ctx, started.Run.ID, started.Run.Revision, "foreign-call"); !errors.Is(e, agent.ErrToolReceiptMismatch) || lookups != 0 {
 				t.Fatal("wrong call reached verifier", e, lookups)
 			}
 			_, e = r.ReconcileToolOutcome(ctx, started.Run.ID, started.Run.Revision, "held-call")
-			if !errors.Is(e, fault.cut) || !fault.fired || lookups != 1 {
+			if e != nil || !fault.fired || lookups != 1 {
 				t.Fatal("injected recovery cut not reached", e, lookups)
 			}
 			saved, e := base.LoadBudget(ctx, "hosted-budget-turn")
@@ -133,11 +125,9 @@ func TestVerifiedToolOutcomeSettlementIsIdempotentAndFrozen(t *testing.T) {
 			if held.Status != budget.ReservationSettled || saved.View("").Usage.ToolCalls != 1 || saved.View("").Reserved.ToolCalls != 0 {
 				t.Fatal("first receipt not durable", held)
 			}
-			var envelope struct {
-				Evidence json.RawMessage `json:"_originalEvidence"`
-			}
-			if json.Unmarshal(held.Receipt, &envelope) != nil || len(envelope.Evidence) == 0 {
-				t.Fatal("native settlement used legacy bytes", string(held.Receipt))
+			recorded, e := base.LoadEffect(ctx, pending.ID)
+			if e != nil || recorded.Phase != kernel.EffectRecorded || len(recorded.Outcome) == 0 || len(held.Receipt) != 0 {
+				t.Fatalf("settlement failed to retain a single Tool receipt: %+v %v", recorded, e)
 			}
 			staged, e := base.Load(ctx, started.Run.ID)
 			if e != nil || staged.Run.Revision != started.Run.Revision+1 {
@@ -170,6 +160,10 @@ func TestVerifiedToolOutcomeSettlementIsIdempotentAndFrozen(t *testing.T) {
 			after, e := base.LoadBudget(ctx, "hosted-budget-turn")
 			if e != nil || after.View("").Usage.ToolCalls != 1 || after.View("").Reserved.ToolCalls != 0 || string(after.Reservations["tool:hosted-run:held-call"].Receipt) != string(held.Receipt) {
 				t.Fatal("replay rewrote receipt or charged twice", e, after.View(""))
+			}
+			consumed, e := base.LoadEffect(ctx, pending.ID)
+			if e != nil || consumed.Phase != kernel.EffectConsumed || string(consumed.Outcome) != string(recorded.Outcome) {
+				t.Fatalf("consumption changed exact original Tool outcome: %+v %v", consumed, e)
 			}
 		})
 	}

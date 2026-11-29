@@ -86,30 +86,18 @@ func TestToolRejectedReceiptAuthority(t *testing.T) {
 			if view.Usage.ToolCalls != 1 || view.Reserved.ToolCalls != 0 {
 				t.Fatalf("known rejection not settled: %+v %v", view, err)
 			}
-			var found bool
-			for _, res := range ledger.Reservations {
-				if res.Requested.ToolCalls != 1 || res.Status != budget.ReservationSettled {
-					continue
-				}
-				var evidence struct {
-					Result          tools.ExecutionResult
-					ErrorCode       string
-					BlockedTools    []string
-					AllowCompletion bool
-				}
-				if json.Unmarshal(res.Receipt, &evidence) != nil {
-					continue
-				}
-				if evidence.Result.Receipt.ExecutionID != "held-call" {
-					continue
-				}
-				found = true
-				if evidence.Result.Receipt.Disposition != tools.ReceiptDispositionRejected || evidence.ErrorCode != "tool.authorization_denied" || evidence.AllowCompletion != tc.allow || !slices.Equal(evidence.BlockedTools, []string{"local.read", "local.related"}) {
-					t.Fatalf("changed rejection evidence: %+v", evidence)
-				}
+			fact, e := rt.LoadEffect(t.Context(), "tool:"+request.RunID+":held-call")
+			var evidence struct {
+				Result          tools.ExecutionResult
+				ErrorCode       string
+				BlockedTools    []string
+				AllowCompletion bool
 			}
-			if !found {
-				t.Fatal("original Tool receipt not persisted")
+			if e != nil || fact.Phase != kernel.EffectConsumed || json.Unmarshal(fact.Outcome, &evidence) != nil ||
+				evidence.Result.Receipt.ExecutionID != "held-call" || evidence.Result.Receipt.Disposition != tools.ReceiptDispositionRejected ||
+				evidence.ErrorCode != "tool.authorization_denied" || evidence.AllowCompletion != tc.allow ||
+				!slices.Equal(evidence.BlockedTools, []string{"local.read", "local.related"}) {
+				t.Fatalf("lost original rejection evidence: %+v %v", evidence, e)
 			}
 			if len(provider.requests) > 1 && slices.ContainsFunc(provider.requests[1].Tools, func(d tools.Definition) bool { return d.Key == "local.read" }) {
 				t.Fatal("denied Tool was reauthorized")

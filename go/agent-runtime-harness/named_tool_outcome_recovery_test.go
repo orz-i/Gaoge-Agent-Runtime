@@ -78,7 +78,7 @@ func TestDeferredNamedAgentRecoveredToolResultReachesParent(t *testing.T) {
 					}
 					result := tools.ExecutionResult{Content: json.RawMessage(`{ "evidence": "original <>&" }`), Receipt: tools.Receipt{ExecutionID: q.Call.ID, Disposition: "committed"}}
 					if boundedApproval {
-						result.Receipt.OwnerReceiptDigest = kernel.ManagedDigest("original child owner")
+						result.Receipt.OwnerReceiptDigest = kernel.Digest("original child owner")
 						ownerReceipt = tools.CloneExecutionResult(result)
 					}
 					return result, nil
@@ -103,7 +103,7 @@ func TestDeferredNamedAgentRecoveredToolResultReachesParent(t *testing.T) {
 						t.Fatal(e)
 					}
 					deps.ApprovalPolicies = []plugin.ApprovalPolicy{approval}
-					deps.DelegatedToolResults = agent.ToolOutcomeVerifierFunc(func(ctx context.Context, q tools.ExecutionRequest) (tools.ExecutionResult, error) {
+					deps.ToolOutcomeVerifier = agent.ToolOutcomeVerifierFunc(func(ctx context.Context, q tools.ExecutionRequest) (tools.ExecutionResult, error) {
 						if q.RunID == ks.child && q.Call.ID == ownerReceipt.Receipt.ExecutionID && q.Call.ToolKey == roleEvidenceTool {
 							return tools.CloneExecutionResult(ownerReceipt), nil
 						}
@@ -167,8 +167,9 @@ func TestDeferredNamedAgentRecoveredToolResultReachesParent(t *testing.T) {
 			if e != nil || done.Run.Status != kernel.RunStatusCompleted || physical != 1 || len(m.requests) != 3 {
 				t.Fatal("original receipt recovery and child business consume", e, done.Run.Status, physical, len(m.requests))
 			}
-			if boundedApproval && (childApprovals != 1 || !native.VerifyDeferredToolResults(ctx, rt, done) || !native.VerifiedDeferredRootControl(ctx, rt, done)) {
-				t.Fatal("original bounded approval result/control did not survive child recovery", childApprovals)
+			fact, factErr := rt.LoadEffect(ctx, "tool:"+child.RunID+":lookup")
+			if factErr != nil || fact.Phase != kernel.EffectConsumed || len(fact.Outcome) == 0 || boundedApproval && childApprovals != 1 {
+				t.Fatalf("original child Tool/approval did not survive recovery: %+v checks=%d err=%v", fact, childApprovals, factErr)
 			}
 			observed, e := h.RefreshInvocation(ctx, invID)
 			if e != nil || len(observed.Subtasks) != 1 || observed.Subtasks[0].Status != "completed" {
@@ -197,4 +198,36 @@ func TestDeferredNamedAgentRecoveredToolResultReachesParent(t *testing.T) {
 			}
 		})
 	}
+}
+
+func reconcileDelegationRoot(t *testing.T, direct *agent.Runner, root kernel.Snapshot) kernel.Snapshot {
+	t.Helper()
+	view, err := agent.ViewState(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	callID := ""
+	if view.PendingTool != nil {
+		callID = view.PendingTool.CallID
+	} else {
+		// The Host may have returned a scheduled Pending receipt without a
+		// typed child wait descriptor. The original immutable assistant Tool
+		// call still owns the exact durable identity; it is not inferred from
+		// the current child or an arbitrary caller-supplied ID.
+		for _, message := range view.Messages {
+			for _, call := range message.ToolCalls {
+				if call.ToolKey == harness.DelegationToolKey {
+					callID = call.ID
+				}
+			}
+		}
+	}
+	if callID == "" {
+		t.Fatalf("missing frozen delegation Tool identity: status=%s", root.Run.Status)
+	}
+	verified, err := direct.ReconcileToolOutcome(t.Context(), root.Run.ID, root.Run.Revision, callID)
+	if err != nil {
+		t.Fatalf("trusted delegation receipt unavailable: %v", err)
+	}
+	return verified
 }

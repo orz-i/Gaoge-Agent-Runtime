@@ -398,6 +398,10 @@ func (runner *Runner) dispatchHandoff(
 	if err != nil || !sameHandoffFrozenExecution(frozen, delegation) {
 		return handoff.Delegation{}, errors.Join(ErrConflict, err)
 	}
+	if terminalInvocationStatus(child.Status) {
+		out, _, err := runner.terminalDelegationOutcome(ctx, child, frozen)
+		return out, err
+	}
 	if frozen.NativeLocal {
 		return runner.dispatchNativeHandoff(ctx, turn, parent, child, frozen)
 	}

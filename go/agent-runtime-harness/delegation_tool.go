@@ -8,7 +8,6 @@ import (
 	"sync"
 
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/agent"
-	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/budget"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/handoff"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/tools"
@@ -81,6 +80,9 @@ func (handler *DelegationToolHandler) Execute(ctx context.Context, request tools
 		return tools.RecoverableNoEffectResult(request.Call.ID, err)
 	}
 	result, err := runner.DelegateByExecutionRefID(ctx, request.RunID, input)
+	if errors.Is(err, ErrExecutionOutcomeUnknown) {
+		return tools.ExecutionResult{}, err
+	}
 	// An independently delegated specialist is an observation, not a mandatory
 	// join prerequisite. Its terminal failure is a valid durable Tool receipt:
 	// the parent Agent must see the status and decide how to proceed. Preserve
@@ -90,25 +92,9 @@ func (handler *DelegationToolHandler) Execute(ctx context.Context, request tools
 		err = nil
 	}
 	if err != nil {
-		if errors.Is(err, ErrExecutionOutcomeUnknown) {
-			return tools.ExecutionResult{}, err
-		}
 		if code, _, correctable := tools.RecoverableCallErrorInfo(err); correctable &&
-			code == "delegation.tool_selection_denied" {
-			// This exact authorization denial originates in prepareDelegation,
-			// before child admission, relation writes, or physical effect.
+			(code == "delegation.tool_selection_denied" || code == "delegation.child_runs_exhausted") {
 			return tools.RecoverableNoEffectResult(request.Call.ID, err)
-		}
-		if dimension, ok := budget.DeniedDimension(err); ok && dimension == budget.DimensionChildRuns {
-			// The child-run coordinator denied admission before another
-			// physical child Run was allocated. Preserve a bounded
-			// model-correctable refusal with exact CallID no-effect proof.
-			return tools.RecoverableNoEffectResult(request.Call.ID, tools.NewRecoverableCallErrorWithBlockedTools(
-				"delegation.child_runs_exhausted",
-				"No more child runs are available for this task. Continue with the information already collected and finish without further delegation.",
-				err,
-				DelegationToolKey,
-			))
 		}
 		return tools.ExecutionResult{}, err
 	}

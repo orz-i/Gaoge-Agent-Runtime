@@ -10,8 +10,6 @@ import (
 
 	harness "github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-harness"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/agent"
-	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/budget"
-	runtimecontext "github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/context"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/memory"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/model"
@@ -69,66 +67,6 @@ func TestHarnessTimelinePersistsTerminalFactsWithoutStreamingOrBodies(t *testing
 
 // A registered recovery Store can still serve ordinary execution and all
 // observational projections, without granting those callbacks recovery proof.
-func TestRegisteredRecoveryHostAllowsOrdinaryTimelineComposition(t *testing.T) {
-	store := harness.NewMemoryStore()
-	rt, err := kernel.New(kernel.Dependencies{Store: memory.NewStore(), ManagedRecoveryHost: store})
-	if err != nil {
-		t.Fatal(err)
-	}
-	manager := runtimecontext.NewManager(runtimecontext.Dependencies{})
-	resolve := func(context.Context, model.Request) (runtimecontext.ModelWindow, error) {
-		return runtimecontext.ModelWindow{ContextTokens: 65536, ReservedOutputTokens: 1024}, nil
-	}
-	bounded, err := harness.NewBoundedContextAdapter(store, manager, resolve, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	shared, err := harness.NewBudgetAuthority(harness.BudgetAuthorityDependencies{Runtime: rt, Store: store, Clock: timelineTestClock{}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	adapter, err := shared.Adapter()
-	if err != nil {
-		t.Fatal(err)
-	}
-	observer, err := harness.NewModelTimelineObserver(store, rt, timelineTestClock{}, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	toolTimeline, err := harness.NewBoundedToolTimelineAdapter(store, timelineTestClock{}, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	recorder := &timelineRecorder{}
-	direct, err := agent.NewRunner(agent.Dependencies{Runtime: rt, Model: directModel{}, BoundedContext: bounded, BoundedBudget: adapter, Observers: []plugin.Observer{observer}, Telemetry: []observability.Recorder{recorder}, ToolTimeline: toolTimeline})
-	if err != nil {
-		t.Fatalf("matching Store with ordinary observation rejected: %v", err)
-	}
-	if direct.SupportsManagedRecovery() {
-		t.Fatal("unscoped observation certified managed takeover")
-	}
-	host, err := harness.NewRunner(harness.Dependencies{Runtime: rt, Agent: direct, Store: store, Context: manager, Budget: shared})
-	if err != nil {
-		t.Fatal(err)
-	}
-	req := testStartRequest()
-	req.Config.SharedBudget = &budget.Limits{MaxLLMCalls: 2}
-	got, err := host.StartAgentTurn(t.Context(), req)
-	if err != nil || got.Turn.Status != harness.TurnCompleted || recorder.calls == 0 {
-		t.Fatalf("ordinary composed execution: status=%s telemetry=%d error=%v", got.Turn.Status, recorder.calls, err)
-	}
-	if got.Budget == nil || got.Budget.Usage.LLMCalls != 1 {
-		t.Fatalf("lost composed Budget: %+v", got.Budget)
-	}
-	foreign, err := harness.NewBoundedContextAdapter(harness.NewMemoryStore(), manager, resolve, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err = agent.NewRunner(agent.Dependencies{Runtime: rt, Model: directModel{}, BoundedContext: foreign, Observers: []plugin.Observer{observer}}); !errors.Is(err, agent.ErrInvalidRequest) {
-		t.Fatalf("foreign Store gained original recovery source: %v", err)
-	}
-}
-
 type timelineRecorder struct{ calls int }
 
 func (*timelineRecorder) Name() string                                  { return "timeline-test" }
@@ -157,16 +95,26 @@ func (s *timelineProjectionFaultStore) AppendItem(ctx context.Context, item harn
 // Return a lost acknowledgement after the real native Model receipt CAS.
 type timelineReceiptACKFaultStore struct {
 	*memory.Store
-	fired bool
+	fired       bool
+	readbackRun string
+}
+
+func (s *timelineReceiptACKFaultStore) Load(ctx context.Context, id string) (kernel.Snapshot, error) {
+	if id != "" && id == s.readbackRun {
+		s.readbackRun = ""
+		return kernel.Snapshot{}, errTimelineProjection
+	}
+	return s.Store.Load(ctx, id)
 }
 
 func (s *timelineReceiptACKFaultStore) Commit(commitCtx context.Context, commitID string, commitRev uint64, commitMutation kernel.StoreMutation, commitAuth kernel.CommitAuthority) (kernel.Snapshot, bool, error) {
-	if commitAuth.Lease != nil {
+	if commitAuth.ReceiptOnly() {
 		out, _, err := s.Store.Commit(commitCtx, commitID, commitRev, commitMutation, commitAuth)
 		if err == nil && !s.fired {
 			for _, e := range commitMutation.Events {
 				if e.Type == "agent.model_invocation.completed" {
 					s.fired = true
+					s.readbackRun = commitID
 					return kernel.Snapshot{}, false, errTimelineProjection
 				}
 			}

@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"reflect"
-	"strings"
 	"testing"
 
 	harness "github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-harness"
@@ -192,8 +191,9 @@ func nativeChildEnrollment(t *testing.T, factory func(*testing.T) NativeAuthorit
 				if e != nil || d.Status != kernel.RunStatusCancelled || d.OriginFingerprint != agent.FrozenOriginFingerprint(cut.child.Input) || !reflect.DeepEqual(d, committed) {
 					t.Fatalf("negative identity differs from frozen positive input: %+v %v", d, e)
 				}
-				if _, e = f.Host.GetInvocation(ctx, cut.child.ID); !errors.Is(e, harness.ErrNotFound) {
-					t.Fatalf("invented Invocation: %v", e)
+				inv, e := f.Host.GetInvocation(ctx, cut.child.ID)
+				if e != nil || inv.InputHash != cut.child.InputHash || inv.Status != harness.InvocationCancelled {
+					t.Fatalf("original product selection was not recovered: %+v %v", inv, e)
 				}
 				if _, e = probe.Load(ctx, id); !errors.Is(e, kernel.ErrNotFound) {
 					t.Fatalf("invented Run: %v", e)
@@ -220,18 +220,7 @@ func nativeChildEnrollment(t *testing.T, factory func(*testing.T) NativeAuthorit
 				if !errors.Is(err, errNativeChildHostReturnCut) || !registered || childCalls != 1 || !before.FinishedRuns[probe.child] {
 					t.Fatalf("return cut not observed: %v calls=%d", err, childCalls)
 				}
-				owner, e := f.Host.GetInvocationByExecutionRefID(ctx, probe.child)
-				if e != nil {
-					t.Fatal(e)
-				}
-				items, e := f.Host.ListItems(ctx, probe.scope, 0, 1000)
-				if e != nil || harness.PendingExecutionDispatch(items, owner.ID) {
-					t.Fatalf("native child acquired Host dispatch: %v", e)
-				}
-				receipt, e := probe.LookupOwnedRetirementForRun(ctx, probe.child)
-				if e != nil || !receipt.Valid() || !receipt.Evidence.Completion.HostCompleted || receipt.Evidence.Snapshot.Run.Status != kernel.RunStatusCompleted {
-					t.Fatalf("lost product ACK lost native return: %v", e)
-				}
+				receipt := nativeCompletedChildEffect(t, probe, probe.child)
 				if f.Reopen != nil {
 					k, h, rel := f.Reopen()
 					f.Host = h
@@ -252,8 +241,8 @@ func nativeChildEnrollment(t *testing.T, factory func(*testing.T) NativeAuthorit
 					t.Fatal(e)
 				}
 				_, refreshErr := session.Refresh(ctx, "binding")
-				items, e = f.Host.ListItems(ctx, probe.scope, 0, 1000)
-				if e != nil || harness.PendingExecutionDispatch(items, owner.ID) || childCalls != 1 || probe.creates != 1 {
+				items, e := f.Host.ListItems(ctx, probe.scope, 0, 1000)
+				if e != nil || childCalls != 1 || probe.creates != 1 {
 					t.Fatalf("exact native return not recovered: %v / %v calls=%d", refreshErr, e, childCalls)
 				}
 				found := false
@@ -265,9 +254,9 @@ func nativeChildEnrollment(t *testing.T, factory func(*testing.T) NativeAuthorit
 				if !found {
 					t.Fatalf("product receipt not recovered: %v", refreshErr)
 				}
-				again, e := probe.LookupOwnedRetirementForRun(ctx, probe.child)
-				if e != nil || kernel.ManagedDigest(again) != kernel.ManagedDigest(receipt) {
-					t.Fatalf("native receipt changed on recovery: %v", e)
+				again := nativeCompletedChildEffect(t, probe, probe.child)
+				if !reflect.DeepEqual(again, receipt) {
+					t.Fatal("native child effect changed on product recovery")
 				}
 				return
 			case "unknown-before-create":
@@ -300,17 +289,17 @@ func nativeChildEnrollment(t *testing.T, factory func(*testing.T) NativeAuthorit
 				if _, e = probe.Load(ctx, probe.child); !errors.Is(e, kernel.ErrNotFound) {
 					t.Fatalf("negative child Run exists: %v", e)
 				}
-				if _, e = probe.LookupChildExecution(ctx, probe.child); !errors.Is(e, kernel.ErrNotFound) {
-					t.Fatalf("negative child Grant exists: %v", e)
-				}
 				root, ok := harness.TopLevelInvocation(stopped)
 				if !ok {
 					t.Fatal("missing original parent")
 				}
-				g, ge := probe.LookupChildExecution(ctx, root.ExecutionRefID)
-				completion, ce := probe.LookupPhysicalCallbackReturn(ctx, g)
-				if ge != nil || ce != nil || !completion.HostCompleted || completion.GrantID != g.ID {
-					t.Fatalf("original parent callback not returned: %v / %v", ge, ce)
+				original, e := probe.Load(ctx, root.ExecutionRefID)
+				if e != nil || original.Run.Frontier == "" {
+					t.Fatalf("missing original parent operation: %v", e)
+				}
+				pending, e := probe.LoadEffect(ctx, original.Run.Frontier)
+				if e != nil || pending.Kind != "tool" || pending.Phase != kernel.EffectPending {
+					t.Fatalf("original parent handoff was not retained: %+v %v", pending, e)
 				}
 				calls := len(client.requests)
 				repaired, e := session.Resume(ctx, "binding")
@@ -339,6 +328,9 @@ func nativeChildEnrollment(t *testing.T, factory func(*testing.T) NativeAuthorit
 				if probe.creates != 2 {
 					t.Fatalf("same native child not retried: %v creates=%d", err, probe.creates)
 				}
+				if err == nil && out.Turn.Status == harness.TurnRunning {
+					out, err = session.Resume(ctx, "binding")
+				}
 			case "exhausted-race":
 				if err != nil || out.Turn.Status != harness.TurnCompleted || registered || childCalls != 0 {
 					t.Fatalf("child denial not settled: %s %v registered=%v childCalls=%d", out.Turn.Status, err, registered, childCalls)
@@ -362,16 +354,28 @@ func nativeChildEnrollment(t *testing.T, factory func(*testing.T) NativeAuthorit
 				t.Fatal(e)
 			}
 			for _, item := range items {
-				if item.RunID == probe.child && item.ParentItemID == harness.ExecutionDispatchParentItemID {
+				if item.RunID == probe.child && harness.IsRetiredAuthorityItem(item) {
 					t.Fatal("qualified native child appended Host dispatch")
 				}
 			}
-			receipt, e := probe.LookupOwnedRetirementForRun(ctx, probe.child)
-			if e != nil || !receipt.Valid() || !strings.HasPrefix(receipt.Evidence.Grant.ID, "owneddispatch_native_") ||
-				receipt.Evidence.Grant.AdmissionOperation != "start" || !receipt.Evidence.Completion.HostCompleted ||
-				receipt.Evidence.Snapshot.Run.Status != kernel.RunStatusCompleted {
-				t.Fatalf("exact native child retirement missing: %v", e)
-			}
+			nativeCompletedChildEffect(t, probe, probe.child)
 		})
 	}
+}
+
+func nativeCompletedChildEffect(t *testing.T, store kernel.Store, id string) kernel.Effect {
+	t.Helper()
+	snapshot, err := store.Load(t.Context(), id)
+	if err != nil || snapshot.Run.Status != kernel.RunStatusCompleted || snapshot.Result == nil {
+		t.Fatalf("original child did not complete: %+v %v", snapshot.Run, err)
+	}
+	view, err := agent.ViewState(snapshot)
+	if err != nil || len(view.ModelInvocations) != 1 {
+		t.Fatalf("original child model view: %+v %v", view, err)
+	}
+	fact, err := store.LoadEffect(t.Context(), view.ModelInvocations[0].ID)
+	if err != nil || fact.RunID != id || fact.Kind != "model" || fact.Phase != kernel.EffectConsumed || len(fact.Outcome) == 0 {
+		t.Fatalf("original child model fact: %+v %v", fact, err)
+	}
+	return fact
 }

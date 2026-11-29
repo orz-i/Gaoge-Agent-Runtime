@@ -3,10 +3,8 @@ package harness_test
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"strings"
 	"testing"
-	"time"
 
 	harness "github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-harness"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/agent"
@@ -29,23 +27,16 @@ func (q *lifecycleInputs) ReadRunInputs(ctx context.Context, run kernel.Run, aft
 }
 
 func TestFirstPartyLifecycleNamedApprovalInputsAndBudget(t *testing.T) {
-	for _, profile := range []string{"ordinary", "managed", "successor"} {
-		for _, mode := range []string{"approve", "cancel child", "approve returned-cut", "approve unknown-cut"} {
-			t.Run(profile+"/"+mode, func(t *testing.T) { exerciseFirstPartyLifecycle(t, mode, profile) })
-		}
+	for _, mode := range []string{"approve", "cancel child", "approve returned-cut", "approve unknown-cut"} {
+		t.Run(mode, func(t *testing.T) { exerciseFirstPartyLifecycle(t, mode) })
 	}
 }
 
-func exerciseFirstPartyLifecycle(t *testing.T, mode, profile string) {
+func exerciseFirstPartyLifecycle(t *testing.T, mode string) {
 	const private = "specialist.commit"
 	const steering = "include the verified child result"
 	ctx := t.Context()
-	clock := &managedObligationClock{now: time.Now().UTC()}
-	base, store := memory.NewStoreWithExecutionClock(clock), harness.NewMemoryStore()
-	var runs kernel.Store = base
-	if profile == "successor" {
-		runs = &managedObligationStore{Store: base, event: "agent.model_invocation.pending", count: 1}
-	}
+	base, store := memory.NewStore(), harness.NewMemoryStore()
 	queue, err := agent.NewMemoryRunInputs("lifecycle-inputs")
 	if err != nil {
 		t.Fatal(err)
@@ -53,14 +44,7 @@ func exerciseFirstPartyLifecycle(t *testing.T, mode, profile string) {
 	input := &lifecycleInputs{MemoryRunInputs: queue, reads: map[string]int{}}
 	rootCalls, childCalls, writes := 0, 0, 0
 	client := &agentSessionModel{}
-	options := agentSessionOptions(t, runs, store, client)
-	if profile != "ordinary" {
-		options.Runtime, err = kernel.New(kernel.Dependencies{Store: runs, ManagedRecoveryHost: store})
-		if err != nil {
-			t.Fatal(err)
-		}
-
-	}
+	options := agentSessionOptions(t, base, store, client)
 	client.generate = func(req model.Request) (model.Response, error) {
 		if req.Model == "specialist-model" {
 			childCalls++
@@ -111,23 +95,7 @@ func exerciseFirstPartyLifecycle(t *testing.T, mode, profile string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var pending harness.Snapshot
-	if profile == "successor" {
-		crashManagedObligation(t, func() { _, _ = session.Prompt(ctx, "full", "perform the original task") })
-		options.Runtime, err = kernel.New(kernel.Dependencies{Store: base, ManagedRecoveryHost: store})
-		if err != nil {
-			t.Fatal(err)
-		}
-		options.Session.Transcript = nil
-		session, err = harness.OpenAgentSession(options)
-		if err != nil {
-			t.Fatal(err)
-		}
-		clock.now = clock.now.Add(25 * time.Hour)
-		pending, err = session.Resume(ctx, "full")
-	} else {
-		pending, err = session.Prompt(ctx, "full", "perform the original task")
-	}
+	pending, err := session.Prompt(ctx, "full", "perform the original task")
 	if err != nil || len(pending.Subtasks) != 1 || pending.Subtasks[0].Approval == nil || writes != 0 {
 		t.Fatalf("original child approval missing: status=%s err=%v tasks=%+v writes=%d", pending.Turn.Status, err, pending.Subtasks, writes)
 	}
@@ -152,8 +120,8 @@ func exerciseFirstPartyLifecycle(t *testing.T, mode, profile string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := options.Runtime.VerifyExecutionCustody(ctx, child, kernel.CustodyBoundedApproval); err != nil {
-		t.Fatalf("original child approval return was not qualified: %v", err)
+	if child.Checkpoint == nil || child.Checkpoint.ID != task.Approval.CheckpointID || child.Run.Frontier != "" {
+		t.Fatalf("approval is not the original Runtime checkpoint: %+v", child.Checkpoint)
 	}
 	var approved harness.Snapshot
 	wantChildCalls, wantWrites, wantLLM, wantTools := 2, 1, 4, 2
@@ -168,12 +136,8 @@ func exerciseFirstPartyLifecycle(t *testing.T, mode, profile string) {
 		wantChildCalls, wantWrites, wantLLM, wantTools = 1, 0, 3, 1
 	} else {
 		if mode == "approve returned-cut" || mode == "approve unknown-cut" {
-			cut := &firstPartyChildReturnCut{Store: base, before: mode == "approve unknown-cut"}
-			var host kernel.ManagedRecoveryHostStore
-			if profile != "ordinary" {
-				host = store
-			}
-			options.Runtime, err = kernel.New(kernel.Dependencies{Store: cut, ManagedRecoveryHost: host})
+			cut := &firstPartyChildReturnCut{Store: base, childID: task.RunID, before: mode == "approve unknown-cut"}
+			options.Runtime, err = kernel.New(kernel.Dependencies{Store: cut})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -181,13 +145,13 @@ func exerciseFirstPartyLifecycle(t *testing.T, mode, profile string) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			crashManagedObligation(t, func() {
+			interruptFirstPartyChild(t, func() {
 				_, _ = reopened.ResolveSubtaskApproval(ctx, "full", task.ID, task.Approval.CheckpointID, harness.ResolveApprovalRequest{Decision: harness.ApprovalApprove})
 			})
-			if writes != 1 || cut.grant.ChildRunID != task.RunID {
-				t.Fatal("child return cut missed")
+			if writes != 1 {
+				t.Fatal("child Tool cut missed")
 			}
-			options.Runtime, err = kernel.New(kernel.Dependencies{Store: base, ManagedRecoveryHost: host})
+			options.Runtime, err = kernel.New(kernel.Dependencies{Store: base})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -195,30 +159,25 @@ func exerciseFirstPartyLifecycle(t *testing.T, mode, profile string) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			id := "tool:" + task.RunID + ":approved-child-write"
+			fact, e := base.LoadEffect(ctx, id)
+			if e != nil {
+				t.Fatal(e)
+			}
 			approved, err = reopened.Refresh(ctx, "full")
-			if mode == "approve unknown-cut" {
-				if !errors.Is(err, harness.ErrExecutionOutcomeUnknown) {
-					t.Fatalf("unknown child projected: %v", err)
+			if cut.before {
+				resumed, resumeErr := reopened.Resume(ctx, "full")
+				if resumed.Turn.Status == harness.TurnCompleted || rootCalls != 1 || childCalls != 1 || writes != 1 {
+					t.Fatalf("unknown child advanced: root=%d child=%d writes=%d err=%v", rootCalls, childCalls, writes, resumeErr)
 				}
-				if _, err = reopened.Resume(ctx, "full"); !errors.Is(err, harness.ErrExecutionOutcomeUnknown) {
-					t.Fatalf("unknown child continued parent: %v", err)
-				}
-				if rootCalls != 1 || childCalls != 2 || writes != 1 {
-					t.Fatal("unknown child reentered or advanced parent")
-				}
-				if g, e := base.LookupChildExecution(ctx, task.RunID); e != nil || g != cut.grant {
-					t.Fatalf("unknown child fence lost: %v", e)
-				}
-				facts, e := store.ListItems(ctx, pending.Turn.ID, 0, 1000)
-				if e != nil {
-					t.Fatal(e)
-				}
-				for _, i := range facts {
-					if i.Kind == harness.ItemApproval && i.Status == harness.ItemCompleted && i.RunID == task.RunID {
-						t.Fatal("unknown child callback fabricated approval closure")
-					}
+				again, e := base.LoadEffect(ctx, id)
+				if e != nil || again.Phase != kernel.EffectPending || len(again.Outcome) != 0 || fact.Phase != again.Phase {
+					t.Fatalf("unknown child effect changed: %+v %v", again, e)
 				}
 				return
+			}
+			if fact.Phase != kernel.EffectConsumed || len(fact.Outcome) == 0 {
+				t.Fatalf("lost original child result before refresh: %+v", fact)
 			}
 			if err != nil {
 				t.Fatal(err)
@@ -284,21 +243,35 @@ func exerciseFirstPartyLifecycle(t *testing.T, mode, profile string) {
 	}
 }
 
+type firstPartyChildInterrupted struct{}
+
 type firstPartyChildReturnCut struct {
 	*memory.Store
-	grant  kernel.ChildExecutionGrant
-	before bool
+	childID string
+	before  bool
 }
 
-func (s *firstPartyChildReturnCut) RecordPhysicalCallbackReturn(ctx context.Context, g kernel.ChildExecutionGrant, rev uint64, o kernel.PhysicalCallbackOutcome, p kernel.PhysicalCallbackReturn) error {
-	if s.before && g.AdmissionOperation == "approval" && o.HostCompleted {
-		s.grant = g
-		panic(managedObligationCrash{})
+func (s *firstPartyChildReturnCut) Commit(ctx context.Context, id string, rev uint64, m kernel.StoreMutation, a kernel.CommitAuthority) (kernel.Snapshot, bool, error) {
+	if id == s.childID && s.before {
+		for _, c := range m.Effects {
+			if c.After.Kind == "tool" && c.After.Phase == kernel.EffectRecorded {
+				panic(firstPartyChildInterrupted{})
+			}
+		}
 	}
-	err := s.Store.RecordPhysicalCallbackReturn(ctx, g, rev, o, p)
-	if err == nil && g.AdmissionOperation == "approval" && o.HostCompleted {
-		s.grant = g
-		panic(managedObligationCrash{})
+	out, revoked, err := s.Store.Commit(ctx, id, rev, m, a)
+	if err == nil && id == s.childID && !s.before && out.Run.Status == kernel.RunStatusCompleted {
+		panic(firstPartyChildInterrupted{})
 	}
-	return err
+	return out, revoked, err
+}
+
+func interruptFirstPartyChild(t *testing.T, f func()) {
+	t.Helper()
+	defer func() {
+		if _, ok := recover().(firstPartyChildInterrupted); !ok {
+			t.Fatal("child process interruption did not occur")
+		}
+	}()
+	f()
 }

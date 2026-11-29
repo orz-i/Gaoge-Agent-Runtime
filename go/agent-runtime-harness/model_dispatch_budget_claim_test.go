@@ -37,9 +37,25 @@ func (client *countedBudgetModel) Generate(_ context.Context, request model.Requ
 	return model.Response{Content: "successful recovery"}, nil
 }
 
-// The admission barrier precedes the atomic native dispatch. The final
-// claim gate must not leave any reservation or unknown charge if no physical
-// request was admitted; the exact durable invocation may later resume.
+type budgetClaimAdmissionCut struct {
+	*memory.Store
+	entered chan struct{}
+	release chan struct{}
+	fired   atomic.Bool
+}
+
+func (s *budgetClaimAdmissionCut) Commit(ctx context.Context, id string, rev uint64, m kernel.StoreMutation, a kernel.CommitAuthority) (kernel.Snapshot, bool, error) {
+	for _, change := range m.Effects {
+		if change.Before == nil && change.After.Kind == "model" && s.fired.CompareAndSwap(false, true) {
+			close(s.entered)
+			<-s.release
+		}
+	}
+	return s.Store.Commit(ctx, id, rev, m, a)
+}
+
+// An earlier worker cannot reserve quota or send a Model after its native
+// admission loses the computation lease. The next worker uses the same limits.
 func TestSharedBudgetReleasesProvenUnsentModelClaimAndAllowsRecovery(t *testing.T) {
 	testSharedBudgetUnsentClaim(t, 0)
 }
@@ -49,12 +65,13 @@ func TestSharedBudgetPreservesFrozenOutputLimitOnProvenUnsentRecovery(t *testing
 func testSharedBudgetUnsentClaim(t *testing.T, outputCeiling int64) {
 	_, shared, _ := hostedBudgetFixture(t, budget.Limits{MaxLLMCalls: 2, MaxConcurrentRuns: 1})
 	clock := newBudgetClaimClock()
-	runtime, err := kernel.New(kernel.Dependencies{Store: memory.NewStore(), Clock: clock})
+	entered, release := make(chan struct{}), make(chan struct{})
+	store := &budgetClaimAdmissionCut{Store: memory.NewStoreWithExecutionClock(clock), entered: entered, release: release}
+	runtime, err := kernel.New(kernel.Dependencies{Store: store, Clock: clock})
 	if err != nil {
 		t.Fatal(err)
 	}
 	shared = bindHostedBudgetAuthority(t, runtime, shared)
-	entered, release := make(chan struct{}, 1), make(chan struct{})
 	var once sync.Once
 	unblock := func() { once.Do(func() { close(release) }) }
 	t.Cleanup(unblock)
@@ -63,7 +80,7 @@ func testSharedBudgetUnsentClaim(t *testing.T, outputCeiling int64) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	runner, err := agent.NewRunner(agent.Dependencies{Runtime: runtime, Clock: clock, Model: provider, BoundedBudget: boundedBudget, ModelAdmissionBarrier: agent.NewModelAdmissionBarrier(entered, release)})
+	runner, err := agent.NewRunner(agent.Dependencies{Runtime: runtime, Clock: clock, Model: provider, BoundedBudget: boundedBudget})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -83,7 +100,7 @@ func testSharedBudgetUnsentClaim(t *testing.T, outputCeiling int64) {
 	select {
 	case <-entered:
 	case <-time.After(4 * time.Second):
-		t.Fatal("shared Budget did not enter Model middleware")
+		t.Fatal("shared Budget did not reach native Model admission")
 	}
 	ledger, err := runtime.BudgetStore().LoadBudget(t.Context(), "hosted-budget-turn")
 	if err != nil {
@@ -92,13 +109,13 @@ func testSharedBudgetUnsentClaim(t *testing.T, outputCeiling int64) {
 	if ledger.View("").UnknownUsage || len(ledger.Reservations) != 0 || provider.calls.Load() != 0 {
 		t.Fatalf("pre-entry barrier admitted a physical effect: %+v calls=%d", ledger.View(""), provider.calls.Load())
 	}
-	clock.Advance(3 * time.Minute)
+	clock.Advance(25 * time.Hour)
 	unblock()
 	var pending kernel.Snapshot
 	select {
 	case finished := <-outcomes:
 		pending = finished.snapshot
-		if !errors.Is(finished.err, agent.ErrModelInvocationBusy) || pending.Run.Status != kernel.RunStatusRunning {
+		if !(errors.Is(finished.err, agent.ErrModelInvocationBusy) || errors.Is(finished.err, kernel.ErrExecutionConflict)) || pending.Run.Status != kernel.RunStatusRunning {
 			t.Fatalf("expired Claim was not rejected safely: %+v err=%v", pending.Run, finished.err)
 		}
 	case <-time.After(4 * time.Second):

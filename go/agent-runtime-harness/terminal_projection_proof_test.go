@@ -3,26 +3,13 @@ package harness
 import (
 	"errors"
 	"testing"
-	"time"
 )
 
-// Both ordinary Refresh and direct Store CAS must compete with the original
-// physical continuation claim under one mutex. A claimed Runtime segment
-// without its completion receipt is not a terminal Invocation or Turn.
-func TestMemoryTerminalProjectionCASRequiresOriginalContinuationProof(t *testing.T) {
-	store, interaction, owner, response, _, _ := newAuthorityMemoryStore()
-	now := time.Date(2026, 11, 10, 0, 0, 0, 0, time.UTC)
-
-	owner.Attempt, owner.Revision = 1, 1
-	owner.CreatedAt, owner.UpdatedAt = now, now
-	store.invocations[owner.ID] = owner
-	turn := Turn{
-		ID: interaction.TurnID, SessionID: "original-session",
-		HostTurn:         HostRef{Kind: "conversation_turn", ID: "turn-origin"},
-		ConfigSnapshotID: "frozen-config", Status: TurnRunning,
-		Revision: 1, CreatedAt: now, UpdatedAt: now,
-	}
-	store.turns[turn.ID] = turn
+// A Host response Item cannot authorize a terminal projection for a Run.
+func TestMemoryTerminalProjectionRequiresRuntimeOutcome(t *testing.T) {
+	_, store, turn, owner, _, _ := rootOutputOwnedNativeFixture(t)
+	response := Item{ID: "user-replied", TurnID: turn.ID, InvocationID: owner.ID, RunID: owner.ExecutionRefID,
+		Kind: ItemInteraction, Status: ItemCompleted}
 	terminalOwner := owner
 	terminalOwner.Status = InvocationCompleted
 	if _, err := store.UpdateInvocation(t.Context(), terminalOwner, owner.Revision); !errors.Is(err, ErrConflict) {

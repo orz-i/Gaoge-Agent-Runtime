@@ -99,7 +99,7 @@ func TestPR72ConcurrentStartReplayDoesNotTerminalizeActiveDispatch(t *testing.T)
 		t.Fatal(err)
 	}
 	for _, item := range items {
-		if item.ParentItemID == harness.ExecutionDispatchParentItemID {
+		if harness.IsRetiredAuthorityItem(item) {
 			t.Fatal("concurrent native Start created Host grant")
 		}
 	}
@@ -112,12 +112,14 @@ type pr72DispatchReceiptObserver struct {
 	hasDeadline bool
 }
 
-func (s *pr72DispatchReceiptObserver) RecordPhysicalCallbackReturn(ctx context.Context, grant kernel.ChildExecutionGrant, revision uint64, outcome kernel.PhysicalCallbackOutcome, proof kernel.PhysicalCallbackReturn) error {
-	s.mu.Lock()
-	s.observed = true
-	_, s.hasDeadline = ctx.Deadline()
-	s.mu.Unlock()
-	return s.Store.RecordPhysicalCallbackReturn(ctx, grant, revision, outcome, proof)
+func (s *pr72DispatchReceiptObserver) Commit(ctx context.Context, id string, rev uint64, m kernel.StoreMutation, a kernel.CommitAuthority) (kernel.Snapshot, bool, error) {
+	if a.ReceiptOnly() {
+		s.mu.Lock()
+		s.observed = true
+		_, s.hasDeadline = ctx.Deadline()
+		s.mu.Unlock()
+	}
+	return s.Store.Commit(ctx, id, rev, m, a)
 }
 
 func TestPR72DispatchCompletionUsesBoundedIndependentContext(t *testing.T) {

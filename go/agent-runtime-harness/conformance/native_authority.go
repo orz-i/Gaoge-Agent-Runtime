@@ -26,7 +26,7 @@ type NativeAuthorityFixture struct {
 	Reopen      func() (kernel.Store, harness.Store, runrelation.Store)
 }
 type nativeAuthorityKernelPorts interface {
-	noEntryKernelPorts
+	kernel.Store
 	budget.LedgerStore
 }
 
@@ -126,7 +126,7 @@ func nativeNegativeProjection(t *testing.T, factory func(*testing.T) NativeAutho
 				t.Fatalf("negative identity manufactured a Run: %v", err)
 			}
 			for _, item := range out.Items {
-				if item.ParentItemID == harness.ExecutionDispatchParentItemID || item.ParentItemID == harness.CancellationFenceParentItemID {
+				if harness.IsRetiredAuthorityItem(item) {
 					t.Fatal("native projection elected Host execution/cancellation authority")
 				}
 			}
@@ -312,14 +312,14 @@ func nativeAuthorityNamedChildTwoTools(t *testing.T, factory func(*testing.T) Na
 				t.Fatalf("missing approval: %v %+v", e, pending.Subtasks)
 			}
 			task := pending.Subtasks[0]
-			// Bypassing the Runner must not recreate the retired Host election.
+			// Direct Store access must reject the retired Host election origins.
 			childInvocation, e := host.GetInvocationByExecutionRefID(ctx, task.RunID)
 			if e != nil {
 				t.Fatal(e)
 			}
 			for _, phase := range []string{"handoff-start", "resolve-subtask-approval"} {
 				payload, _ := json.Marshal(map[string]string{"phase": phase, "physicalRunID": task.RunID})
-				_, _, e = host.AppendItem(ctx, harness.Item{ID: "forbidden-native-child-" + phase, TurnID: pending.Turn.ID, InvocationID: childInvocation.ID, RunID: task.RunID, Kind: harness.ItemDiagnostic, Status: harness.ItemStarted, ParentItemID: harness.ExecutionDispatchParentItemID, Payload: payload, CreatedAt: time.Now().UTC(), UpdatedAt: time.Now().UTC()})
+				_, _, e = host.AppendItem(ctx, harness.Item{ID: "forbidden-native-child-" + phase, TurnID: pending.Turn.ID, InvocationID: childInvocation.ID, RunID: task.RunID, Kind: harness.ItemDiagnostic, Status: harness.ItemStarted, ParentItemID: "harness.execution.dispatch", Payload: payload, CreatedAt: time.Now().UTC(), UpdatedAt: time.Now().UTC()})
 				if !errors.Is(e, harness.ErrConflict) {
 					t.Fatalf("native child admitted Host %s grant: %v", phase, e)
 				}
@@ -398,8 +398,13 @@ func nativeAuthorityNamedChildTwoTools(t *testing.T, factory func(*testing.T) Na
 					t.Fatalf("refused cancel mutated Run: %v", e)
 				}
 				items, e := host.ListItems(ctx, pending.Turn.ID, 0, 1000)
-				if e != nil || harness.ActiveCancellationFence(items) {
-					t.Fatalf("refused cancel left product fence: %v", e)
+				if e != nil {
+					t.Fatal(e)
+				}
+				for _, item := range items {
+					if harness.IsRetiredAuthorityItem(item) {
+						t.Fatalf("refused cancel left retired authority Item: %s", item.ID)
+					}
 				}
 				// Resolve the fixture's held obligation before approving the
 				// same pending write. The refused cancellation must not block it.
@@ -431,7 +436,7 @@ func nativeAuthorityNamedChildTwoTools(t *testing.T, factory func(*testing.T) Na
 					t.Fatal(e)
 				}
 				decisions, e := options.Runtime.NativeApprovalDecisions(ctx, source)
-				want := kernel.ManagedApprovalDecision{CheckpointID: task.Approval.CheckpointID, Decision: "approve", Comment: comment}
+				want := kernel.ApprovalDecision{CheckpointID: task.Approval.CheckpointID, Decision: "approve", Comment: comment}
 				if e != nil || len(decisions) == 0 || decisions[len(decisions)-1] != want {
 					t.Fatalf("native original decision not retained: %v %+v", e, decisions)
 				}
@@ -448,7 +453,7 @@ func nativeAuthorityNamedChildTwoTools(t *testing.T, factory func(*testing.T) Na
 							count++
 						}
 					}
-					if i.RunID == task.RunID && i.ParentItemID == harness.ExecutionDispatchParentItemID {
+					if i.RunID == task.RunID && harness.IsRetiredAuthorityItem(i) {
 						t.Fatal("qualified native child used Host dispatch")
 					}
 				}
@@ -466,6 +471,9 @@ func nativeAuthorityNamedChildTwoTools(t *testing.T, factory func(*testing.T) Na
 				t.Fatalf("target invocation projection: %v %+v", e, childOwner)
 			}
 			finished, e := session.Resume(ctx, "two")
+			if e == nil && finished.Turn.Status == harness.TurnRunning {
+				finished, e = session.Resume(ctx, "two")
+			}
 			if e != nil || finished.Turn.Status != harness.TurnCompleted || reads != 1 || writes != wantWrites {
 				t.Fatalf("supervisor continuation: %v %s reads=%d writes=%d", e, finished.Turn.Status, reads, writes)
 			}
@@ -572,12 +580,12 @@ func (s *nativeRetryLostACKStore) RetryInvocation(
 type nativeChildReturnInterrupted struct{}
 type nativeChildReturnCut struct{ nativeAuthorityKernelPorts }
 
-func (s *nativeChildReturnCut) RecordPhysicalCallbackReturn(ctx context.Context, g kernel.ChildExecutionGrant, rev uint64, o kernel.PhysicalCallbackOutcome, p kernel.PhysicalCallbackReturn) error {
-	err := s.nativeAuthorityKernelPorts.RecordPhysicalCallbackReturn(ctx, g, rev, o, p)
-	if err == nil && g.AdmissionOperation == "approval" && o.HostCompleted {
+func (s *nativeChildReturnCut) Commit(ctx context.Context, id string, rev uint64, m kernel.StoreMutation, a kernel.CommitAuthority) (kernel.Snapshot, bool, error) {
+	out, revoked, err := s.nativeAuthorityKernelPorts.Commit(ctx, id, rev, m, a)
+	if err == nil && out.Run.LogicalParentRunID != "" && out.Run.Status == kernel.RunStatusWaitingInput {
 		panic(nativeChildReturnInterrupted{})
 	}
-	return err
+	return out, revoked, err
 }
 func interruptNativeChildReturn(t *testing.T, f func()) {
 	t.Helper()

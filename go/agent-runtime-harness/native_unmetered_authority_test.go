@@ -70,7 +70,7 @@ func TestNativeUnmeteredAdvancedCommandsNeverElectHostAuthority(t *testing.T) {
 			}
 			for _, out := range []harness.Snapshot{completed, stopped} {
 				for _, item := range out.Items {
-					if item.ParentItemID == harness.ExecutionDispatchParentItemID || item.ParentItemID == harness.CancellationFenceParentItemID {
+					if harness.IsRetiredAuthorityItem(item) {
 						t.Fatal("first-party command elected Host execution/cancellation")
 					}
 				}

@@ -65,9 +65,9 @@ func TestNamedBudgetCompletionReplayDoesNotRedispatchProvider(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			_, err = rt.LookupChildExecution(t.Context(), pending.Run.ID)
-			if err != nil {
-				t.Fatal(err)
+			fact, err := rt.LoadEffect(t.Context(), pending.Run.Frontier)
+			if err != nil || fact.Phase != kernel.EffectPending || len(fact.Outcome) != 0 {
+				t.Fatalf("lost receipt write fabricated an outcome: %+v %v", fact, err)
 			}
 			ledgerBefore, err := runtime.BudgetStore().LoadBudget(t.Context(), "hosted-budget-turn")
 			if err != nil {

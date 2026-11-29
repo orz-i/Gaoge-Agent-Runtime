@@ -51,7 +51,7 @@ func TestNativeRootDoesNotElectHostStart(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, item := range items {
-		if item.ParentItemID == harness.ExecutionDispatchParentItemID {
+		if harness.IsRetiredAuthorityItem(item) {
 			t.Fatal("custom canceller changed native Start into Host dispatch")
 		}
 	}
