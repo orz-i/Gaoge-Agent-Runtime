@@ -60,6 +60,7 @@ type measuredStore struct {
 	completed  int
 	faultAfter int
 	faulted    bool
+	blockRead  bool
 }
 
 func (store *measuredStore) observe(snapshot kernel.Snapshot) {
@@ -83,29 +84,36 @@ func (store *measuredStore) Create(ctx context.Context, record kernel.Record, ev
 	return result, err
 }
 
-// The native Runner uses this fenced port, not the unfenced Store.Apply port.
+func (store *measuredStore) Load(ctx context.Context, id string) (kernel.Snapshot, error) {
+	store.mu.Lock()
+	blocked := store.blockRead
+	store.blockRead = false
+	store.mu.Unlock()
+	if blocked {
+		return kernel.Snapshot{}, errCommittedReceiptACKLost
+	}
+	return store.Store.Load(ctx, id)
+}
 
 func (store *measuredStore) Commit(commitCtx context.Context, commitID string, commitRev uint64, commitMutation kernel.StoreMutation, commitAuth kernel.CommitAuthority) (kernel.Snapshot, bool, error) {
-	if commitAuth.Lease != nil {
-		result, _, err := store.Store.Commit(commitCtx, commitID, commitRev, commitMutation, commitAuth)
-		if err != nil {
-			return result, false, err
-		}
-		store.mu.Lock()
-		defer store.mu.Unlock()
-		store.observe(result)
-		for _, event := range commitMutation.Events {
-			if event.Type == "tool.completed" {
-				store.completed++
-				if store.completed == store.faultAfter && !store.faulted {
-					store.faulted = true
-					return kernel.Snapshot{}, false, errCommittedReceiptACKLost
-				}
+	result, replay, err := store.Store.Commit(commitCtx, commitID, commitRev, commitMutation, commitAuth)
+	if err != nil || replay {
+		return result, replay, err
+	}
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	store.observe(result)
+	for _, event := range commitMutation.Events {
+		if event.Type == "tool.completed" {
+			store.completed++
+			if store.completed == store.faultAfter && !store.faulted {
+				store.faulted = true
+				store.blockRead = true
+				return kernel.Snapshot{}, false, errCommittedReceiptACKLost
 			}
 		}
-		return result, false, nil
 	}
-	return store.Store.Commit(commitCtx, commitID, commitRev, commitMutation, commitAuth)
+	return result, false, nil
 }
 
 func main() {
