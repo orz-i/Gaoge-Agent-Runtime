@@ -3,7 +3,7 @@ package harnesspostgres
 import (
 	"gorm.io/gorm"
 
-	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-harness"
+	harness "github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-harness"
 )
 
 // Refuse old authority profiles without changing the previous writer's data.

@@ -367,8 +367,8 @@ func normalizedSessionTool(selected SessionTool) (ToolPolicySnapshot, error) {
 }
 
 // preflightAgentSessionResume reads the original sealed configuration before
-// either managed recovery or ordinary Agent.Resume can issue effects. Current
-// handle settings cannot silently replace a previously required composition.
+// Agent.Resume can issue effects. The current Session handle must honor the
+// composition fixed by the original Run.
 func (session *SessionClient) preflightAgentSessionResume(ctx context.Context, turnID string) error {
 	store := session.runner.store
 	turn, err := loadVerifiedTurn(ctx, store, turnID)

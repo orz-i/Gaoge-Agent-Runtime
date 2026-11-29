@@ -102,8 +102,8 @@ func (a *BoundedContextAdapter) hydrate(ctx context.Context, inv plugin.RunInvoc
 }
 
 // prepare owns the only Context preparation algorithm. Only a rejection
-// computed by this concrete adapter can set rejected, never an error supplied
-// by a Host port. Managed transfer and ordinary owned execution share it.
+// computed by this adapter can set rejected. Errors from a Host port retain
+// their original classification through native execution and recovery.
 func (a *BoundedContextAdapter) prepare(ctx context.Context, incoming model.Request, rejected *candidateRejection) (model.Request, error) {
 	plan, err := a.ports.Plan(ctx, model.CloneRequest(incoming))
 	if err != nil {
