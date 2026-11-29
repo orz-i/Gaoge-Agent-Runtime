@@ -295,11 +295,11 @@ func TestRejectedCompletedResponseSettlesUsageAndReplaysFailureAfterRestart(t *t
 	if strings.Contains(string(ledger.Reservations["model:"+request.InvocationID].Receipt), cause.Error()) {
 		t.Fatal("private rejection detail leaked into accounting receipt")
 	}
-	restarted, err := NewBudgetAuthority(BudgetAuthorityDependencies{Runtime: shared.dependencies.Runtime, Store: store, Clock: hostedBudgetClock{}})
+	reopened, err := store.LoadBudget(t.Context(), "hosted-budget-turn")
 	if err != nil {
 		t.Fatal(err)
 	}
-	response, err = restarted.VerifyModelOutcome(t.Context(), fixturePhysical1)
+	response, err = budget.QualifyModelSettlement(reopened.Reservations["model:"+fixturePhysical1.InvocationID], response)
 	if !model.IsResponseRejectedError(err) || model.ClassifiedErrorCode(err) != "model.upstream_request_invalid" || response.ResponseID != "provider-complete" {
 		t.Fatalf("replay turned rejection into success: %+v %v", response, err)
 	}

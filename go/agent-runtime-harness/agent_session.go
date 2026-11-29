@@ -264,6 +264,7 @@ func OpenAgentSession(options AgentSessionOptions) (*SessionClient, error) {
 		Approvals: interactionadapter.New(approvals), Inputs: options.Inputs,
 		Limits: config.Limits, Execution: options.Execution, RunExecution: options.RunExecution,
 	}
+	dependencies.ModelOutcomeVerifier, _ = options.Model.(agent.ModelOutcomeVerifier)
 	if len(exploration) != 0 {
 		dependencies.ToolProgressPolicy = &agent.ToolProgressPolicy{ExplorationToolKeys: exploration}
 	}
@@ -299,7 +300,6 @@ func OpenAgentSession(options AgentSessionOptions) (*SessionClient, error) {
 			return nil, adapterErr
 		}
 		dependencies.BoundedBudget = adapter
-		dependencies.ModelOutcomeVerifier = shared
 	}
 	if delegation != nil {
 		dependencies.ToolOutcomeVerifier = delegation

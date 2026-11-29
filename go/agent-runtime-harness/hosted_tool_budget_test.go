@@ -111,7 +111,7 @@ func settleModelLedgerFixture(ctx context.Context, shared *BudgetAuthority, phys
 		_, suspendErr := coordinator.Suspend(ctx, ledger.ID, "model:"+physical.InvocationID)
 		return model.Response{}, errors.Join(callErr, err, suspendErr)
 	}
-	result, err := budget.DecodeModelReceipt(saved.Reservations["model:"+physical.InvocationID])
+	result, err := budget.QualifyModelSettlement(saved.Reservations["model:"+physical.InvocationID], receipt)
 	return result, errors.Join(callErr, err)
 }
 

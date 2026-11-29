@@ -137,9 +137,11 @@ func TestHistoricalAnonymousHostedReceiptUsageIsIncompleteWithoutSyntheticPerKey
 	if err != nil {
 		t.Fatal(err)
 	}
+	named := hostedUsageFixture("root", model.HostedToolCall{ID: "named", ToolKey: "native.search", Status: "completed"})
 	ledger := budget.Ledger{Reservations: map[string]budget.Reservation{
 		"model:legacy": {ID: "model:legacy", RunID: "root", Status: budget.ReservationSettled,
 			Usage: budget.Usage{LLMCalls: 1, ToolCalls: 3, HostedToolCalls: 3}, Receipt: json.RawMessage(raw)},
+		named.ID: named,
 	}}
 	usage := toolUsageFromLedger(ledger)
 	if usage.HostedCalls != 3 || usage.HostedCallsByKey["native.search"] != 1 || !usage.Incomplete {

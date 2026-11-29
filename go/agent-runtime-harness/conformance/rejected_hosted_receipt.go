@@ -109,7 +109,7 @@ func RejectedHostedReceiptPreservesOriginalQuota(t *testing.T, factory func(*tes
 				t.Fatalf("wrong original hosted receipts: %v", hosted)
 			}
 			billing := model.BillingOnlyResponse(original)
-			receipt, receiptErr := budget.DecodeModelReceipt(res)
+			receipt, receiptErr := budget.QualifyModelSettlement(res, original)
 			if !model.IsResponseRejectedError(receiptErr) || !reflect.DeepEqual(receipt, billing) {
 				t.Fatalf("rejected ledger qualification changed: %+v %v", receipt, receiptErr)
 			}

@@ -1,7 +1,9 @@
 package harness_test
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"reflect"
 	"testing"
@@ -66,14 +68,15 @@ func TestSharedBudgetUnknownReceiptSurvivesRestartWithoutRedispatch(t *testing.T
 		t.Fatal(err)
 	}
 	request := client.request
-	if _, err := shared.VerifyModelOutcome(t.Context(), request); !errors.Is(err, harness.ErrConflict) {
-		t.Fatalf("unsettled receipt verified: %v", err)
+	effect, err := rt.LoadEffect(t.Context(), request.InvocationID)
+	if err != nil || effect.Phase != kernel.EffectPending || len(effect.Outcome) != 0 {
+		t.Fatalf("unsettled result acquired outcome bytes: %+v %v", effect, err)
 	}
 	current, err := rt.Load(t.Context(), request.RunID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	restarted, err := agent.NewRunner(agent.Dependencies{Runtime: rt, Model: client, BoundedBudget: mustBudgetAdapter(t, shared), ModelOutcomeVerifier: shared})
+	restarted, err := agent.NewRunner(agent.Dependencies{Runtime: rt, Model: client, BoundedBudget: mustBudgetAdapter(t, shared)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -93,9 +96,9 @@ func TestSharedBudgetReplaysSettledReceiptAndRejectsUnmeteredRemote(t *testing.T
 	client := &ledgerTestModel{}
 	_, shared, snapshot, rt := newLedgerHarness(t, client)
 	request := client.request
-	response, err := shared.VerifyModelOutcome(t.Context(), request)
-	if err != nil || response.Content != "receipt" {
-		t.Fatalf("replay=%+v %v", response, err)
+	response := readNativeModelResponse(t, rt, request)
+	if response.Content != "receipt" {
+		t.Fatalf("replay=%+v", response)
 	}
 	ledger, err := rt.BudgetStore().LoadBudget(t.Context(), snapshot.Turn.ID)
 	if err != nil {
@@ -108,22 +111,24 @@ func TestSharedBudgetReplaysSettledReceiptAndRejectsUnmeteredRemote(t *testing.T
 	if err = shared.AdmitRemote(t.Context(), request.RunID); !errors.Is(err, budget.ErrUnmetered) {
 		t.Fatalf("remote=%v", err)
 	}
-	request.Model = "different-model"
-	if _, err = shared.VerifyModelOutcome(t.Context(), request); !errors.Is(err, harness.ErrConflict) {
-		t.Fatalf("changed request=%v", err)
-	}
 }
-func TestBudgetModelOutcomeVerifierOnlyReadsOriginalPhysicalSettledReceipt(t *testing.T) {
+func TestBudgetQualifiesOnlyTheOriginalPhysicalEffect(t *testing.T) {
 	client := &ledgerTestModel{}
-	_, shared, snapshot, rt := newLedgerHarness(t, client)
+	_, _, snapshot, rt := newLedgerHarness(t, client)
 	request := model.CloneRequest(client.request)
 	before, err := rt.BudgetStore().LoadBudget(t.Context(), snapshot.Turn.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	response, err := shared.VerifyModelOutcome(t.Context(), request)
-	if err != nil || response.Content != "receipt" {
-		t.Fatalf("original receipt: %+v %v", response, err)
+	response := readNativeModelResponse(t, rt, request)
+	reservation := before.Reservations["model:"+request.InvocationID]
+	if _, err := budget.QualifyModelSettlement(reservation, response); err != nil || response.Content != "receipt" {
+		t.Fatalf("original accounting qualification: %+v %v", response, err)
+	}
+	effect, err := rt.LoadEffect(t.Context(), request.InvocationID)
+	input, marshalErr := json.Marshal(request)
+	if err != nil || marshalErr != nil || effect.Phase != kernel.EffectConsumed || !bytes.Equal(effect.Input, input) {
+		t.Fatalf("original physical request changed: %+v %v %v", effect, err, marshalErr)
 	}
 	for _, mutate := range []func(*model.Request){func(r *model.Request) {
 		r.RunID = "foreign-run"
@@ -138,12 +143,36 @@ func TestBudgetModelOutcomeVerifierOnlyReadsOriginalPhysicalSettledReceipt(t *te
 	}} {
 		wrong := model.CloneRequest(request)
 		mutate(&wrong)
-		if _, err := shared.VerifyModelOutcome(t.Context(), wrong); err == nil {
-			t.Fatal("accepted foreign or changed original request")
+		hash, err := model.PhysicalRequestHash(wrong)
+		if err != nil || hash == reservation.PhysicalRequestHash {
+			t.Fatal("foreign or changed input could be mistaken for the original reservation")
 		}
 	}
 	after, err := rt.BudgetStore().LoadBudget(t.Context(), snapshot.Turn.ID)
 	if err != nil || !reflect.DeepEqual(before, after) {
 		t.Fatalf("receipt-only lookup changed ledger: %v", err)
 	}
+}
+
+func readNativeModelResponse(t *testing.T, runtime *kernel.Runtime, request model.Request) model.Response {
+	t.Helper()
+	snapshot, err := runtime.Load(t.Context(), request.RunID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state, err := agent.ViewState(snapshot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, invocation := range state.ModelInvocations {
+		if invocation.ID == request.InvocationID {
+			response, err := agent.ReadModelResponse(t.Context(), runtime, invocation)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return response
+		}
+	}
+	t.Fatal("missing original Effect identity")
+	return model.Response{}
 }

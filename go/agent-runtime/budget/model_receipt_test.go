@@ -39,7 +39,7 @@ func TestModelReceiptQualificationSurvivesStorageAndRejectsRebinding(t *testing.
 		t.Fatal(err)
 	}
 	original := reopened.Reservations[res.ID]
-	got, err := budget.DecodeModelReceipt(original)
+	got, err := budget.QualifyModelSettlement(original, response)
 	if !model.IsResponseRejectedError(err) || !errors.Is(err, budget.ErrInvalidUsage) || model.ClassifiedErrorCode(err) != "model.post_generation_failed" || !reflect.DeepEqual(got, model.BillingOnlyResponse(response)) {
 		t.Fatalf("lost immutable qualification: %+v %v", got, err)
 	}
@@ -72,7 +72,7 @@ func TestModelReceiptQualificationSurvivesStorageAndRejectsRebinding(t *testing.
 		t.Run(test.name, func(t *testing.T) {
 			changed := original
 			test.change(&changed)
-			if _, err := budget.DecodeModelReceipt(changed); !errors.Is(err, budget.ErrLedgerConflict) || model.IsResponseRejectedError(err) {
+			if _, err := budget.QualifyModelSettlement(changed, response); !errors.Is(err, budget.ErrLedgerConflict) || model.IsResponseRejectedError(err) {
 				t.Fatalf("unsealed receipt was treated as authoritative: %v", err)
 			}
 		})

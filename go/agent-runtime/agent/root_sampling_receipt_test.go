@@ -178,12 +178,8 @@ func TestRootFrozenSamplingRecoveryUsesOriginalPhysicalReceipt(t *testing.T) {
 				} else if !errors.Is(err, budget.ErrLedgerNotFound) {
 					t.Fatal("unmetered recovery created ledger", err)
 				}
-				wantVerifications := 1
-				if !mode.budget {
-					wantVerifications = 2
-				}
-				if budgetPorts.plans != plans || len(provider.calls()) != 1 || verified != wantVerifications {
-					t.Fatal("recovery replanned or resent original call", verified, wantVerifications)
+				if budgetPorts.plans != plans || len(provider.calls()) != 1 || verified != 1 {
+					t.Fatal("recovery replanned or resent original call", verified)
 				}
 			})
 		}

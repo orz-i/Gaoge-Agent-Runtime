@@ -82,14 +82,14 @@ func TestNamedBudgetCompletionReplayDoesNotRedispatchProvider(t *testing.T) {
 			if err != nil || inv.SamplingPlan == nil || inv.Request.MaxOutputTokens != 128 || client.physical.MaxOutputTokens != 48 || inv.SamplingPlan.RequestHash != hash || ledgerBefore.Reservations["model:"+inv.ID].PhysicalRequestHash != hash {
 				t.Fatalf("missing frozen receipt identity: %+v", inv)
 			}
-			if _, err := shared.VerifyModelOutcome(t.Context(), inv.Request); !errors.Is(err, ErrConflict) {
+			if _, err := client.VerifyModelOutcome(t.Context(), inv.Request); !errors.Is(err, ErrConflict) {
 				t.Fatalf("logical receipt query accepted: %v", err)
 			}
 			if res := ledgerBefore.Reservations["model:"+inv.ID]; res.Status != budget.ReservationHeld || !res.Dispatched || ledgerBefore.View("").Usage.LLMCalls != 0 {
 				t.Fatal("pre-commit receipt split", res)
 			}
-			if _, err = shared.VerifyModelOutcome(t.Context(), client.physical); !errors.Is(err, ErrConflict) {
-				t.Fatal("uncommitted ledger supplied receipt", err)
+			if _, err = agent.ReadModelResponse(t.Context(), rt, inv); !errors.Is(err, agent.ErrModelOutcomeUnknown) {
+				t.Fatal("pending original effect supplied a response", err)
 			}
 			recovered, err := client.VerifyModelOutcome(t.Context(), client.physical)
 			if recovered.ResponseID != "known-completion" || (err == nil) != accepted || (!accepted && !model.IsResponseRejectedError(err)) {

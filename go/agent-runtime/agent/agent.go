@@ -1168,6 +1168,9 @@ func (runner *Runner) consumeCompletedModel(ctx context.Context, snapshot kernel
 		failed, e := runner.fail(ctx, snapshot, state, "agent.model_invocation_invalid", ErrInvalidRequest)
 		return failed, true, e
 	}
+	if invocation.SamplingPlan == nil || invocation.SamplingPlan.LedgerID != snapshot.Run.BudgetScopeID {
+		return snapshot, true, errors.Join(ErrModelOutcomeUnknown, runtimebudget.ErrLedgerConflict)
+	}
 	receipt, err := runner.originalModelReceipt(ctx, snapshot.Run.ID, *invocation)
 	if err != nil {
 		return snapshot, true, err
@@ -1175,11 +1178,7 @@ func (runner *Runner) consumeCompletedModel(ctx context.Context, snapshot kernel
 	if err = runner.requireSettledModelQualification(ctx, *invocation, receipt); err != nil {
 		return snapshot, true, err
 	}
-	ledgerID := ""
-	if invocation.SamplingPlan != nil {
-		ledgerID = invocation.SamplingPlan.LedgerID
-	}
-	if err := runner.requireReceiptConsumption(ctx, snapshot.Run.ID, ledgerID); err != nil {
+	if err := runner.requireReceiptConsumption(ctx, snapshot.Run.ID, snapshot.Run.BudgetScopeID); err != nil {
 		// Preserve the exact committed receipt and its charge. A refused
 		// local consumption neither resends nor terminalizes the Run.
 		return snapshot, true, err

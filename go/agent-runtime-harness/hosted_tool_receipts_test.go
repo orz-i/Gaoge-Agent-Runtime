@@ -142,7 +142,7 @@ func TestHostedPauseReceiptsHoldAndReconcileAcrossRestart(t *testing.T) {
 			}
 		}
 		var fixturePhysical4 model.Request
-		_, err := func() (model.Response, error) {
+		response, err := func() (model.Response, error) {
 			var admissionErr error
 			fixturePhysical4, admissionErr = admitModelLedgerFixture(t.Context(), shared, request)
 			if admissionErr != nil {
@@ -187,8 +187,8 @@ func TestHostedPauseReceiptsHoldAndReconcileAcrossRestart(t *testing.T) {
 		if view.Usage.InputTokens != int64((step+1)*17) {
 			t.Fatalf("known model tokens were not settled: %+v", view)
 		}
-		// Reusing a logical invocation returns its durable receipt without dispatch.
-		_, err = shared.VerifyModelOutcome(t.Context(), fixturePhysical4)
+		// The stored accounting can qualify the same original response.
+		_, err = budget.QualifyModelSettlement(ledger.Reservations["model:"+fixturePhysical4.InvocationID], response)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -362,7 +362,7 @@ func TestHostedSameResponseTerminalWinsAndReplaysExactlyOnce(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			store, shared, request := hostedBudgetFixture(t, budget.Limits{MaxHostedToolCalls: 1, MaxToolCalls: 1, MaxLLMCalls: 3})
 			var fixturePhysical11 model.Request
-			_, err := func() (model.Response, error) {
+			response, err := func() (model.Response, error) {
 				var admissionErr error
 				fixturePhysical11, admissionErr = admitModelLedgerFixture(t.Context(), shared, request)
 				if admissionErr != nil {
@@ -394,7 +394,7 @@ func TestHostedSameResponseTerminalWinsAndReplaysExactlyOnce(t *testing.T) {
 			if usage.Incomplete || usage.HostedCalls != 1 || usage.HostedCallsByKey["native.search"] != 1 {
 				t.Fatalf("host projection disagrees with settled receipt: %+v", usage)
 			}
-			_, err = shared.VerifyModelOutcome(t.Context(), fixturePhysical11)
+			_, err = budget.QualifyModelSettlement(ledger.Reservations["model:"+fixturePhysical11.InvocationID], response)
 			if err != nil {
 				t.Fatal(err)
 			}

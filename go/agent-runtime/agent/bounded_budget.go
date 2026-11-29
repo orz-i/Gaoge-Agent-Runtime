@@ -343,7 +343,7 @@ func (a *BoundedBudgetAdapter) planModelReceipt(ctx context.Context, inv ModelIn
 	if mutation == nil {
 		return nil, model.Response{}, nil, budget.ErrLedgerConflict
 	}
-	settled, receiptErr := budget.DecodeModelReceipt(mutation.Next().Reservations[res.ID])
+	settled, receiptErr := budget.QualifyModelSettlement(mutation.Next().Reservations[res.ID], out)
 	if receiptErr != nil && !model.IsResponseRejectedError(receiptErr) {
 		return nil, model.Response{}, nil, receiptErr
 	}

@@ -11,6 +11,27 @@ import (
 
 const hostedReceiptPrefix = "hosted:"
 
+func hostedReceiptIdentity(runID string, call model.HostedToolCall) string {
+	identity, _ := json.Marshal([3]string{runID, call.ToolKey, call.ID})
+	digest := sha256.Sum256(identity)
+	return hex.EncodeToString(digest[:])
+}
+
+// SettledHostedToolKey identifies a charged Hosted invocation from its
+// original per-call accounting row.
+func SettledHostedToolKey(res Reservation) (string, bool) {
+	if !strings.HasPrefix(res.ID, hostedReceiptPrefix) || res.Status != ReservationSettled ||
+		!res.Dispatched || res.Active || res.Requested != (Usage{ToolCalls: 1, HostedToolCalls: 1}) || res.Usage != (Usage{}) || res.RunID == "" {
+		return "", false
+	}
+	var call model.HostedToolCall
+	if json.Unmarshal(res.Receipt, &call) != nil || strings.TrimSpace(call.ID) == "" || strings.TrimSpace(call.ToolKey) == "" || !model.HostedToolTerminalStatus(call.Status) {
+		return "", false
+	}
+	identity := hostedReceiptIdentity(res.RunID, call)
+	return call.ToolKey, res.ID == hostedReceiptPrefix+identity && res.RequestHash == identity
+}
+
 // An identified native call can hold its own receipt while the Model's
 // token charge settles. A missing Provider Call ID cannot prove either an
 // independent terminal charge or a reconcilable unfinished effect: reject the
@@ -31,18 +52,13 @@ func hostedReceiptTransfers(ledger Ledger, runID string, calls []model.HostedToo
 			return 0, nil, ErrInvalidUsage
 		}
 		pending := !model.HostedToolTerminalStatus(call.Status)
-		identity, err := json.Marshal([]string{runID, call.ToolKey, call.ID})
-		if err != nil {
-			return 0, nil, err
-		}
-		digest := sha256.Sum256(identity)
-		id := hostedReceiptPrefix + hex.EncodeToString(digest[:])
+		identity := hostedReceiptIdentity(runID, call)
+		id := hostedReceiptPrefix + identity
 		previous, exists := ledger.Reservations[id]
 		if exists && previous.Status == ReservationSettled {
 			continue
 		}
-		// Full provider content already belongs to the immutable model receipt;
-		// do not copy long native outputs into the ledger a second time.
+		// The native Model Effect owns the complete Provider response.
 		raw, err := json.Marshal(model.HostedToolCall{ID: call.ID, ToolKey: call.ToolKey, Status: call.Status})
 		if err != nil {
 			return 0, nil, err
@@ -53,7 +69,7 @@ func hostedReceiptTransfers(ledger Ledger, runID string, calls []model.HostedToo
 		} else {
 			completed++
 		}
-		related = append(related, Reservation{ID: id, RunID: runID, RequestHash: hex.EncodeToString(digest[:]),
+		related = append(related, Reservation{ID: id, RunID: runID, RequestHash: identity,
 			Requested: Usage{ToolCalls: 1, HostedToolCalls: 1}, Status: status, Dispatched: true, Receipt: raw})
 	}
 	return completed, related, nil

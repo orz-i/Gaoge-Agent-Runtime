@@ -9,7 +9,7 @@ import (
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/model"
 )
 
-const modelReceiptEvidenceVersion = "budget-model-receipt-opaque-v2"
+const modelReceiptEvidenceVersion = "budget-model-settlement-v3"
 
 var errModelResponseRejected = errors.New("completed model response was rejected")
 
@@ -19,8 +19,8 @@ type modelReceiptRejection struct {
 }
 
 type modelReceiptPayload struct {
-	model.Response
-	Rejected *modelReceiptRejection `json:"rejected,omitempty"`
+	ResponseHash string                 `json:"responseHash"`
+	Rejected     *modelReceiptRejection `json:"rejected,omitempty"`
 }
 
 type persistedModelReceipt struct {
@@ -28,8 +28,7 @@ type persistedModelReceipt struct {
 	Evidence *jsoncontract.OpaqueEvidence `json:"_originalEvidence"`
 }
 
-// Bind the evidence seal to the exact reservation and accounted usage without
-// storing a second copy of the request, usage or hosted receipt ledger.
+// Bind the result identity to the reservation and accounted usage.
 type modelReceiptEvidence struct {
 	ID, RunID, RequestHash, PhysicalRequestHash string
 	Requested, Usage                            Usage
@@ -47,9 +46,9 @@ func encodeModelReceipt(res Reservation, payload modelReceiptPayload) (json.RawM
 	return json.Marshal(persistedModelReceipt{modelReceiptPayload: payload, Evidence: &seal})
 }
 
-// DecodeModelReceipt reads one immutable settled model outcome. Missing or
-// contradictory original evidence never becomes an accepted response.
-func DecodeModelReceipt(res Reservation) (model.Response, error) {
+// QualifyModelSettlement checks a supplied original response against the
+// accounting fact. A classified rejection returns billing evidence only.
+func QualifyModelSettlement(res Reservation, response model.Response) (model.Response, error) {
 	if res.Status != ReservationSettled || !res.Dispatched || res.PhysicalRequestHash == "" || len(res.Receipt) == 0 {
 		return model.Response{}, ErrLedgerConflict
 	}
@@ -63,20 +62,24 @@ func DecodeModelReceipt(res Reservation) (model.Response, error) {
 	}
 	payload := evidence.Payload
 	if payload.Rejected != nil {
+		response = model.BillingOnlyResponse(response)
+	}
+	hash, err := model.ResponseEvidenceHash(response)
+	if err != nil || hash != payload.ResponseHash {
+		return model.Response{}, errors.Join(ErrLedgerConflict, err)
+	}
+	if payload.Rejected != nil {
 		cause := errModelResponseRejected
 		if payload.Rejected.Quota {
 			cause = errors.Join(cause, ErrInvalidUsage)
 		}
-		return model.BillingOnlyResponse(payload.Response), model.NewResponseRejectedError(model.NewClassifiedError(cause, payload.Rejected.Code))
+		return response, model.NewResponseRejectedError(model.NewClassifiedError(cause, payload.Rejected.Code))
 	}
-	return payload.Response, nil
+	return response, nil
 }
 
-// SettleModel commits actual usage, original response evidence, related hosted
-// effects and execution qualification together on the same ledger CAS. Each
-// CAS attempt computes transfers against the current authoritative snapshot;
-// it cannot borrow a stale quota view or reclassify an already settled result.
-// A rejected completed response is still charged. Unknown effects never settle.
+// SettleModel accounts for actual usage, related Hosted calls and the identity
+// of the qualified response. A rejected completed response still incurs usage.
 func (coordinator Coordinator) SettleModel(ctx context.Context, scopeID string, request model.Request, response model.Response, callErr error) (Ledger, error) {
 	hash, err := model.PhysicalRequestHash(request)
 	if err != nil {
@@ -122,7 +125,7 @@ func (coordinator Coordinator) SettleModel(ctx context.Context, scopeID string, 
 			(request.MaxOutputTokens > 0 && usage.OutputTokens > request.MaxOutputTokens) ||
 			(hostedLimited && newHosted > current.Requested.HostedToolCalls) ||
 			(request.HostedToolCallLimit != nil && newHosted > *request.HostedToolCallLimit)
-		payload := modelReceiptPayload{Response: response}
+		var payload modelReceiptPayload
 		switch {
 		case quotaRejected:
 			payload.Rejected = &modelReceiptRejection{Code: "model.post_generation_failed", Quota: true}
@@ -136,8 +139,13 @@ func (coordinator Coordinator) SettleModel(ctx context.Context, scopeID string, 
 			}
 			payload.Rejected = &modelReceiptRejection{}
 		}
+		qualified := response
 		if payload.Rejected != nil {
-			payload.Response = model.BillingOnlyResponse(response)
+			qualified = model.BillingOnlyResponse(response)
+		}
+		payload.ResponseHash, err = model.ResponseEvidenceHash(qualified)
+		if err != nil {
+			return err
 		}
 		current.Usage = usage
 		raw, err := encodeModelReceipt(current, payload)

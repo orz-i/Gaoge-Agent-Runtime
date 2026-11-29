@@ -3,7 +3,6 @@ package agent
 import (
 	"context"
 	"errors"
-	"strings"
 
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/budget"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
@@ -41,54 +40,49 @@ func (runner *Runner) ReconcileModelOutcome(ctx context.Context, runID string, r
 		return snapshot, ErrModelOutcomeUnknown
 	}
 	inv := *active
-	if !matchesFrozenProviderBinding(runner.model, inv) {
-		return snapshot, ErrProviderBindingMismatch
-	}
 	// The verifier only sees the exact committed physical request. A missing
 	// plan after dispatch is not evidence that logical and physical were equal.
 	if inv.SamplingPlan == nil || !inv.SamplingPlan.valid(inv.Request) || inv.SamplingPlan.LedgerID != snapshot.Run.BudgetScopeID {
 		return snapshot, ErrModelOutcomeUnknown
 	}
-	if inv.Status == ModelInvocationPending {
-		effect, err := runner.originalModelEffect(ctx, snapshot.Run.ID, inv)
-		if err != nil || effect.Phase != kernel.EffectPending {
-			return snapshot, errors.Join(ErrModelOutcomeUnknown, err)
+	if inv.Status == ModelInvocationCompleted {
+		original, err := runner.originalModelReceipt(ctx, snapshot.Run.ID, inv)
+		if err != nil {
+			return snapshot, err
 		}
+		return snapshot, runner.requireSettledModelQualification(ctx, inv, original)
 	}
-	request := inv.SamplingPlan.request(inv.Request)
-	response, receiptErr := runner.recoveryModelReceipt(ctx, inv, request)
-	originalInvocation := inv
-	var ledgerMutation *budget.LedgerMutation
-	if a := runner.modelBudget(inv.SamplingPlan); a != nil && inv.Status == ModelInvocationPending {
+	if !matchesFrozenProviderBinding(runner.model, inv) {
+		return snapshot, ErrProviderBindingMismatch
+	}
+	effect, err := runner.originalModelEffect(ctx, snapshot.Run.ID, inv)
+	if err != nil || effect.Phase != kernel.EffectPending || runner.modelOutcomeVerifier == nil {
+		return snapshot, errors.Join(ErrModelOutcomeUnknown, err)
+	}
+	if inv.SamplingPlan.LedgerID != "" {
 		res, loadErr := runner.originalModelReservation(ctx, inv)
 		if loadErr != nil {
 			return snapshot, errors.Join(ErrModelOutcomeUnknown, loadErr)
 		}
-		if res.Status == budget.ReservationHeld {
-			// Validate the actual original verifier receipt before computing
-			// accounting (including hosted effects and quota rejection).
-			if _, _, err = runner.qualifiedRecoveredModelReceipt(state, inv, response, receiptErr); err != nil {
-				return snapshot, err
-			}
-			ledgerMutation, response, receiptErr, err = a.planModelReceipt(ctx, inv, response, receiptErr)
-			if err != nil {
-				return snapshot, errors.Join(ErrModelOutcomeUnknown, err)
-			}
+		if res.Status != budget.ReservationHeld {
+			return snapshot, errors.Join(ErrModelOutcomeUnknown, budget.ErrLedgerConflict)
+		}
+	}
+	request := inv.SamplingPlan.request(inv.Request)
+	response, receiptErr := runner.modelOutcomeVerifier.VerifyModelOutcome(ctx, request)
+	var ledgerMutation *budget.LedgerMutation
+	if a := runner.modelBudget(inv.SamplingPlan); a != nil {
+		if _, _, err = runner.qualifiedRecoveredModelReceipt(state, inv, response, receiptErr); err != nil {
+			return snapshot, err
+		}
+		ledgerMutation, response, receiptErr, err = a.planModelReceipt(ctx, inv, response, receiptErr)
+		if err != nil {
+			return snapshot, errors.Join(ErrModelOutcomeUnknown, err)
 		}
 	}
 	inv, response, err = runner.qualifiedRecoveredModelReceipt(state, inv, response, receiptErr)
 	if err != nil {
 		return snapshot, err
-	}
-	if originalInvocation.Status == ModelInvocationCompleted {
-		original, err := runner.originalModelReceipt(ctx, snapshot.Run.ID, originalInvocation)
-		if err != nil {
-			return snapshot, err
-		}
-		if !samePersistedModelResponse(original, response) || originalInvocation.ErrorCode != inv.ErrorCode {
-			return snapshot, ErrInvalidModelResponse
-		}
-		return snapshot, nil
 	}
 	if !replaceLastModelInvocation(&state, inv) {
 		return snapshot, ErrInvalidModelResponse
@@ -108,14 +102,7 @@ func (runner *Runner) ReconcileModelOutcome(ctx context.Context, runID string, r
 
 // Qualify the original physical receipt before planning its native commit.
 func (runner *Runner) qualifiedRecoveredModelReceipt(state runState, inv ModelInvocation, response model.Response, receiptErr error) (ModelInvocation, model.Response, error) {
-	if inv.SamplingPlan == nil || !inv.SamplingPlan.valid(inv.Request) {
-		return ModelInvocation{}, model.Response{}, ErrModelOutcomeUnknown
-	}
-	authorityState := state
-	if inv.Status == ModelInvocationCompleted {
-		authorityState.ModelInvocations = state.ModelInvocations[:len(state.ModelInvocations)-1]
-	}
-	authority := modelCompletionAuthority{named: inv.Provider != "" && inv.BindingFingerprint != "", request: model.CloneRequest(inv.Request), plan: inv.SamplingPlan, duplicate: func(id string) bool { return duplicatePhysicalProviderResponseID(authorityState, inv, id) }}
+	authority := modelCompletionAuthority{named: inv.Provider != "" && inv.BindingFingerprint != "", request: model.CloneRequest(inv.Request), plan: inv.SamplingPlan, duplicate: func(id string) bool { return duplicatePhysicalProviderResponseID(state, inv, id) }}
 	response, receiptErr = authority.replay(inv.SamplingPlan.request(inv.Request), response, receiptErr)
 	response, receiptErr = authority.validate(response, receiptErr)
 	rejected := model.IsResponseRejectedError(receiptErr) && response.Usage != nil && model.ValidUsage(response.Usage)
@@ -133,10 +120,7 @@ func (runner *Runner) qualifiedRecoveredModelReceipt(state runState, inv ModelIn
 	return inv, response, nil
 }
 
-// A SharedBudget invocation has one qualification owner: its original
-// reservation. An external receipt can prove Provider evidence while that
-// reservation is still held, but cannot certify its settlement or override
-// its committed rejection. Reads never acquire or alter budget rights.
+// Read the original reservation bound to the admitted physical request.
 func (runner *Runner) originalModelReservation(ctx context.Context, inv ModelInvocation) (budget.Reservation, error) {
 	plan := inv.SamplingPlan
 	if plan == nil || plan.LedgerID == "" || !plan.valid(inv.Request) || runner.boundedBudget == nil {
@@ -163,26 +147,7 @@ func (runner *Runner) originalModelReservation(ctx context.Context, inv ModelInv
 	return actual, nil
 }
 
-func (runner *Runner) recoveryModelReceipt(ctx context.Context, inv ModelInvocation, request model.Request) (model.Response, error) {
-	if inv.SamplingPlan.LedgerID != "" {
-		res, err := runner.originalModelReservation(ctx, inv)
-		if err != nil {
-			return model.Response{}, err
-		}
-		if res.Status == budget.ReservationSettled {
-			return budget.DecodeModelReceipt(res)
-		}
-
-	}
-	if runner.modelOutcomeVerifier == nil {
-		return model.Response{}, ErrModelOutcomeUnknown
-	}
-	return runner.modelOutcomeVerifier.VerifyModelOutcome(ctx, request)
-}
-
-// A recovered or previously committed receipt may only be consumed after
-// its original budget qualifies it. A stricter local rejection (for example
-// a post-settlement projection error) cannot promote the ledger's response.
+// Check that the original Effect was qualified by the same accounting commit.
 func (runner *Runner) requireSettledModelQualification(ctx context.Context, inv ModelInvocation, original model.Response) error {
 	if inv.Status != ModelInvocationCompleted || inv.SamplingPlan == nil || inv.SamplingPlan.LedgerID == "" {
 		return nil
@@ -194,24 +159,18 @@ func (runner *Runner) requireSettledModelQualification(ctx context.Context, inv 
 	if res.Status != budget.ReservationSettled {
 		return errors.Join(ErrModelOutcomeUnknown, budget.ErrWaiting)
 	}
-	response, err := budget.DecodeModelReceipt(res)
+	qualified, err := budget.QualifyModelSettlement(res, original)
 	if err != nil && !model.IsResponseRejectedError(err) {
 		return errors.Join(ErrModelOutcomeUnknown, err)
 	}
-	if model.IsResponseRejectedError(err) {
-		code := model.ClassifiedErrorCode(err)
+	code := ""
+	if err != nil {
+		code = model.ClassifiedErrorCode(err)
 		if code == "" {
 			code = rejectedModelResponseCode
 		}
-		if inv.ErrorCode != code {
-			return errors.Join(ErrModelOutcomeUnknown, ErrInvalidModelResponse)
-		}
 	}
-	if inv.ErrorCode != "" {
-		response = model.BillingOnlyResponse(response)
-	}
-	if !samePersistedModelResponse(original, response) ||
-		inv.ProviderResponseID != strings.TrimSpace(response.ResponseID) {
+	if inv.ErrorCode != code || (code != "" && !samePersistedModelResponse(original, qualified)) {
 		return errors.Join(ErrModelOutcomeUnknown, ErrInvalidModelResponse)
 	}
 	return nil
