@@ -470,19 +470,14 @@ func (runner *Runner) resumeInvocationExecution(
 	if err = runner.requireVerifiedInteractionResponses(ctx, turn.ID, ""); err != nil {
 		return kernel.Snapshot{}, err
 	}
-	if snapshot, managed, managedErr := runner.recoverManagedInvocation(ctx, invocation); managed {
-		return snapshot, managedErr
-	}
+
 	if e := runner.checkNativeTurnBudget(ctx, turn.ID); e != nil {
 		return kernel.Snapshot{}, e
 	}
 	if e := runner.originalNativeCommand(ctx, invocation); e != nil {
 		return kernel.Snapshot{}, e
 	}
-	snap, _, e := runner.observeNativeCommand(ctx, runner.agent, invocation, "resume", nil, func(c context.Context) (kernel.Snapshot, error) {
-		return runner.agent.Resume(c, invocation.ExecutionRefID, expectedRevision)
-	})
-	return snap, e
+	return runner.agent.Resume(ctx, invocation.ExecutionRefID, expectedRevision)
 }
 
 func (runner *Runner) syncChildInvocationSnapshot(

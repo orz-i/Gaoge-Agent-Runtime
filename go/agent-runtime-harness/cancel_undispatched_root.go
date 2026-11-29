@@ -211,7 +211,7 @@ func (runner *Runner) startOriginalRoot(ctx context.Context, inv Invocation, pha
 	} else if !errors.Is(err, kernel.ErrNotFound) {
 		return kernel.Snapshot{}, err
 	}
-	snap, _, err := runner.observeNativeCommand(ctx, runner.agent, inv, phase, nil, physical)
+	snap, err := physical(ctx)
 	return snap, err
 }
 

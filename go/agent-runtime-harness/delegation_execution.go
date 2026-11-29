@@ -339,12 +339,12 @@ func (r *Runner) dispatchNativeHandoff(ctx context.Context, turn Turn, parent ke
 		c := r.handoffs.(*handoff.Coordinator)
 		var snap kernel.Snapshot
 		var outcome agent.PhysicalCallOutcome
-		snap, outcome, startErr = r.observeNativeCommand(withoutContextCheckpoint(ctx), native, child, "start", nil, func(cctx context.Context) (kernel.Snapshot, error) {
+		snap, outcome, startErr = native.ObservePhysicalDispatch(withoutContextCheckpoint(ctx), child.ExecutionRefID, plugin.RunStart, child.ID, func(cctx context.Context) (kernel.Snapshot, error) {
 			return c.StartNative(cctx, r.runtime, native, parent, d, child.Input)
 		})
 		if snap.Run.ID != "" {
 			current, original, err := r.localDelegationObservation(ctx, child.ExecutionRefID)
-			if err != nil || kernel.ManagedDigest(current) != kernel.ManagedDigest(snap) {
+			if err != nil || kernel.Digest(current) != kernel.Digest(snap) {
 				return handoff.Delegation{}, errors.Join(ErrExecutionOutcomeUnknown, startErr, err)
 			}
 			// An original retained grant qualifies only a pending wait, not

@@ -1,0 +1,468 @@
+package runtime_test
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/url"
+	"os"
+	"path/filepath"
+	"sync"
+	"testing"
+	"time"
+
+	postgres "github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-postgres"
+	sqlite "github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-sqlite"
+	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/agent"
+	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
+	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/memory"
+	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/model"
+	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/tools"
+	pgdriver "gorm.io/driver/postgres"
+	"gorm.io/gorm"
+	"gorm.io/gorm/logger"
+)
+
+type nativeModel func(context.Context, model.Request) (model.Response, error)
+
+func (f nativeModel) Generate(c context.Context, r model.Request) (model.Response, error) {
+	return f(c, r)
+}
+
+type nativeCommitFault struct {
+	kernel.Store
+	mu    sync.Mutex
+	phase kernel.EffectPhase
+	after bool
+	fired bool
+}
+
+type nativeClock struct {
+	mu  sync.Mutex
+	now time.Time
+}
+
+func (c *nativeClock) Now() time.Time          { c.mu.Lock(); defer c.mu.Unlock(); return c.now }
+func (c *nativeClock) advance(d time.Duration) { c.mu.Lock(); c.now = c.now.Add(d); c.mu.Unlock() }
+
+func TestNativeOriginalReceiptSurvivesExpiredComputationLease(t *testing.T) {
+	clock := &nativeClock{now: time.Now().UTC()}
+	store := memory.NewStoreWithExecutionClock(clock)
+	rt, e := kernel.New(kernel.Dependencies{Store: store, Clock: clock})
+	if e != nil {
+		t.Fatal(e)
+	}
+	calls := 0
+	r, e := agent.NewRunner(agent.Dependencies{Runtime: rt, Clock: clock, Model: nativeModel(func(context.Context, model.Request) (model.Response, error) {
+		calls++
+		clock.advance(25 * time.Hour)
+		return model.Response{Content: "original after expiry", ResponseID: "original-expired-lease"}, nil
+	})})
+	if e != nil {
+		t.Fatal(e)
+	}
+	_, startErr := r.StartRun(t.Context(), nativeRequest("expired-original"))
+	if startErr == nil {
+		t.Fatal("expired computation lease continued executing")
+	}
+	s, e := rt.Load(t.Context(), "expired-original")
+	if e != nil {
+		t.Fatal(e)
+	}
+	view, e := agent.ViewState(s)
+	if e != nil {
+		t.Fatal(e)
+	}
+	effect, e := store.LoadEffect(t.Context(), view.ModelInvocations[0].ID)
+	if e != nil || effect.Phase != kernel.EffectRecorded {
+		t.Fatalf("original result lost after expiry: %+v %v", effect, e)
+	}
+	fresh, e := agent.NewRunner(agent.Dependencies{Runtime: rt, Clock: clock, Model: nativeModel(func(context.Context, model.Request) (model.Response, error) {
+		t.Error("original result replayed")
+		return model.Response{}, errors.New("forbidden")
+	})})
+	if e != nil {
+		t.Fatal(e)
+	}
+	done, e := fresh.Resume(t.Context(), s.Run.ID, s.Run.Revision)
+	if e != nil || done.Run.Status != kernel.RunStatusCompleted || calls != 1 {
+		t.Fatalf("done=%+v calls=%d err=%v", done.Run, calls, e)
+	}
+}
+
+func (s *nativeCommitFault) Commit(ctx context.Context, id string, rev uint64, m kernel.StoreMutation, a kernel.CommitAuthority) (kernel.Snapshot, bool, error) {
+	s.mu.Lock()
+	fault := false
+	if !s.fired {
+		for _, c := range m.Effects {
+			if c.After.Phase == s.phase {
+				fault = true
+				s.fired = true
+				break
+			}
+		}
+	}
+	s.mu.Unlock()
+	if fault && !s.after {
+		return kernel.Snapshot{}, false, errors.New("native commit rejected before write")
+	}
+	out, revoked, err := s.Store.Commit(ctx, id, rev, m, a)
+	if fault && s.after && err == nil {
+		return out, revoked, errors.New("native commit ACK lost")
+	}
+	return out, revoked, err
+}
+
+func TestNativeEffectCommitBoundaries(t *testing.T) {
+	for _, backend := range []string{"memory", "sqlite", "postgres"} {
+		for _, tc := range []struct {
+			name      string
+			phase     kernel.EffectPhase
+			after     bool
+			calls     int
+			completed bool
+		}{
+			{"admit-before", kernel.EffectPending, false, 0, false},
+			{"admit-ack-lost", kernel.EffectPending, true, 0, false},
+			{"record-before", kernel.EffectRecorded, false, 1, false},
+			{"record-ack-lost", kernel.EffectRecorded, true, 1, true},
+			{"consume-ack-lost", kernel.EffectConsumed, true, 1, true},
+		} {
+			t.Run(backend+"/"+tc.name, func(t *testing.T) {
+				base, reopen := nativeBackend(t, backend)
+				cut := &nativeCommitFault{Store: base, phase: tc.phase, after: tc.after}
+				rt, e := kernel.New(kernel.Dependencies{Store: cut})
+				if e != nil {
+					t.Fatal(e)
+				}
+				calls := 0
+				r, e := agent.NewRunner(agent.Dependencies{Runtime: rt, Model: nativeModel(func(context.Context, model.Request) (model.Response, error) {
+					calls++
+					return model.Response{Content: "original completed response", ResponseID: "original"}, nil
+				})})
+				if e != nil {
+					t.Fatal(e)
+				}
+				_, startErr := r.StartRun(t.Context(), nativeRequest("faulted"))
+				if !cut.fired || calls != tc.calls || (startErr == nil) != tc.completed {
+					t.Fatalf("fired=%v calls=%d error=%v", cut.fired, calls, startErr)
+				}
+				base = reopen()
+				fresh, e := kernel.New(kernel.Dependencies{Store: base})
+				if e != nil {
+					t.Fatal(e)
+				}
+				current, e := fresh.Load(t.Context(), "faulted")
+				if e != nil {
+					t.Fatal(e)
+				}
+				if tc.completed {
+					if current.Run.Status != kernel.RunStatusCompleted {
+						t.Fatalf("lost committed completion: %+v", current.Run)
+					}
+					return
+				}
+				if current.Run.Status != kernel.RunStatusRunning {
+					t.Fatalf("invented terminal outcome: %+v", current.Run)
+				}
+				if tc.name == "admit-before" {
+					if current.Run.Frontier != "" {
+						t.Fatal("pre-write failure left physical effect")
+					}
+					return
+				}
+				if _, e = fresh.Cancel(t.Context(), current.Run.ID, current.Run.Revision, "stop"); !errors.Is(e, kernel.ErrEffectPending) {
+					t.Fatalf("pending effect falsely settled: %v", e)
+				}
+				observer, e := agent.NewRunner(agent.Dependencies{Runtime: fresh, Model: nativeModel(func(context.Context, model.Request) (model.Response, error) {
+					t.Error("pending effect replayed")
+					return model.Response{}, errors.New("forbidden")
+				})})
+				if e != nil {
+					t.Fatal(e)
+				}
+				if _, e = observer.Resume(t.Context(), current.Run.ID, current.Run.Revision); !errors.Is(e, agent.ErrModelOutcomeUnknown) {
+					t.Fatalf("unknown admission/return promoted: %v", e)
+				}
+			})
+		}
+	}
+}
+
+func TestNativeEffectCancellationRaceAndChildren(t *testing.T) {
+	for _, backend := range []string{"memory", "sqlite", "postgres"} {
+		t.Run(backend, func(t *testing.T) {
+			store, _ := nativeBackend(t, backend)
+			rt, e := kernel.New(kernel.Dependencies{Store: store})
+			if e != nil {
+				t.Fatal(e)
+			}
+			entered, release := make(chan struct{}), make(chan struct{})
+			result := make(chan error, 1)
+			r, e := agent.NewRunner(agent.Dependencies{Runtime: rt, Model: nativeModel(func(context.Context, model.Request) (model.Response, error) {
+				close(entered)
+				<-release
+				return model.Response{Content: "original"}, nil
+			})})
+			if e != nil {
+				t.Fatal(e)
+			}
+			go func() { _, e := r.StartRun(t.Context(), nativeRequest("racing")); result <- e }()
+			<-entered
+			current, e := rt.Load(t.Context(), "racing")
+			if e != nil {
+				t.Fatal(e)
+			}
+			_, cancelErr := rt.Cancel(t.Context(), current.Run.ID, current.Run.Revision, "concurrent")
+			close(release)
+			callErr := <-result
+			if !errors.Is(cancelErr, kernel.ErrEffectPending) || callErr != nil {
+				t.Fatalf("cancel=%v original return=%v", cancelErr, callErr)
+			}
+			parent, e := r.PrepareRun(t.Context(), nativeRequest("parent"))
+			if e != nil {
+				t.Fatal(e)
+			}
+			q := nativeRequest("child")
+			q.LogicalParentRunID = parent.Run.ID
+			q.OriginFingerprint = agent.FrozenOriginFingerprint([]byte("original child selection"))
+			child, e := r.PrepareRun(t.Context(), q)
+			if e != nil {
+				t.Fatal(e)
+			}
+			cancelled, e := rt.Cancel(t.Context(), parent.Run.ID, parent.Run.Revision, "whole subtree")
+			if e != nil || cancelled.Run.Status != kernel.RunStatusCancelled {
+				t.Fatalf("parent cancel=%+v %v", cancelled.Run, e)
+			}
+			child, e = rt.Load(t.Context(), child.Run.ID)
+			if e != nil || child.Run.Status != kernel.RunStatusCancelled {
+				t.Fatalf("child cancel=%+v %v", child.Run, e)
+			}
+			remoteParent, e := r.PrepareRun(t.Context(), nativeRequest("remote-parent"))
+			if e != nil {
+				t.Fatal(e)
+			}
+			remote, e := rt.Create(t.Context(), kernel.CreateRequest{ID: "original-remote", Kind: "agent.remote", LogicalParentRunID: remoteParent.Run.ID, Actor: remoteParent.Run.Actor, Thread: remoteParent.Run.Thread, Goal: "external original operation", State: json.RawMessage(`{}`)})
+			if e != nil {
+				t.Fatal(e)
+			}
+			if _, e = rt.Cancel(t.Context(), remoteParent.Run.ID, remoteParent.Run.Revision, "not a remote ACK"); !errors.Is(e, kernel.ErrEffectPending) {
+				t.Fatalf("generic subtree invented protocol receipt: %v", e)
+			}
+			remote, e = rt.Load(t.Context(), remote.Run.ID)
+			if e != nil || remote.Run.Status != kernel.RunStatusRunning {
+				t.Fatalf("remote falsely terminal: %+v %v", remote.Run, e)
+			}
+		})
+	}
+}
+
+func nativeRequest(id string) agent.StartRequest {
+	return agent.StartRequest{ID: id, Actor: kernel.ActorRef{TenantID: "tenant", ActorID: "actor"}, Thread: kernel.ThreadRef{Kind: "test", ID: "thread"}, Goal: "native operation"}
+}
+
+func nativeBackend(t *testing.T, backend string) (kernel.Store, func() kernel.Store) {
+	t.Helper()
+	if backend == "memory" {
+		s := memory.NewStore()
+		return s, func() kernel.Store { return s }
+	}
+	if backend == "sqlite" {
+		dir := t.TempDir()
+		if e := os.Chmod(dir, 0700); e != nil {
+			t.Fatal(e)
+		}
+		path := filepath.Join(dir, "native.sqlite")
+		s, e := sqlite.CreateNew(t.Context(), path)
+		if e != nil {
+			t.Fatal(e)
+		}
+		t.Cleanup(func() { _ = s.Close() })
+		return s, func() kernel.Store {
+			if e := s.Close(); e != nil {
+				t.Fatal(e)
+			}
+			next, e := sqlite.OpenExisting(t.Context(), path)
+			if e != nil {
+				t.Fatal(e)
+			}
+			s = next
+			return next
+		}
+	}
+	dsn := os.Getenv("GAR22_NATIVE_POSTGRES_DSN")
+	if dsn == "" {
+		t.Skip("isolated PostgreSQL DSN not supplied")
+	}
+	u, e := url.Parse(dsn)
+	if e != nil || u.Host != "127.0.0.1:55432" || u.User.Username() != "agent_runtime" || u.Path != "/agent_runtime" {
+		t.Fatal("refuse non-test PostgreSQL DSN")
+	}
+	open := func(dsn string) *gorm.DB {
+		db, e := gorm.Open(pgdriver.Open(dsn), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
+		if e != nil {
+			t.Fatal(e)
+		}
+		conn, e := db.DB()
+		if e != nil {
+			t.Fatal(e)
+		}
+		t.Cleanup(func() { _ = conn.Close() })
+		return db
+	}
+	admin := open(dsn)
+	schema := fmt.Sprintf("gar22_native_%d", time.Now().UnixNano())
+	if e = admin.Exec("CREATE SCHEMA " + schema).Error; e != nil {
+		t.Fatal(e)
+	}
+	t.Cleanup(func() {
+		if e := admin.Exec("DROP SCHEMA " + schema + " CASCADE").Error; e != nil {
+			t.Error(e)
+		}
+	})
+	q := u.Query()
+	q.Set("search_path", schema)
+	u.RawQuery = q.Encode()
+	db := open(u.String())
+	if e = postgres.Migrate(db); e != nil {
+		t.Fatal(e)
+	}
+	return postgres.NewKernelStore(db), func() kernel.Store { return postgres.NewKernelStore(open(u.String())) }
+}
+
+func TestNativeEffectCutover(t *testing.T) {
+	for _, backend := range []string{"memory", "sqlite", "postgres"} {
+		t.Run(backend, func(t *testing.T) {
+			store, reopen := nativeBackend(t, backend)
+			rt, e := kernel.New(kernel.Dependencies{Store: store})
+			if e != nil {
+				t.Fatal(e)
+			}
+			calls := 0
+			r, e := agent.NewRunner(agent.Dependencies{Runtime: rt, Model: nativeModel(func(context.Context, model.Request) (model.Response, error) {
+				calls++
+				return model.Response{Content: "done"}, nil
+			})})
+			if e != nil {
+				t.Fatal(e)
+			}
+			done, e := r.StartRun(t.Context(), nativeRequest("native-complete"))
+			if e != nil {
+				t.Fatal(e)
+			}
+			if done.Run.Status != kernel.RunStatusCompleted || done.Run.Frontier != "" || calls != 1 {
+				t.Fatalf("completion=%+v calls=%d", done.Run, calls)
+			}
+			view, e := agent.ViewState(done)
+			if e != nil || len(view.ModelInvocations) != 1 {
+				t.Fatalf("view=%+v err=%v", view, e)
+			}
+			effect, e := store.LoadEffect(t.Context(), view.ModelInvocations[0].ID)
+			if e != nil || effect.Phase != kernel.EffectConsumed || !json.Valid(effect.Outcome) {
+				t.Fatalf("effect=%+v err=%v", effect, e)
+			}
+			unknownCalls := 0
+			unknown, e := agent.NewRunner(agent.Dependencies{Runtime: rt, Model: nativeModel(func(context.Context, model.Request) (model.Response, error) {
+				unknownCalls++
+				return model.Response{}, errors.New("connection lost after provider admission")
+			})})
+			if e != nil {
+				t.Fatal(e)
+			}
+			pending, startErr := unknown.StartRun(t.Context(), nativeRequest("native-unknown"))
+			if startErr == nil || pending.Run.ID == "" {
+				t.Fatalf("pending=%+v err=%v", pending.Run, startErr)
+			}
+			if _, e = unknown.Resume(t.Context(), pending.Run.ID, pending.Run.Revision); !errors.Is(e, agent.ErrModelOutcomeUnknown) {
+				t.Fatalf("unknown resumed: %v", e)
+			}
+			current, _ := rt.Load(t.Context(), pending.Run.ID)
+			if _, e = rt.Cancel(t.Context(), current.Run.ID, current.Run.Revision, "cancel"); !errors.Is(e, kernel.ErrEffectPending) {
+				t.Fatalf("unknown falsely cancelled: %v", e)
+			}
+			if unknownCalls != 1 {
+				t.Fatalf("unknown effect reissued %d times", unknownCalls)
+			}
+			lease, e := rt.AcquireExecution(t.Context(), kernel.ExecutionAcquireRequest{RunID: current.Run.ID, OwnerID: "foreign-computation", LeaseDuration: time.Minute})
+			if e != nil {
+				t.Fatal(e)
+			}
+			bound, e := rt.WithExecution(lease)
+			if e != nil {
+				t.Fatal(e)
+			}
+			if _, e = bound.Apply(t.Context(), current.Run.ID, current.Run.Revision, kernel.Mutation{Status: current.Run.Status, State: current.State, Checkpoint: current.Checkpoint}); !errors.Is(e, kernel.ErrExecutionRequired) {
+				t.Fatalf("lease alone rewrote native frontier: %v", e)
+			}
+			original, e := store.LoadEffect(t.Context(), current.Run.Frontier)
+			if e != nil {
+				t.Fatal(e)
+			}
+			forged := original
+			forged.Phase = kernel.EffectConsumed
+			forged.Outcome = json.RawMessage(`{"notAnOriginalReceipt":true}`)
+			nextRun := current.Run
+			nextRun.Revision++
+			if _, _, e = store.Commit(t.Context(), current.Run.ID, current.Run.Revision, kernel.StoreMutation{Record: kernel.Record{Run: nextRun, State: current.State, Checkpoint: current.Checkpoint}, Effects: []kernel.EffectChange{{Before: &original, After: forged}}}, kernel.LeaseCommit(lease)); !errors.Is(e, kernel.ErrExecutionRequired) {
+				t.Fatalf("lease forged original receipt: %v", e)
+			}
+			if e = rt.ReleaseExecution(t.Context(), lease); e != nil {
+				t.Fatal(e)
+			}
+			store = reopen()
+			rt, e = kernel.New(kernel.Dependencies{Store: store})
+			if e != nil {
+				t.Fatal(e)
+			}
+			recoverer, e := agent.NewRunner(agent.Dependencies{Runtime: rt, Model: nativeModel(func(context.Context, model.Request) (model.Response, error) {
+				t.Error("recovery redispatched model")
+				return model.Response{}, errors.New("forbidden")
+			}), ModelOutcomeVerifier: agent.ModelOutcomeVerifierFunc(func(_ context.Context, q model.Request) (model.Response, error) {
+				if q.RunID != pending.Run.ID || q.InvocationID == "" {
+					return model.Response{}, errors.New("wrong original request")
+				}
+				return model.Response{Content: "original recovered result", ResponseID: "original-receipt"}, nil
+			})})
+			if e != nil {
+				t.Fatal(e)
+			}
+			repaired, e := recoverer.ReconcileModelOutcome(t.Context(), current.Run.ID, current.Run.Revision)
+			if e != nil {
+				t.Fatal(e)
+			}
+			completed, e := recoverer.Resume(t.Context(), repaired.Run.ID, repaired.Run.Revision)
+			if e != nil || completed.Run.Status != kernel.RunStatusCompleted {
+				t.Fatalf("recovery=%+v err=%v", completed.Run, e)
+			}
+			toolCalls := 0
+			registry, e := tools.NewRegistry([]tools.Registration{{Definition: tools.Definition{Key: "test.finish", Name: "finish", InputSchema: json.RawMessage(`{"type":"object"}`), Terminal: true}, Handler: tools.HandlerFunc(func(_ context.Context, q tools.ExecutionRequest) (tools.ExecutionResult, error) {
+				toolCalls++
+				return tools.ExecutionResult{Content: json.RawMessage(`{"answer":42}`), Receipt: tools.Receipt{ExecutionID: q.Call.ID, Disposition: "committed"}}, nil
+			})}})
+			if e != nil {
+				t.Fatal(e)
+			}
+			toolRunner, e := agent.NewRunner(agent.Dependencies{Runtime: rt, Catalog: registry, Executor: registry, Model: nativeModel(func(context.Context, model.Request) (model.Response, error) {
+				return model.Response{ToolCalls: []tools.Call{{ID: "finish-call", ToolKey: "test.finish", Name: "finish", Arguments: json.RawMessage(`{}`)}}}, nil
+			})})
+			if e != nil {
+				t.Fatal(e)
+			}
+			request := nativeRequest("native-tool")
+			request.ToolKeys = []string{"test.finish"}
+			toolDone, e := toolRunner.StartRun(t.Context(), request)
+			if e != nil || toolDone.Run.Status != kernel.RunStatusCompleted || toolCalls != 1 {
+				t.Fatalf("tool=%+v calls=%d err=%v", toolDone.Run, toolCalls, e)
+			}
+			toolEffect, e := store.LoadEffect(t.Context(), "tool:native-tool:finish-call")
+			if e != nil || toolEffect.Phase != kernel.EffectConsumed {
+				t.Fatalf("tool effect=%+v err=%v", toolEffect, e)
+			}
+			var originalTool struct{ Result tools.ExecutionResult }
+			if json.Unmarshal(toolEffect.Outcome, &originalTool) != nil || originalTool.Result.Receipt.ExecutionID != "finish-call" {
+				t.Fatalf("lost raw original tool outcome: %s", toolEffect.Outcome)
+			}
+		})
+	}
+}

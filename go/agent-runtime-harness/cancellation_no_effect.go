@@ -83,7 +83,7 @@ func (runner *Runner) releaseNoEffectCancellation(
 				return errors.Join(cause, e)
 			}
 			if g.IsOwned() && c.HostCompleted && c.MatchesReturnSnapshot(snap) && found &&
-				b.RequestDigest == kernel.ManagedDigest(tools.ExecutionRequest{RunID: id, Call: call}) &&
+				b.RequestDigest == kernel.Digest(tools.ExecutionRequest{RunID: id, Call: call}) &&
 				b.LedgerID == snap.Run.BudgetScopeID && b.PendingKind == string(tools.PendingExternalResult) {
 				return errors.Join(cause, runner.recordDeferredChildGrantCancellation(recoveryCtx, turn, intent, runID))
 			}

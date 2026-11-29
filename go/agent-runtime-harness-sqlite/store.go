@@ -33,8 +33,7 @@ type TurnConfigQuery = harnessdb.TurnConfigQuery
 type TurnConfigProjection = harnessdb.TurnConfigProjection
 
 var (
-	_ harness.Store                   = (*Store)(nil)
-	_ kernel.ManagedRecoveryHostStore = (*Store)(nil)
+	_ harness.Store = (*Store)(nil)
 )
 
 // CreateNew publishes a fully initialized database without replacing any file.

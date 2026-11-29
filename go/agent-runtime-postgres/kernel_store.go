@@ -270,240 +270,177 @@ func (store *KernelStore) ListEvents(
 	return kernelEventsFrom(records)
 }
 
-// Commit is the single Run/effect/usage mutation transaction.
-func (store *KernelStore) Commit(ctx context.Context, runID string, expectedRevision uint64, mutation kernel.StoreMutation, auth kernel.CommitAuthority) (kernel.Snapshot, bool, error) {
-	lease, guard, recovery := auth.Lease, auth.Control, auth.Recovery
-	if e := auth.Validate(runID, expectedRevision, mutation); e != nil {
-		return kernel.Snapshot{}, false, e
-	}
-	if lease != nil && !pgExecutionLeaseValid(*lease) {
+// Commit owns the locked Run, original operation and usage mutation.
+func (s *KernelStore) Commit(ctx context.Context, id string, rev uint64, m kernel.StoreMutation, a kernel.CommitAuthority) (kernel.Snapshot, bool, error) {
+	if s == nil || s.db == nil || ctx == nil {
 		return kernel.Snapshot{}, false, kernel.ErrInvalidInput
 	}
+	if e := a.Validate(id, rev, m); e != nil {
+		return kernel.Snapshot{}, false, e
+	}
+	var out kernel.Snapshot
 	revoked := false
-
-	if store == nil || store.db == nil || strings.TrimSpace(runID) == "" {
-		return kernel.Snapshot{}, false, kernel.ErrNotFound
-	}
-	p, managed, err := guard.ManagedCancellation(runID, expectedRevision, mutation)
-	if err != nil {
-		return kernel.Snapshot{}, false, err
-	}
-	var updatedModel models.KernelRunRecord
-	if !managed {
-		updatedModel, err = kernelRunRecordFrom(mutation.Record, 0)
-		if err != nil {
-			return kernel.Snapshot{}, false, err
-		}
-	}
-	var snapshot kernel.Snapshot
-	err = store.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		// Parent terminal control and already admitted child effects share the
-		// authoritative parent row lock. A child Approval control must lock its
-		// ancestry first so a concurrent parent Cancel cannot slip past CAS.
-		if mutation.Ledger != nil && lease == nil && guard == nil && recovery == nil && (mutation.Record.Run.ParentRunID == "" || !mutation.PhysicalPermit.IsPresent()) {
-			return kernel.ErrExecutionRequired
-		}
-		if (guard != nil && guard.Kind == kernel.ControlApproval) || (guard == nil && recovery == nil && mutation.Ledger != nil) {
-			var child models.KernelRunRecord
-			if readErr := tx.Where("run_id = ?", runID).First(&child).Error; readErr != nil {
-				return translateKernelError(readErr)
-			}
-			if child.ParentRunID != "" {
-				source, e := kernelSnapshotFrom(tx, child)
-				if e != nil {
-					return e
-				}
-				if _, lockErr := pgValidateLiveRunOwners(ctx, tx, source.Run); lockErr != nil {
-					return lockErr
-				}
-			}
-		}
-		// All writes to a root with an admitted physical segment compete
-		// under this exact Run row lock. No other writer can advance a
-		// revision behind an owned Agent callback, and an authenticated
-		// first-party scoped Runtime may still commit its own segment.
-		lockedRun, lockErr := lockKernelRun(tx, runID)
-		if lockErr != nil {
-			return lockErr
-		}
-		// Native authority is required before evaluating a physical-scope fence.
-		// Control and exact leased writes retain their separate authority paths.
-		if lease == nil && guard == nil && recovery == nil && lockedRun.ExecutionEpoch > 0 {
-			return kernel.ErrExecutionRequired
-		}
-		current, decodeErr := kernelSnapshotFrom(tx, lockedRun)
-		if decodeErr != nil {
-			return decodeErr
-		}
-		var transfer kernel.ManagedTransfer
-		if managed {
-			var replay bool
-			var e error
-			transfer, mutation, replay, e = pgManagedControl(ctx, tx, lockedRun, current, p)
-			if e != nil {
-				return e
-			}
-			if replay {
-				snapshot = current
-				return nil
-			}
-			updatedModel, e = kernelRunRecordFrom(mutation.Record, 0)
-			if e != nil {
-				return e
-			}
-		}
-		if e := pgNativeEntryGate(tx, runID); e != nil {
-			return e
-		}
-		if recovery != nil {
-			g, p := recovery.Grant, recovery.Permit
-			row, e := pgLoadOwnedPhysicalGrant(tx, g)
-			if errors.Is(e, kernel.ErrNotFound) {
-				return kernel.ErrExecutionConflict
-			}
-			if e != nil {
-				return e
-			}
-			if e = kernel.ValidateOwnedPhysicalRecovery(g, current, pgManagedLease(lockedRun), expectedRevision, mutation, p, pgCallbackCompletion(row), 0); e != nil {
-				return e
-			}
-		}
-		accounting := sqlledger.Store{DB: tx.Statement.ConnPool, Lock: tx.Name() == "postgres"}
-		ledger, e := kernel.PlanRunBudgetMutation(ctx, accounting, current.Run, mutation, guard != nil)
+	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		initial, e := (&KernelStore{db: tx}).Load(ctx, id)
 		if e != nil {
 			return e
 		}
-		if e = accounting.Apply(ctx, runID, ledger); e != nil {
+		if _, e = pgValidateLiveRunOwners(ctx, tx, initial.Run); e != nil && !a.ReceiptOnly() && (a.Control == nil || a.Control.Kind != kernel.ControlCancel && a.Control.Kind != kernel.ControlDeadline) {
 			return e
 		}
-		var active []models.KernelEffectRecord
-		if queryErr := pgActiveEffects(tx).Where(activeEffectScope, runID, runID).Find(&active).Error; queryErr != nil {
-			return translateKernelError(queryErr)
+		row, e := lockKernelRun(tx, id)
+		if e != nil {
+			return e
 		}
-		// A native waiting owner cannot bypass approval through ordinary Apply.
-		// Preserve Memory's authority precedence before checking the gate.
-		if lease != nil && guard == nil && current.Run.Status == kernel.RunStatusWaitingInput {
-			for _, row := range active {
-				original := pgPhysicalGrant(row)
-				if original.ChildRunID == runID && original.IsOwned() && !original.MatchesExecution(*lease) {
-					return kernel.ErrExecutionConflict
-				}
+		current, e := kernelSnapshotFrom(tx, row)
+		if e != nil {
+			return e
+		}
+		if current.Run.Revision != rev {
+			return kernel.ErrConflict
+		}
+		if e = kernel.ValidateEffectCommit(current, m, a); e != nil {
+			return e
+		}
+		now, e := pgStoreNow(tx)
+		if e != nil {
+			return e
+		}
+		if a.Control != nil {
+			if e = kernel.ValidateControl(current, *a.Control, m, now); e != nil {
+				return e
 			}
-			if lockedRun.ExecutionQuarantineRevision != 0 {
-				return kernel.ErrExecutionQuarantined
-			}
-			now, clockErr := pgStoreNow(tx)
-			if clockErr != nil {
-				return clockErr
-			}
-			if !pgLeaseMatches(lockedRun, *lease, now) {
+			if row.ExecutionEpoch == math.MaxInt64 {
 				return kernel.ErrExecutionConflict
 			}
-			return kernel.ErrExecutionRequired
+			revoked = row.ExecutionEpoch > 0
+		} else if !a.ReceiptOnly() {
+			if a.Lease == nil {
+				if row.ExecutionEpoch > 0 || m.Ledger != nil || len(m.Effects) > 0 {
+					return kernel.ErrExecutionRequired
+				}
+			} else if !pgLeaseMatches(row, *a.Lease, now) {
+				return kernel.ErrExecutionConflict
+			}
+			if row.ExecutionQuarantineRevision != 0 {
+				return kernel.ErrExecutionQuarantined
+			}
+			if current.Run.Status != kernel.RunStatusRunning {
+				return kernel.ErrExecutionRequired
+			}
 		}
-		if recovery != nil && len(active) != 1 {
-			return kernel.ErrChildExecutionBusy
+		var rows []models.KernelEffectRecord
+		if e = tx.Where("run_id = ?", id).Find(&rows).Error; e != nil {
+			return e
 		}
-		var approvalLease *kernel.ExecutionLease
-		rootGrantFound := false
-		for _, record := range active {
-			if record.ChildRunID == runID {
-				rootGrantFound = true
-				original := pgPhysicalGrant(record)
-				if recovery != nil {
-					if original != recovery.Grant {
-						return kernel.ErrExecutionConflict
-					}
-					continue
-				}
-				if original.IsOwned() {
-					if guard != nil {
-						originalLease, ok := mutation.PhysicalPermit.ExecutionLease()
-						now, timeErr := pgStoreNow(tx)
-						if timeErr != nil {
-							return timeErr
-						}
-						if guard.Kind != kernel.ControlApproval || !ok || !original.MatchesExecution(originalLease) || !pgLeaseMatches(lockedRun, originalLease, now) {
-							return kernel.ErrChildExecutionBusy
-						}
-						approvalLease = &originalLease
-					} else if lease == nil || !original.MatchesExecution(*lease) {
-						return kernel.ErrChildExecutionBusy
-					}
-				}
-				if !mutation.PhysicalPermit.Matches(original, current) {
-					return kernel.ErrChildExecutionBusy
-				}
+		effects := map[string]kernel.Effect{}
+		for _, r := range rows {
+			v := pgEffect(r)
+			effects[v.ID] = v
+		}
+		seen := map[string]bool{}
+		for _, c := range m.Effects {
+			if seen[c.After.ID] {
+				return kernel.ErrInvalidInput
+			}
+			seen[c.After.ID] = true
+			var old *kernel.Effect
+			if v, ok := effects[c.After.ID]; ok {
+				old = &v
 			} else {
+				var n int64
+				if e = tx.Model(&models.KernelEffectRecord{}).Where("id = ?", c.After.ID).Count(&n).Error; e != nil {
+					return e
+				}
+				if n != 0 {
+					return kernel.ErrConflict
+				}
+			}
+			if e = kernel.PlanEffect(old, c, id, a.ReceiptOnly()); e != nil {
+				return e
+			}
+			effects[c.After.ID] = c.After
+		}
+		if e = kernel.ValidateEffectFrontier(m.Record.Run, effects); e != nil {
+			return e
+		}
+		if kernelTerminal(m.Record.Run.Status) {
+			var count int64
+			if e = tx.Model(&models.KernelRunRecord{}).Where("(parent_run_id = ? OR logical_parent_run_id = ?) AND status NOT IN ?", id, id, []string{"completed", "failed", "cancelled"}).Count(&count).Error; e != nil {
+				return e
+			}
+			if count != 0 {
 				return kernel.ErrChildExecutionBusy
 			}
 		}
-		if !rootGrantFound && mutation.PhysicalPermit.IsPresent() {
-			return kernel.ErrExecutionConflict
-		}
-		if guard != nil {
-			persisted, lockErr := lockKernelRun(tx, runID)
-			if lockErr != nil {
-				return lockErr
-			}
-			if persisted.Revision != expectedRevision {
-				return kernel.ErrConflict
-			}
-			current, decodeErr := kernelSnapshotFrom(tx, persisted)
-			if decodeErr != nil {
-				return decodeErr
-			}
-			now, timeErr := pgStoreNow(tx)
-			if timeErr != nil {
-				return timeErr
-			}
-			if validationErr := kernel.ValidateControl(current, *guard, mutation, now); validationErr != nil {
-				return validationErr
-			}
-			if persisted.ExecutionQuarantineRevision != 0 && mutation.Record.Run.Status == kernel.RunStatusRunning {
-				return kernel.ErrExecutionQuarantined
-			}
-			if persisted.ExecutionEpoch == math.MaxInt64 {
-				return kernel.ErrExecutionConflict
-			}
-			revoked = persisted.ExecutionEpoch > 0 && approvalLease == nil
-		}
-		var applyErr error
-		effectiveLease := lease
-		if approvalLease != nil {
-			effectiveLease = approvalLease
-		}
-		managedPoint, managedErr := pgManagedMutation(tx, current, mutation, effectiveLease)
-		if managedErr != nil {
-			return managedErr
-		}
-		_, manifest, e := statehistory.OpenPhysical(json.RawMessage(lockedRun.StateJSON))
+		accounting := sqlledger.Store{DB: tx.Statement.ConnPool, Lock: tx.Name() == "postgres"}
+		ledger, e := kernel.PlanRunBudgetMutation(ctx, accounting, current.Run, m, a.Control != nil)
 		if e != nil {
 			return e
 		}
-		plan := statehistory.Prepare(string(mutation.Record.Run.Kind), current.State, mutation.Record.State, manifest, mutation.Record.Run.Revision)
-		updatedModel.StateJSON = string(plan.Physical())
-		snapshot, applyErr = store.applyKernelMutation(tx, runID, expectedRevision, updatedModel, plan, mutation, effectiveLease, guard != nil && approvalLease == nil, recovery != nil, approvalLease != nil)
-		if applyErr != nil {
-			return applyErr
+		if e = accounting.Apply(ctx, id, ledger); e != nil {
+			return e
 		}
-		if managed {
-			transfer.ResultDigest = kernel.ManagedDigest(snapshot)
-			return pgSaveManaged(tx, transfer)
+		for _, c := range m.Effects {
+			v := models.KernelEffectRecord{ID: c.After.ID, RunID: id, Kind: c.After.Kind, Phase: string(c.After.Phase), InputJSON: string(c.After.Input), OutcomeJSON: string(c.After.Outcome)}
+			if c.Before == nil {
+				e = tx.Create(&v).Error
+			} else {
+				e = tx.Model(&models.KernelEffectRecord{}).Where("id = ? AND run_id = ? AND phase = ?", v.ID, id, string(c.Before.Phase)).Updates(map[string]any{"phase": v.Phase, "outcome_json": v.OutcomeJSON}).Error
+			}
+			if e != nil {
+				return translateKernelError(e)
+			}
 		}
-		if managedPoint != nil {
-			// PostgreSQL may represent timestamps at a different precision than
-			// the Feature proposal. Bind the full actual same-transaction row,
-			// including EventHead; do not truncate or weaken source comparison.
-			managedPoint.Source = snapshot
-			return pgSaveManaged(tx, kernel.ManagedInitialTransfer(*managedPoint))
+		updated, e := kernelRunRecordFrom(m.Record, 0)
+		if e != nil {
+			return e
 		}
-		return nil
+		_, manifest, e := statehistory.OpenPhysical(json.RawMessage(row.StateJSON))
+		if e != nil {
+			return e
+		}
+		plan := statehistory.Prepare(string(current.Run.Kind), current.State, m.Record.State, manifest, m.Record.Run.Revision)
+		updated.StateJSON = string(plan.Physical())
+		out, e = s.applyKernelMutation(tx, id, rev, updated, plan, m, a.Lease, a.Control != nil, a.ReceiptOnly(), false)
+		return e
 	})
-	if err != nil {
-		return kernel.Snapshot{}, false, err
+	return out, revoked, err
+}
+
+func pgEffect(v models.KernelEffectRecord) kernel.Effect {
+	return kernel.Effect{ID: v.ID, RunID: v.RunID, Kind: v.Kind, Phase: kernel.EffectPhase(v.Phase), Input: json.RawMessage(v.InputJSON), Outcome: json.RawMessage(v.OutcomeJSON)}
+}
+func (s *KernelStore) LoadEffect(ctx context.Context, id string) (kernel.Effect, error) {
+	var row models.KernelEffectRecord
+	e := s.db.WithContext(ctx).Where("id = ?", id).First(&row).Error
+	return pgEffect(row), translateKernelError(e)
+}
+func kernelTerminal(v kernel.RunStatus) bool {
+	return v == kernel.RunStatusCompleted || v == kernel.RunStatusFailed || v == kernel.RunStatusCancelled
+}
+func (s *KernelStore) ListChildren(ctx context.Context, id string) ([]kernel.Snapshot, error) {
+	var rows []models.KernelRunRecord
+	e := s.db.WithContext(ctx).Where("parent_run_id = ? OR logical_parent_run_id = ?", id, id).Order("run_id").Find(&rows).Error
+	if e != nil {
+		return nil, e
 	}
-	return snapshot, revoked, nil
+	var out []kernel.Snapshot
+	for _, r := range rows {
+		v, e := kernelSnapshotFrom(s.db.WithContext(ctx), r)
+		if e != nil {
+			return nil, e
+		}
+		out = append(out, v)
+	}
+	return out, nil
+}
+func pgExecutionLease(r models.KernelRunRecord) kernel.ExecutionLease {
+	l := kernel.ExecutionLease{RunID: r.RunID, OwnerID: r.ExecutionOwner, LeaseID: r.ExecutionLeaseID, Epoch: r.ExecutionEpoch}
+	if r.ExecutionExpiresAt != nil {
+		l.ExpiresAt = *r.ExecutionExpiresAt
+	}
+	return l
 }
 
 // ClaimTransitions leases committed transitions to one projector. PostgreSQL
@@ -648,7 +585,7 @@ func kernelRunRecordFrom(record kernel.Record, lastEventSeq int64) (models.Kerne
 		return models.KernelRunRecord{}, errKernelStateJSON
 	}
 	return models.KernelRunRecord{
-		RunID: record.Run.ID, RequestID: record.Run.RequestID, ParentRunID: record.Run.ParentRunID, BudgetScopeID: record.Run.BudgetScopeID, LogicalParentRunID: record.Run.LogicalParentRunID, Kind: string(record.Run.Kind),
+		Frontier: record.Run.Frontier, RunID: record.Run.ID, RequestID: record.Run.RequestID, ParentRunID: record.Run.ParentRunID, BudgetScopeID: record.Run.BudgetScopeID, LogicalParentRunID: record.Run.LogicalParentRunID, Kind: string(record.Run.Kind),
 		TenantID: record.Run.Actor.TenantID, ActorID: record.Run.Actor.ActorID,
 		ThreadKind: record.Run.Thread.Kind, ThreadID: record.Run.Thread.ID,
 		Goal: record.Run.Goal, Status: string(record.Run.Status), Revision: record.Run.Revision,
@@ -661,7 +598,7 @@ func kernelRunRecordFrom(record kernel.Record, lastEventSeq int64) (models.Kerne
 
 func kernelRunUpdates(record models.KernelRunRecord, eventCount int) map[string]interface{} {
 	return map[string]interface{}{
-		"request_id": record.RequestID, "parent_run_id": record.ParentRunID, "kind": record.Kind,
+		"frontier": record.Frontier, "request_id": record.RequestID, "parent_run_id": record.ParentRunID, "kind": record.Kind,
 		kernelColumnTenantID: record.TenantID, "actor_id": record.ActorID,
 		"thread_kind": record.ThreadKind, "thread_id": record.ThreadID,
 		"goal": record.Goal, kernelColumnStatus: record.Status, kernelColumnRevision: record.Revision,
@@ -794,7 +731,7 @@ func kernelSnapshotFrom(db *gorm.DB, runRecord models.KernelRunRecord) (kernel.S
 
 	snapshot := kernel.Snapshot{
 		Run: kernel.Run{
-			ID: runRecord.RunID, Kind: kernel.RunKind(runRecord.Kind),
+			Frontier: runRecord.Frontier, ID: runRecord.RunID, Kind: kernel.RunKind(runRecord.Kind),
 			Actor:     kernel.ActorRef{TenantID: runRecord.TenantID, ActorID: runRecord.ActorID},
 			Thread:    kernel.ThreadRef{Kind: runRecord.ThreadKind, ID: runRecord.ThreadID},
 			RequestID: runRecord.RequestID, ParentRunID: runRecord.ParentRunID, BudgetScopeID: runRecord.BudgetScopeID, LogicalParentRunID: runRecord.LogicalParentRunID, Goal: runRecord.Goal,

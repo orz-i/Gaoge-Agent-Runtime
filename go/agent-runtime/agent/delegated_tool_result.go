@@ -165,8 +165,7 @@ func (a *approvedToolCalls) allBound() bool {
 // cancellation, retry, retirement or another dispatch.
 func (r *Runner) VerifyDeferredToolResults(ctx context.Context, rt *kernel.Runtime, child kernel.Snapshot) bool {
 	if r == nil || rt == nil || r.runtime != rt || r.delegatedToolResults == nil ||
-		child.Run.Status != kernel.RunStatusCompleted || !TerminalPhysicalEffectsSettled(child) ||
-		rt.VerifyExecutionCustody(ctx, child, kernel.CustodyCompletedTool) != nil {
+		child.Run.Status != kernel.RunStatusCompleted || !TerminalPhysicalEffectsSettled(child) {
 		return false
 	}
 	state, err := decodeState(child.State)
@@ -191,7 +190,7 @@ func (r *Runner) verifyToolHistory(ctx context.Context, runID string, state runS
 			qualified, ok := qualifiedOwnerToolReceipt(receipt.Call, result, receipt.ApprovalDigest)
 			return ok && qualified.ResultDigest == receipt.ResultDigest
 		}
-		return kernel.ManagedDigest(result) == receipt.ResultDigest
+		return kernel.Digest(result) == receipt.ResultDigest
 	}
 	for _, receipt := range state.DelegatedToolReceipts {
 		if !verify(receipt) {

@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/internal/callbackscope"
-	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/internal/featurecontrol"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
 )
 
@@ -141,358 +140,42 @@ func knownPhysicalSettlement(state runState, borrowed bool) bool {
 	return true
 }
 
-// withNativeSegment selects only the original native ownership constraint;
-// all first-party execution enters the same callback lifecycle.
-func (runner *Runner) withNativeSegment(ctx context.Context, snapshot kernel.Snapshot, operation string, execute func(context.Context, *Runner, kernel.Snapshot) (kernel.Snapshot, error)) (kernel.Snapshot, error) {
-	rt := runner.runtime
-	parented := snapshot.Run.ParentRunID != ""
-	if parented {
-		rt = rt.WithoutPhysicalGrant()
-	}
-	if !parented {
-		if _, err := rt.LookupChildExecution(ctx, snapshot.Run.ID); err == nil {
-			return snapshot, ErrRootOutcomeUnknown
-		} else if !errors.Is(err, kernel.ErrNotFound) {
-			return snapshot, err
-		}
-	}
+// withNativeSegment leases computation only. Actual provider/tool admissions
+// and original results commit with the Run, independently of callback return.
+func (r *Runner) withNativeSegment(ctx context.Context, current kernel.Snapshot, operation string, next func(context.Context, *Runner, kernel.Snapshot) (kernel.Snapshot, error)) (kernel.Snapshot, error) {
+	rt := r.runtime
 	lease, external := rt.BoundExecutionLease()
-	dispatchID := runner.originalPhysicalDispatch(ctx, snapshot.Run.ID, operation)
-	var q kernel.ExecutionAcquireRequest
-	if parented {
-		dispatchID = ""
-	}
-	if external && lease.RunID != snapshot.Run.ID {
-		return snapshot, kernel.ErrExecutionConflict
+	if external && lease.RunID != current.Run.ID {
+		return current, kernel.ErrExecutionConflict
 	}
 	if !external {
-		q = kernel.ExecutionAcquireRequest{RunID: snapshot.Run.ID, OwnerID: runner.runExecution.OwnerID, LeaseDuration: runner.runExecution.LeaseDuration}
-	}
-	subject := kernel.PhysicalAdmissionSubject(q, lease, operation, dispatchID)
-	proof := featurecontrol.Seal(snapshot.Run.ID, snapshot.Run.Revision, "agent_owned_physical_admission", subject, snapshot.State, snapshot)
-	scopedRT, admitted, err := rt.AdmitPhysicalExecution(ctx, snapshot, q, proof, operation, dispatchID)
-	if err != nil {
-		if errors.Is(err, kernel.ErrPhysicalAdmissionCommitUnknown) {
-			err = errors.Join(ErrRootOutcomeUnknown, err)
-		}
-		return snapshot, err
-	}
-	return runner.executeNativeSegment(ctx, snapshot, scopedRT, admitted.Grant, &admitted.Lease, external, admitted.Grant.AdmissionOperation, admitted.Grant.AdmissionSourceHash, execute)
-}
-
-func (runner *Runner) executeNativeSegment(ctx context.Context, current kernel.Snapshot, scopedRT *kernel.Runtime, grant kernel.ChildExecutionGrant, lease *kernel.ExecutionLease, external bool, operation, sourceHash string, execute func(context.Context, *Runner, kernel.Snapshot) (kernel.Snapshot, error)) (kernel.Snapshot, error) {
-	scoped := *runner
-	scoped.runtime = scopedRT
-	scoped.activeRunLease = lease
-	scoped.activePhysicalGrant = &grant
-	scoped.rootCallbacks = &rootCallbackState{}
-	scoped.externalRunLease = external
-	parented := current.Run.ParentRunID != ""
-	lifecycle := callbackscope.New(callbackscope.Binding{RunID: grant.ChildRunID, GrantID: grant.ID, OwnerID: grant.ExecutionOwnerID, LeaseID: grant.ExecutionLeaseID, Epoch: grant.ExecutionEpoch, SourceHash: sourceHash, Operation: operation}, runner.boundedCallbacks)
-	defer lifecycle.Close()
-	var toolFrame *originalToolFrame
-	if !parented && (operation == "resume" || operation == "start" || operation == "approval" || operation == "managed_resume") {
-		toolFrame = &originalToolFrame{runID: grant.ChildRunID}
-	}
-	result, callErr := execute(callbackscope.BindRootToolFrame(callbackscope.Bind(ctx, lifecycle), toolFrame), &scoped, current)
-	if !scoped.rootCallbacks.entered.Load() {
-		// All first-party entry closures reach invokeNativeRun before any
-		// effect-capable callback. A prelude or entry denial is not a return.
-		if callErr == nil {
-			callErr = kernel.ErrExecutionConflict
-		}
-		return current, runner.retireUnenteredOwnedRoot(ctx, scopedRT, grant, current, external, callErr)
-	}
-	hostComplete := lifecycle.Complete() && !scoped.rootCallbacks.unknown.Load()
-	unknown := ErrRootOutcomeUnknown
-	if parented {
-		unknown = kernel.ErrChildExecutionBusy
-	}
-	if parented && !hostComplete {
-		return result, errors.Join(callErr, unknown)
-	}
-	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
-	defer cancel()
-	latest, loadErr := scopedRT.Load(cleanup, current.Run.ID)
-	if loadErr != nil {
-		return result, errors.Join(callErr, unknown, loadErr)
-	}
-	state, stateErr := decodeState(latest.State)
-	hostComplete = hostComplete && stateErr == nil && (state.ToolAdmission == nil || state.ToolAdmission.Phase != toolAdmissionEvaluating)
-	settled := hostComplete && knownPhysicalSettlement(state, parented)
-	outcome := kernel.PhysicalCallbackOutcome{HostCompleted: hostComplete}
-	var scopedReturn, pending, returnedCall bool
-	if parented {
-		if !settled || (callErr != nil && !scoped.rootCallbacks.knownReturn.Load().matches(result, latest, callErr)) {
-			return result, errors.Join(callErr, unknown)
-		}
-		outcome.LeaseOwned = !external
-	} else {
-		outcome.LeaseOwned = !external
-		pendingCall, hasPending, _ := FrozenPendingDispatch(latest)
-		pending = hasPending
-		allApproved := false
-		if hostComplete {
-			// Approval is captured at the actual Call return, not inferred
-			// from a later wait representation or an observer's composition.
-			bindings, approved, evidenceErr := toolFrame.outstanding(latest, &scoped.rootCallbacks.toolApprovals)
-			if evidenceErr != nil {
-				return latest, errors.Join(callErr, ErrRootOutcomeUnknown, evidenceErr)
-			}
-			outcome.ToolReturns = bindings
-			allApproved = approved
-			if b, found, _ := bindings.Find(pendingCall.ID); pending && found && (b.ReceiptDigest != "" || b.Unsent) {
-				returnedCall = true
-			}
-		}
-		// Control custody describes the actual whole executing callback. Original
-		// outstanding approval evidence is sealed independently of the business CAS.
-		// Qualification is about the actual returned execution, not whether
-		// the Runner has an input source configured. A logical child with no
-		// input binding has not entered that Host boundary. A Run that did
-		// read the Host source still receives no deferred-control shortcut.
-		scopedReturn = hostComplete && runner.scopedRootCallbacks &&
-			!scoped.rootCallbacks.inputReadEntered.Load() && !scoped.rootCallbacks.summaryPhaseEntered.Load()
-		if hostComplete && grant.AdmissionOperation == "prepare" && runner.trustedDeferredPreparedControl {
-			outcome.ControlCustody = kernel.OwnedCustodyPrepared
-		} else if scopedReturn && !scoped.rootCallbacks.approvalPolicyEntered.Load() {
-			outcome.ControlCustody = kernel.OwnedCustodyScoped
-		} else if scopedReturn && (settled || allApproved) && scoped.rootCallbacks.toolApprovals.allBound() {
-			outcome.ControlCustody = kernel.OwnedToolResultReturn
-			if runner.boundedApproval {
-				outcome.ControlCustody = kernel.OwnedBoundedApprovalReturn
-			}
-		}
-	}
-	completion, retired, err := recordPhysicalReturn(cleanup, scopedRT, grant, latest, outcome, settled)
-	observed := latest
-	if parented {
-		observed = result
-	}
-	if err != nil {
-		return observed, errors.Join(callErr, unknown, err)
-	}
-	if !settled {
-		if scopedReturn && pending && (runner.toolOutcomeVerifier != nil || returnedCall) {
-			recordPhysicalObservation(ctx, latest.Run.ID, PhysicalCallDurableYield)
-		}
-		if callErr == nil && hostComplete && (state.ToolDispatchID != "" || state.deferredToolCount() != 0) {
-			recordPhysicalObservation(ctx, latest.Run.ID, PhysicalCallDurableYield)
-			return latest, nil
-		}
-		return latest, errors.Join(callErr, unknown)
-	}
-	if !retired {
-		if err = finishPhysicalReturn(cleanup, scopedRT, grant, latest, &completion); err != nil {
-			return observed, errors.Join(callErr, unknown, err)
-		}
-	}
-	recordPhysicalObservation(ctx, latest.Run.ID, PhysicalCallSettled)
-	return observed, callErr
-}
-
-// retireUnenteredOwnedRoot is reached ONLY by the acknowledged original
-// invocation before execute is called. The unchanged frozen source is sealed
-// as no-entry, not as a returned Host callback or Tool receipt. Managed
-// successors must keep their separate selection/closure protocol; never
-// manufacture a managed closure for an unentered managed continuation.
-func (runner *Runner) retireUnenteredOwnedRoot(ctx context.Context, rt *kernel.Runtime, g kernel.ChildExecutionGrant, source kernel.Snapshot, external bool, cause error) error {
-	if g.AdmissionOperation == "managed_resume" {
-		return errors.Join(cause, ErrRootOutcomeUnknown)
-	}
-	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
-	defer cancel()
-	outcome := kernel.PhysicalCallbackOutcome{LeaseOwned: !external, ControlCustody: kernel.OwnedCustodyNotEntered}
-	completion, retired, err := recordPhysicalReturn(cleanup, rt, g, source, outcome, true)
-	if err != nil {
-		return errors.Join(cause, ErrRootOutcomeUnknown, err)
-	}
-	if !retired {
-		if err := finishPhysicalReturn(cleanup, rt, g, source, &completion); err != nil {
-			return errors.Join(cause, ErrRootOutcomeUnknown, err)
-		}
-	}
-	recordPhysicalObservation(ctx, g.ChildRunID, PhysicalCallNotEntered)
-	return cause
-}
-
-// Record the exact original return before Finish. Both callback and no-entry
-// retirement recover a lost write ACK only from the same immutable completion.
-func recordPhysicalReturn(ctx context.Context, rt *kernel.Runtime, g kernel.ChildExecutionGrant, s kernel.Snapshot, o kernel.PhysicalCallbackOutcome, settled bool) (kernel.PhysicalCallbackCompletion, bool, error) {
-	domain := "agent_physical_callback_return"
-	if o.ControlCustody == kernel.OwnedCustodyNotEntered {
-		domain = "agent_owned_callback_not_entered"
-	}
-	payload := kernel.PhysicalCallbackReturnPayload(s, o)
-	proof := featurecontrol.Seal(s.Run.ID, s.Run.Revision, domain, g.ID, payload, nil)
-	c := kernel.PhysicalCallbackCompletion{GrantID: g.ID, ReturnRevision: s.Run.Revision, ReturnSourceHash: kernel.ManagedDigest(payload), HostCompleted: o.HostCompleted, LeaseOwned: o.LeaseOwned, ControlCustody: o.ControlCustody, ToolReturns: o.ToolReturns}
-	if err := rt.RecordPhysicalCallbackReturn(ctx, g, s.Run.Revision, o, proof); err != nil {
-		if settled {
-			if found, ackErr := observeExactOwnedRetirement(ctx, rt, g, s, &c); found {
-				if ackErr != nil {
-					return c, false, errors.Join(err, ackErr)
-				}
-				return c, true, nil
-			}
-		}
-		stored, lookupErr := rt.LookupPhysicalCallbackReturn(ctx, g)
-		if lookupErr != nil || stored != c {
-			return c, false, errors.Join(err, lookupErr)
-		}
-	}
-	return c, false, nil
-}
-
-// ReconcilePhysicalExecution consumes the original physical return after its
-// obligations have settled. The persisted Run selects its ownership constraint;
-// no caller-selected mode, clean snapshot, or expired lease proves a return.
-// This receipt-only operation never dispatches Models, Tools or child Runs.
-func (runner *Runner) ReconcilePhysicalExecution(ctx context.Context, runID string) error {
-	if runner == nil || runner.runtime == nil {
-		return ErrInvalidRequest
-	}
-	snapshot, err := runner.runtime.Load(ctx, runID)
-	if err != nil {
-		return err
-	}
-	if snapshot.Run.Kind != RunKind {
-		return ErrInvalidRequest
-	}
-
-	grant, completion, err := runner.originalRootReturn(ctx, snapshot)
-	if err != nil {
-		return err
-	}
-	if snapshot.Run.ParentRunID == "" {
-		return runner.reconcileRootRetirement(ctx, snapshot, grant, completion)
-	}
-	if !knownAgentPhysicalSettlement(snapshot) && (completion == nil || !completion.NotEntered()) {
-		return kernel.ErrChildExecutionBusy
-	}
-	if completion == nil {
-		return errors.Join(kernel.ErrChildExecutionBusy, kernel.ErrExecutionConflict)
-	}
-	if err := finishPhysicalReturn(ctx, runner.runtime, grant, snapshot, completion); err != nil {
-		return errors.Join(kernel.ErrChildExecutionBusy, err)
-	}
-	return nil
-}
-
-// Select the actual active original return or the exact finished receipt at
-// the current epoch and source. An absent Grant alone is not completion.
-func (runner *Runner) originalRootReturn(ctx context.Context, snapshot kernel.Snapshot) (kernel.ChildExecutionGrant, *kernel.PhysicalCallbackCompletion, error) {
-	grant, err := runner.runtime.LookupChildExecution(ctx, snapshot.Run.ID)
-	if errors.Is(err, kernel.ErrNotFound) {
-		receipt, lookupErr := runner.runtime.LookupOwnedRetirementForRun(ctx, snapshot.Run.ID)
-		if lookupErr != nil {
-			return grant, nil, lookupErr
-		}
-		if kernel.ManagedDigest(receipt.Evidence.Snapshot) != kernel.ManagedDigest(snapshot) ||
-			(!receipt.Evidence.Completion.HostCompleted && !receipt.Evidence.Completion.MatchesNotEnteredSnapshot(receipt.Evidence.Grant, snapshot)) ||
-			receipt.Evidence.Completion.GrantID == "" {
-			return grant, nil, ErrRootOutcomeUnknown
-		}
-		return receipt.Evidence.Grant, &receipt.Evidence.Completion, nil
-	}
-	if err != nil {
-		return grant, nil, err
-	}
-	if !grant.IsOwned() || grant.ExecutionLeaseID == "" || grant.ChildRunID != snapshot.Run.ID {
-		return grant, nil, ErrRootOutcomeUnknown
-	}
-	completion, completionErr := runner.runtime.LookupPhysicalCallbackReturn(ctx, grant)
-	if errors.Is(completionErr, kernel.ErrNotFound) {
-		return grant, nil, nil
-	}
-	if completionErr != nil {
-		return grant, nil, completionErr
-	}
-	if completion.MatchesNotEnteredSnapshot(grant, snapshot) {
-		return grant, &completion, nil
-	}
-	if !completion.HostCompleted || completion.GrantID != grant.ID || completion.ReturnRevision < grant.ExpectedRevision || completion.ReturnRevision > snapshot.Run.Revision {
-		return grant, nil, ErrRootOutcomeUnknown
-	}
-	return grant, &completion, nil
-}
-
-// Every receipt-only consumer uses the same original grant and exact
-// settlement source for Finish. Re-resolving by RunID here
-// could select a successor grant admitted after a concurrent retirement.
-func (runner *Runner) reconcileRootRetirement(ctx context.Context, snapshot kernel.Snapshot, grant kernel.ChildExecutionGrant, completion *kernel.PhysicalCallbackCompletion) error {
-	if completion != nil && completion.NotEntered() {
-		if !completion.MatchesNotEnteredSnapshot(grant, snapshot) {
-			return ErrRootOutcomeUnknown
-		}
-		return finishPhysicalReturn(ctx, runner.runtime, grant, snapshot, completion)
-	}
-	if !grant.IsOwned() || grant.ChildRunID != snapshot.Run.ID || !knownRootPhysicalSettlement(snapshot) ||
-		(completion != nil && (!completion.HostCompleted || completion.GrantID != grant.ID)) {
-		return ErrRootOutcomeUnknown
-	}
-	if err := runner.requireRootModelQualification(ctx, snapshot); err != nil {
-		return err
-	}
-	if err := finishPhysicalReturn(ctx, runner.runtime, grant, snapshot, completion); err != nil {
-		return errors.Join(ErrRootOutcomeUnknown, err)
-	}
-	return nil
-}
-
-func (runner *Runner) requireRootModelQualification(ctx context.Context, snapshot kernel.Snapshot) error {
-	state, err := decodeState(snapshot.State)
-	if err != nil {
-		return err
-	}
-	if inv, ok := activeModelInvocation(state); ok {
-		return runner.requireSettledModelQualification(ctx, *inv)
-	}
-	return nil
-}
-
-// finishPhysicalReturn keeps active-grant retirement separate from historical receipt.
-// A peer's validated retirement already proves closure and must never be followed by
-// another settlement operation requiring the now-deleted grant.
-func finishPhysicalReturn(ctx context.Context, rt *kernel.Runtime, grant kernel.ChildExecutionGrant, snapshot kernel.Snapshot, completion *kernel.PhysicalCallbackCompletion) error {
-	if completion == nil {
-		return ErrRootOutcomeUnknown
-	}
-	if found, err := observeExactOwnedRetirement(ctx, rt, grant, snapshot, completion); found {
-		return err
-	}
-	proof := physicalSettlementProof(grant, snapshot)
-	finishErr := rt.FinishChildExecution(ctx, grant, proof)
-	if found, err := observeExactOwnedRetirement(ctx, rt, grant, snapshot, completion); found {
+		var err error
+		lease, err = rt.AcquireExecution(ctx, kernel.ExecutionAcquireRequest{RunID: current.Run.ID, OwnerID: r.runExecution.OwnerID, LeaseDuration: r.runExecution.LeaseDuration})
 		if err != nil {
-			return errors.Join(finishErr, err)
+			return current, err
 		}
-		return nil
+		rt, err = rt.WithExecution(lease)
+		if err != nil {
+			return current, err
+		}
+		defer func() {
+			cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+			defer cancel()
+			_ = rt.ReleaseExecution(cleanup, lease)
+		}()
 	}
-	if finishErr != nil {
-		return finishErr
+	scoped := *r
+	scoped.runtime = rt
+	scoped.activeRunLease = &lease
+	scoped.externalRunLease = external
+	scoped.rootCallbacks = &rootCallbackState{}
+	lifetime := callbackscope.New(callbackscope.Binding{RunID: current.Run.ID, OwnerID: lease.OwnerID, LeaseID: lease.LeaseID, Epoch: lease.Epoch, Operation: operation}, r.boundedCallbacks)
+	defer lifetime.Close()
+	out, err := next(callbackscope.Bind(ctx, lifetime), &scoped, current)
+	if out.Run.ID != "" {
+		recordPhysicalObservation(ctx, out.Run.ID, PhysicalCallDurableYield)
 	}
-	return kernel.ErrExecutionConflict
-}
-
-func physicalSettlementProof(grant kernel.ChildExecutionGrant, s kernel.Snapshot) *featurecontrol.Proof {
-	return featurecontrol.Seal(s.Run.ID, s.Run.Revision, "agent_physical_settled", grant.ID, s.State, s)
-}
-
-// The original caller observes the one committed retirement receipt.
-// No confirmation can write or release a lease; Finish already did so.
-func observeExactOwnedRetirement(ctx context.Context, rt *kernel.Runtime, grant kernel.ChildExecutionGrant, snapshot kernel.Snapshot, completion *kernel.PhysicalCallbackCompletion) (bool, error) {
-	receipt, err := rt.LoadOwnedRetirement(ctx, grant.ID)
-	if errors.Is(err, kernel.ErrNotFound) {
-		return false, nil
-	}
-	if err != nil {
-		return true, err
-	}
-	if receipt.Evidence.Grant != grant || kernel.ManagedDigest(receipt.Evidence.Snapshot) != kernel.ManagedDigest(snapshot) ||
-		(completion != nil && receipt.Evidence.Completion != *completion) {
-		return true, kernel.ErrExecutionConflict
-	}
-	return true, nil
+	return out, err
 }
 
 func collectBoundedCallbacks(d Dependencies) []any {

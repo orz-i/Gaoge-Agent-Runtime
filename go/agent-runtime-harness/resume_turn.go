@@ -113,15 +113,7 @@ func (runner *Runner) resumeTurn(ctx context.Context, turnID string, expected *s
 	if err = runner.recoverReturnedChildDispatches(ctx, turn); err != nil {
 		return runner.resumeTurnError(ctx, turn, &runtimeSnapshot, err)
 	}
-	if recovered, managed, recoveryErr := runner.recoverManagedInvocation(ctx, invocation); managed {
-		if recoveryErr != nil {
-			return runner.resumeTurnError(ctx, turn, &runtimeSnapshot, recoveryErr)
-		}
-		if recovered.Run.Status == kernel.RunStatusCancelled {
-			return runner.syncRuntimeSnapshotWithRetryAfterCancellation(ctx, turn, invocation, recovered)
-		}
-		return runner.syncRuntimeSnapshotWithRetry(ctx, turn, invocation, recovered)
-	}
+
 	status, err := runner.invocationRuntimeStatus(ctx, invocation, runtimeSnapshot)
 	if err != nil {
 		return runner.resumeTurnError(ctx, turn, &runtimeSnapshot, err)
@@ -149,31 +141,6 @@ func (runner *Runner) resumeTurn(ctx context.Context, turnID string, expected *s
 		}
 		if e != nil {
 			return runner.resumeTurnError(ctx, turn, &runtimeSnapshot, e)
-		}
-	}
-	if original := runner.standardDelegationReceiptOwner(); original != nil {
-		// Local and remote standard delegates both leave an original native
-		// Tool receipt obligation. The original Agent owns its retained
-		// physical grant, not the transport. Recover the exact terminal
-		// child receipt before issuing another Resume grant.
-		if scope, scopeErr := original.RootDeferredCleanupEligibility(ctx, runtimeSnapshot.Run.ID, runtimeSnapshot.Run.Revision); scopeErr == nil && scope.Valid() {
-			items, evidenceErr := runner.loadGlobalPhysicalEvidence(ctx, turn.ID)
-			if evidenceErr != nil {
-				return runner.resumeTurnError(ctx, turn, &runtimeSnapshot, evidenceErr)
-			}
-			if ActiveCancellationFence(items) {
-				return runner.resumeTurnError(ctx, turn, &runtimeSnapshot, ErrConflict)
-			}
-			repaired, receiptErr := original.ReconcileRootDeferredChildren(ctx, runtimeSnapshot.Run.ID, runtimeSnapshot.Run.Revision, scope)
-			if errors.Is(receiptErr, agent.ErrToolOutcomeUnknown) {
-				// The peer has not reached terminal evidence yet. No new
-				// physical execution is admitted just to poll a child.
-				return runner.loadSnapshot(ctx, turn, &repaired)
-			}
-			if receiptErr != nil {
-				return runner.resumeTurnError(ctx, turn, &repaired, receiptErr)
-			}
-			runtimeSnapshot = repaired
 		}
 	}
 	runCtx, err := runner.restoreInvocationContext(ctx, turn, invocation)

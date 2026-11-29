@@ -38,14 +38,12 @@ func (r *Runner) requireNativeAdmission(ctx context.Context, run kernel.Run) err
 // a Host middleware error or a nested foreign Run from qualifying this frame.
 // No persistent execution authority is introduced here.
 type nativeRunAdmission struct {
-	invocation         plugin.RunInvocation
-	denial             atomic.Pointer[nativeAdmissionDenied]
-	entered            atomic.Bool
-	receiptOnly        bool
-	receiptLedger      string
-	managedObligations *managedObligations
-	managedHost        kernel.ManagedHostBinding
-	budget             atomic.Pointer[runBudgetAdmission]
+	invocation    plugin.RunInvocation
+	denial        atomic.Pointer[nativeAdmissionDenied]
+	entered       atomic.Bool
+	receiptOnly   bool
+	receiptLedger string
+	budget        atomic.Pointer[runBudgetAdmission]
 }
 
 type nativeAdmissionDenied struct{ cause error }
@@ -92,17 +90,8 @@ func (r *Runner) invokeNativeRun(ctx context.Context, source kernel.Snapshot, in
 	if source.Run.BudgetScopeID != "" && r.boundedBudget == nil {
 		return source, budget.ErrLedgerConflict
 	}
-	frame := &nativeRunAdmission{invocation: inv, managedObligations: r.managedObligationSource}
-	if frame.managedObligations != nil {
-		var ok bool
-		if frame.managedHost, ok = r.runtime.ManagedDispatch(ctx, source.Run.ID); !ok {
-			return source, ErrInvalidRequest
-		}
-	}
-	grant := r.activePhysicalGrant
-	if grant == nil || r.rootCallbacks == nil || grant.ChildRunID != inv.RunID || grant.ChildRunID != source.Run.ID ||
-		grant.ExpectedRevision != source.Run.Revision || inv.ParentRunID != source.Run.ParentRunID ||
-		!grant.IsOwned() || r.rootCallbacks.entered.Load() {
+	frame := &nativeRunAdmission{invocation: inv}
+	if source.Run.ID != inv.RunID || inv.ParentRunID != source.Run.ParentRunID {
 		return source, kernel.ErrExecutionConflict
 	}
 	// The durable Run binding is the authority, not a newly selected
@@ -118,33 +107,10 @@ func (r *Runner) invokeNativeRun(ctx context.Context, source kernel.Snapshot, in
 		return source, ErrToolReceiptMismatch
 	}
 
-	// Admission binds the lease and ancestry; entry consumes its epoch
-	// exactly once before any provider or Host callback.
-	deadlineElapsed, err := r.runtime.CheckOwnedPhysicalEntry(ctx, source)
-	if err != nil {
+	if err := r.runtime.RequireExecution(ctx, source.Run.ID); err != nil && source.Run.Status != kernel.RunStatusWaitingInput {
 		return source, err
 	}
-	if deadlineElapsed {
-		if source.Run.ParentRunID != "" {
-			return source, kernel.ErrDeadline
-		}
-		// No new Host callback may be entered. Consume at most one
-		// previously committed receipt through the native-only reducer.
-		if inv.Operation != plugin.RunResume || grant.AdmissionOperation != "resume" {
-			return source, kernel.ErrDeadline
-		}
-		frame.receiptOnly = true
-		receipt, receiptErr := r.expiredRootReceipt(source, frame)
-		if receiptErr != nil {
-			return source, receiptErr
-		}
-		// Same original chain, same admission frame, same terminal
-		// settlement. Only its terminal is narrowed to one known receipt.
-		next = receipt
-	}
-	if !r.rootCallbacks.entered.CompareAndSwap(false, true) {
-		return source, kernel.ErrExecutionConflict
-	}
+	r.rootCallbacks.entered.Store(true)
 	result, err := r.invokeFirstPartyRun(callbackscope.BindRunCall(ctx, frame), inv, func(c context.Context) (kernel.Snapshot, error) {
 		frame.entered.Store(true)
 		return next(c)

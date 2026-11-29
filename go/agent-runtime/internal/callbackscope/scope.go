@@ -31,8 +31,6 @@ type Ticket struct {
 	returned, failed, receipt, invalid bool
 	proof                              [32]byte
 	operations                         map[string][32]byte
-	managedPreparing                   bool
-	managedPrepared                    json.RawMessage
 }
 
 func New(binding Binding, trusted []any) *Scope {
@@ -258,126 +256,6 @@ func Aborted(t *Ticket) {
 	}
 }
 
-// ManagedPrepareReturned records every successful concrete Context prepare
-// path, including read-only early returns. It is NOT whole-callback completion.
-func ManagedPrepareEntered(ctx context.Context, adapter any) {
-	t, _ := ctx.Value(ticketKey{}).(*Ticket)
-	if t == nil {
-		return
-	}
-	s := t.scope
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.closed || t.adapter != adapter || !s.trusted[adapter] || t.returned || t.managedPreparing {
-		t.invalid = true
-		return
-	}
-	t.managedPreparing = true
-	t.managedPrepared = nil
-}
-func ManagedPrepareReturned(ctx context.Context, adapter any, request any, err error) bool {
-	t, _ := ctx.Value(ticketKey{}).(*Ticket)
-	if t == nil {
-		return false
-	}
-	s := t.scope
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.closed || t.adapter != adapter || !s.trusted[adapter] || t.returned || !t.managedPreparing || err != nil {
-		t.invalid = true
-		return false
-	}
-	raw, e := json.Marshal(request)
-	if e != nil {
-		t.invalid = true
-		return false
-	}
-	t.managedPreparing = false
-	t.managedPrepared = raw
-	return true
-}
-
-// ManagedObligationSuspension accepts only the explicitly selected native
-// Budget frame with an actual admission operation and no unresolved ticket.
-// Summary supplies its concrete phase operation instead of a business prepare.
-func ManagedObligationSuspension(ctx context.Context, adapter, budgetAdapter any, request any, phase string) (json.RawMessage, bool) {
-	if phase != "" {
-		phase = "context.summary.native-phase:" + phase
-	}
-	return managedSuspension(ctx, adapter, budgetAdapter, request, phase)
-}
-
-// ManagedPreparationSuspension proves the actual hydrated native frontier
-// before model preparation. It shares the same complete-ticket and Budget
-// admission checks as the concrete model/summary safe points.
-func ManagedPreparationSuspension(ctx context.Context, adapter, budgetAdapter any, identity string, source any) (json.RawMessage, bool) {
-	operation := "managed.preparation:" + identity
-	if !Operation(ctx, adapter, operation, source) {
-		return nil, false
-	}
-	return managedSuspension(ctx, adapter, budgetAdapter, source, operation)
-}
-
-func managedSuspension(ctx context.Context, adapter, budgetAdapter any, request any, phase string) (json.RawMessage, bool) {
-	t, _ := ctx.Value(ticketKey{}).(*Ticket)
-	if t == nil {
-		return nil, false
-	}
-	s := t.scope
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.closed || t.adapter != adapter || !s.trusted[adapter] || t.returned || t.invalid || t.receipt {
-		return nil, false
-	}
-	if _, ok := t.operations["managed.hydrated"]; !ok {
-		return nil, false
-	}
-	if t.managedPreparing {
-		return nil, false
-	}
-	if phase == "" {
-		if len(t.managedPrepared) == 0 {
-			return nil, false
-		}
-	} else if _, ok := t.operations[phase]; !ok {
-		return nil, false
-	}
-	var budgetProof *[32]byte
-	for _, other := range s.tickets {
-		if other == t {
-			continue
-		}
-		if budgetAdapter != nil && other.adapter == budgetAdapter && !other.returned {
-			if other.invalid || other.receipt || !s.trusted[other.adapter] || budgetProof != nil {
-				return nil, false
-			}
-			proof, ok := other.operations["managed.budget.admitted"]
-			if !ok {
-				return nil, false
-			}
-			budgetProof = &proof
-			continue
-		}
-		if other.invalid || !other.returned || (other.failed && !other.receipt) ||
-			!s.trusted[other.adapter] {
-			return nil, false
-		}
-	}
-	if (budgetAdapter != nil) != (budgetProof != nil) {
-		return nil, false
-	}
-	b, e := json.Marshal(struct {
-		Binding         Binding
-		Nonce           uint64
-		Input           [32]byte
-		Operations      map[string][32]byte
-		Request         any
-		Prepared        json.RawMessage
-		BudgetAdmission *[32]byte `json:",omitempty"`
-	}{s.binding, t.nonce, t.input, t.operations, request, t.managedPrepared, budgetProof})
-	return b, e == nil
-}
-
 // EnterPreparation creates a separate synchronous ticket, never borrowing the
 // innermost Budget/Host ticket. The selected concrete Context Run must actually
 // be active and have completed hydration in this very scope.
@@ -394,7 +272,7 @@ func EnterPreparation(ctx context.Context, runID string, adapter any, input any)
 	active := 0
 	for _, t := range s.tickets {
 		if t.adapter == adapter && !t.returned && !t.invalid && !t.receipt {
-			if _, ok := t.operations["managed.hydrated"]; ok {
+			if _, ok := t.operations["context.hydrated"]; ok {
 				active++
 			}
 		}

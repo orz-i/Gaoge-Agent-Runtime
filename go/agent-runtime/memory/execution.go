@@ -12,7 +12,6 @@ import (
 
 type memoryExecutionState struct {
 	epoch          uint64
-	physicalEpoch  uint64 // Last actual owned callback admission, never lease churn.
 	lease          kernel.ExecutionLease
 	quarantineRev  uint64
 	quarantineGen  uint64
@@ -63,15 +62,12 @@ func (store *Store) AcquireExecution(ctx context.Context, request kernel.Executi
 	}
 	store.mu.Lock()
 	defer store.mu.Unlock()
-	if err := store.nativeEntryGateLocked(request.RunID); err != nil {
-		return kernel.ExecutionLease{}, kernel.ErrChildExecutionBusy
-	}
 	snap, readErr := store.snapshotLocked(request.RunID)
 	if readErr != nil {
 		return kernel.ExecutionLease{}, readErr
 	}
-	if _, exists := store.ownedGrantLocked(request.RunID); exists {
-		return kernel.ExecutionLease{}, kernel.ErrChildExecutionBusy
+	if _, err := store.validateLiveRunOwners(ctx, snap.Run); err != nil {
+		return kernel.ExecutionLease{}, err
 	}
 	state := store.runs[request.RunID].execution
 	current := state.lease
@@ -97,14 +93,8 @@ func (store *Store) RenewExecution(ctx context.Context, req kernel.ExecutionRene
 	}
 	store.mu.Lock()
 	defer store.mu.Unlock()
-	if err := store.nativeEntryGateLocked(req.Lease.RunID); err != nil {
-		return kernel.ExecutionLease{}, err
-	}
 	now := store.currentExecutionTime()
 	state := store.runs[req.Lease.RunID].execution
-	if g, ok := store.ownedGrantLocked(req.Lease.RunID); ok && !g.grant.MatchesExecution(req.Lease) {
-		return kernel.ExecutionLease{}, kernel.ErrExecutionConflict
-	}
 	if !activeMemoryLease(state, req.Lease, now) {
 		return kernel.ExecutionLease{}, kernel.ErrExecutionConflict
 	}
@@ -121,12 +111,6 @@ func (store *Store) ReleaseExecution(ctx context.Context, lease kernel.Execution
 	}
 	store.mu.Lock()
 	defer store.mu.Unlock()
-	if err := store.nativeEntryGateLocked(lease.RunID); err != nil {
-		return err
-	}
-	if _, exists := store.ownedGrantLocked(lease.RunID); exists {
-		return kernel.ErrChildExecutionBusy
-	}
 	state := store.runs[lease.RunID].execution
 	if !activeMemoryLease(state, lease, store.currentExecutionTime()) {
 		return kernel.ErrExecutionConflict
@@ -147,9 +131,6 @@ func (store *Store) CheckExecution(ctx context.Context, runID string, lease *ker
 	}
 	store.mu.RLock()
 	defer store.mu.RUnlock()
-	if err := store.nativeEntryGateLocked(runID); err != nil {
-		return err
-	}
 	snap, readErr := store.snapshotLocked(runID)
 	if readErr != nil {
 		return readErr
@@ -166,9 +147,6 @@ func (store *Store) CheckExecution(ctx context.Context, runID string, lease *ker
 			return kernel.ErrExecutionRequired
 		}
 		return nil
-	}
-	if g, ok := store.ownedGrantLocked(runID); ok && !g.grant.MatchesExecution(*lease) {
-		return kernel.ErrExecutionConflict
 	}
 	if !validMemoryLease(*lease) || lease.RunID != runID {
 		return kernel.ErrExecutionConflict

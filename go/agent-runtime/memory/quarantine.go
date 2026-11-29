@@ -26,9 +26,6 @@ func (store *Store) QuarantineExecution(ctx context.Context, value kernel.Execut
 	}
 	store.mu.Lock()
 	defer store.mu.Unlock()
-	if err := store.nativeEntryGateLocked(value.RunID); err != nil {
-		return err
-	}
 	snapshot, readErr := store.snapshotLocked(value.RunID)
 	if readErr != nil {
 		return readErr
@@ -38,9 +35,6 @@ func (store *Store) QuarantineExecution(ctx context.Context, value kernel.Execut
 	}
 	if snapshot.Run.Status != kernel.RunStatusRunning {
 		return kernel.ErrExecutionRequired
-	}
-	if _, exists := store.ownedGrantLocked(value.RunID); exists {
-		return kernel.ErrChildExecutionBusy
 	}
 	state := store.runs[value.RunID].execution
 	if state.epoch == 0 {
@@ -75,9 +69,6 @@ func (store *Store) RepairExecutionQuarantine(ctx context.Context, value kernel.
 	}
 	store.mu.Lock()
 	defer store.mu.Unlock()
-	if err := store.nativeEntryGateLocked(value.RunID); err != nil {
-		return err
-	}
 	snapshot, readErr := store.snapshotLocked(value.RunID)
 	if readErr != nil {
 		return readErr

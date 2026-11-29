@@ -36,6 +36,8 @@ type ThreadRef struct {
 
 // Run is the minimal durable runtime root.
 type Run struct {
+	// Frontier is the current native operation, not a callback/worker identity.
+	Frontier  string    `json:"frontier,omitempty"`
 	ID        string    `json:"id"`
 	Kind      RunKind   `json:"kind"`
 	Actor     ActorRef  `json:"actor"`

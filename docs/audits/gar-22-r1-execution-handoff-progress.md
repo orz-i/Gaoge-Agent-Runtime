@@ -2,6 +2,143 @@
 
 Date: 2026-11-29. Implementation collaborator, not independent acceptance.
 
+Publication checkpoint (user-authorized): preserve the previous cancellation cut
+and the subsequent native authority cut as separate commits on Draft PR #164.
+The second checkpoint is explicitly non-buildable at the Harness/consumer
+boundary and is not an R1 or R5 acceptance candidate. The session-relative
+working-tree and HEAD statements below describe the implementation history.
+
+## Current continuation checkpoint (2026-11-29; supersedes status below)
+
+**R1 remains incomplete. This is an actively changing, uncommitted hard-cut
+worktree, not an integrated candidate. Do not restore the removed architecture
+to satisfy old tests.** HEAD is still `61b09bede23599c868c27309925f4807e8c43567`.
+Only this handoff and ADR 0020 were read as handoff material in this continuation;
+no candidate/archive, agent, Qual, main/downstream worktree, commit/push/CI or
+production database operations were used.
+
+### Production changes actually applied this continuation
+
+- Deleted Kernel whole-Agent callback `ChildExecutionGrant`, physical
+  admission/entry, callback-return, retirement/closure, custody and Managed
+  authority/Host binding/transfer/safe-point/`managed_resume` implementation.
+  The mandatory Store no longer exposes those ports. No replacement callback
+  Grant, completion receipt or retirement table was introduced.
+- Added native `Effect` pending/recorded/consumed facts for actual model,
+  summary and Tool operations in the existing Effect storage and Commit
+  transaction. The Run has its current operation `Frontier`. Agent's normal
+  mutation reducer admits actual dispatch, records original outcomes and
+  consumes them with state and existing native usage proposals. A Run lease
+  now protects computation only, not a persisted whole-callback lifetime.
+- Memory, GORM PostgreSQL and native SQLite production compile against this
+  contract. Callback Effect/owner/Managed maps and SQL writers/models were
+  removed. Native SQLite is a fresh schema v15, rejecting older profiles before
+  changing journal mode. PostgreSQL migration refuses old Managed/owner tables
+  and old Effect/Run shapes before AutoMigrate; no historical data is rewritten.
+- Original model recovery no longer needs a callback-return receipt. It uses
+  the original physical sampling plan, provider binding, original verifier or
+  native reservation, including the existing rejected/hosted receipt reducer.
+  Tool recovery likewise uses original operation input, native reservation and
+  exact original Tool verifier. Unmetered terminal Tools now stage the actual
+  Tool outcome as metered Tools do, before business consumption.
+- Native `Runtime.Cancel` forwards through native immutable child Run links;
+  every backend terminal commit rejects pending effects and nonterminal child
+  Runs in its transaction. Unknown effects cannot be settled by callback death
+  or lease expiry. Lost admission ACK never becomes permission to send by
+  merely reading an identical target; only result/consumption ACKs are observed.
+- Native Agent mutations now carry an exact transient first-party source/target
+  seal (including the entire mutation and original ledger proposal). A public
+  computation lease alone cannot rewrite the Agent frontier or forge an Effect
+  outcome. Original model/Tool recording is receipt-only: expiry/takeover of the
+  computation lease cannot discard a genuine original return. No such seal is
+  persisted as another callback lifecycle.
+- Removed Harness Managed Host binding/recovery branch/authority initialization
+  and its first-party Context/Summary/Budget storage ports. Approval decisions
+  retain their checkpoint identity and native journal, not callback Grant
+  correlation. Handoff's local control binding now delegates safety to native
+  Run/effect transactions instead of removed callback custody.
+
+### Verified checkpoint, not acceptance
+
+- Passed production build:
+  `go build ./go/agent-runtime/kernel ./go/agent-runtime/memory ./go/agent-runtime/agent ./go/agent-runtime-postgres ./go/agent-runtime-sqlite ./go/agent-runtime/handoff`.
+- Passed new narrow behavior check, finally with `-race`:
+  `GAR22_NATIVE_POSTGRES_DSN=<isolated-test-URL> go test ./go/agent-runtime/native_effect_cutover_test.go -race -v -count=1 -timeout=90s`.
+  Memory, actual native SQLite (including real close/reopen), and isolated real
+  PostgreSQL exercise model completion/consumption, unknown post-admission
+  failure, no redispatch, original verifier recovery, raw terminal Tool receipts,
+  lease-only forgery refusal, admission-before-write/admission-lost-ACK,
+  original-record-before-write/record-lost-ACK/consume-lost-ACK, cancellation
+  racing the original provider, and native child subtree cancellation. A
+  separate Memory-clock test proves the original result is recorded after
+  computation-lease expiry and a new native owner consumes it without replay.
+  Generic local cancellation of a pending remote shadow is refused, not
+  substituted for a protocol ACK. Native deadline control has the same
+  fail-closed guard; that deadline branch was built but not separately tested.
+  This is an explicit-file check because old conformance tests still reference
+  deleted types. It is **not** a normal package-suite pass.
+- Passed `git diff --check`; changed Go files were gofmt'd before counting.
+- Final race evidence:
+  `/private/var/folders/48/zztpgbn53cbd49flfgchs18h0000gn/T/opencode/gar22-native-effects-race.log`.
+  PostgreSQL used only the user-designated Docker test instance on
+  `127.0.0.1:55432`, database/user `agent_runtime`, with new per-test schemas
+  removed by the tests; the container remains running. No other database was
+  used. The full Tool/approval/summary/input/budget fault matrix and schema
+  refusal behavior tests have **not** been qualified. Previous-session evidence
+  below does not qualify this changed execution contract.
+- Harness/edge build is currently broken on remaining old cancellation and
+  dispatch consumers, including `RootDeferredCleanupEligibility`,
+  `ReconcileRootDeferredChildren`, `LookupChildExecution` and custody lookups.
+  Those are real residual authority consumers, not reasons to re-add facades.
+  Existing behavior tests/conformance sources are retained but need migration
+  to original operation transaction faults; they currently do not compile.
+  The last actual consumer build failure is preserved in
+  `gar22-native-consumers-build.log` in the same evidence directory.
+
+### Fixed accounting at this checkpoint
+
+Same fixed scope: actual tracked plus added production `.go`, excluding
+`*_test.go`, `conformance/`, `examples/`, and absent deleted files; no production
+relocation. Newly added test file is not credited as production savings.
+
+| Scope | Files | LOC | Change from prior session's handoff |
+| --- | ---: | ---: | ---: |
+| Runtime | 146 | 28,513 | -5,306 |
+| Harness | 79 | 19,148 | -588 |
+| Core | 225 | **47,661** | **-5,894** |
+| Whole Go production | 396 | **86,627** | **-8,343** |
+
+Core is still **6,200 over** the unchanged 41,461 gate. From original baseline
+59,230, net reduction is 11,569. Whole-Go reduction from 102,581 is 15,954.
+Relative to this HEAD, production source is +1,297/-10,590 (net -9,293);
+tests/contracts are +1,879/-1,489 (net +390). Both include untracked additions;
+test changes are not production savings. Documentation is this handoff only;
+its final length is recorded in the final command output. These counts must be
+rechecked after further implementation.
+
+### Immediate work, within the same R1
+
+1. Harden the native Effect reducer with actual original no-send/retry evidence,
+   child/deferred result frontiers and original receipt/usage fault tests. Do not
+   infer completion from status or a new observer's composition. Extend the
+   narrow SQLite reopen/PostgreSQL checks before claiming the backend contract.
+   In particular, **acknowledged Tool no-entry and subsequent requeue are not
+   complete**: no-send must settle from its original evidence, not a matching
+   target after a failed admission ACK; a consumed stable ID currently refuses
+   redispatch. Some old no-send/retry paths therefore fail closed/retain pending
+   obligations instead of completing recovery. Do not call this preserved
+   functionality or solve it by accepting a fabricated transcript receipt.
+2. Finish eliminating Harness cancellation/dispatch/Interaction/retry/budget
+   execution authority and update all production consumers; do not introduce
+   compatibility methods for removed callback APIs. Remote Start and opaque
+   interactions still need their actual native Effect contracts.
+3. Migrate necessary existing behavior assertions to native transactions,
+   preserve context/summary/input/approval obligations, compile all consumers,
+   then recount the fixed gate. No full R1 or acceptance claim yet.
+
+The remainder of this file is the **previous session's historical checkpoint**,
+not the present contract or present verification status.
+
 ## Status and limits
 
 **R1 is NOT complete or release-qualified.** This work removes the independent

@@ -368,9 +368,7 @@ type Runner struct {
 	boundedCallbacks         []any
 	boundedContext           *BoundedContextAdapter
 	boundedBudget            *BoundedBudgetAdapter
-	managedObligationSource  *managedObligations
 	contextSummary           *ContextSummaryAdapter
-	managedRecovery          bool
 	approvalPolicies         *plugin.ApprovalPolicySet
 	hostedTools              HostedToolCatalog
 	discovery                ToolDiscovery
@@ -388,7 +386,6 @@ type Runner struct {
 	execution                ExecutionPolicy
 	runExecution             *RunExecution
 	activeRunLease           *kernel.ExecutionLease
-	activePhysicalGrant      *kernel.ChildExecutionGrant
 	externalRunLease         bool
 	defaultRunOwner          bool
 	toolOutcomeVerifier      ToolOutcomeVerifier
@@ -424,7 +421,6 @@ type runState struct {
 	OutputContract        *model.OutputContract      `json:"outputContract,omitempty"`
 	MaxModelOutputTokens  int64                      `json:"maxModelOutputTokens,omitempty"`
 	WorkingStateSummary   *WorkingStateSummaryPolicy `json:"workingStateSummary,omitempty"`
-	ManagedRecovery       bool                       `json:"managedRecovery,omitempty"`
 	ToolKeys              []string                   `json:"toolKeys"`
 	RequiredToolKeys      []string                   `json:"requiredToolKeys,omitempty"`
 	HostedToolGrants      []HostedToolGrant          `json:"hostedToolGrants,omitempty"`
@@ -459,7 +455,6 @@ type View struct {
 	OutputContract       *model.OutputContract
 	MaxModelOutputTokens int64                      `json:"maxModelOutputTokens,omitempty"`
 	WorkingStateSummary  *WorkingStateSummaryPolicy `json:"workingStateSummary,omitempty"`
-	ManagedRecovery      bool                       `json:"managedRecovery,omitempty"`
 	ToolKeys             []string
 	RequiredToolKeys     []string
 	Budget               runtimebudget.Snapshot
@@ -490,7 +485,6 @@ func ViewState(snapshot kernel.Snapshot) (View, error) {
 		OutputContract:       model.CloneOutputContract(state.OutputContract),
 		MaxModelOutputTokens: state.MaxModelOutputTokens,
 		WorkingStateSummary:  CloneWorkingStateSummaryPolicy(state.WorkingStateSummary),
-		ManagedRecovery:      state.ManagedRecovery,
 		ToolKeys:             append([]string(nil), state.ToolKeys...),
 		RequiredToolKeys:     append([]string(nil), state.RequiredToolKeys...),
 		Budget:               state.Budget,
@@ -532,7 +526,6 @@ func NewRunner(dependencies Dependencies) (*Runner, error) {
 	if err := selectFirstPartyStages(&dependencies); err != nil {
 		return nil, err
 	}
-	managedRecovery := validManagedDependencies(dependencies)
 	boundedBudget := dependencies.BoundedBudget
 
 	progressPolicy, err := normalizeToolProgressPolicy(dependencies.ToolProgressPolicy, dependencies.Catalog)
@@ -630,15 +623,13 @@ func NewRunner(dependencies Dependencies) (*Runner, error) {
 		boundedContext:        dependencies.BoundedContext,
 		boundedBudget:         boundedBudget,
 		contextSummary:        dependencies.ContextSummary,
-		managedRecovery:       managedRecovery,
 		boundedCallbacks:      collectBoundedCallbacks(dependencies),
 		// Native pre-Start cancellation and deferred post-callback custody
 		// share the SAME Host-callback trust decision. Native Start remains
 		// strictly middleware-free while the deferred path may also accept
 		// the audited, callback-scoped first-party middleware below.
 		kernelOwnedStartCancellation: control && dependencies.Inputs == nil && dependencies.BoundedContext == nil && boundedBudget == nil &&
-			dependencies.ModelAdmissionBarrier == nil && dependencies.ToolTimeline == nil &&
-			!managedRecovery,
+			dependencies.ModelAdmissionBarrier == nil && dependencies.ToolTimeline == nil,
 		prepareModelRequest:            dependencies.PrepareModelRequest,
 		trustedDeferredPreparedControl: trustedDeferredPreparationStack(dependencies),
 		trustedDeferredRootControl:     control,
@@ -877,7 +868,6 @@ func (runner *Runner) prepareStartState(ctx context.Context, request StartReques
 		OutputContract:       model.CloneOutputContract(request.OutputContract),
 		MaxModelOutputTokens: request.MaxModelOutputTokens,
 		WorkingStateSummary:  CloneWorkingStateSummaryPolicy(request.WorkingStateSummary),
-		ManagedRecovery:      runner.managedRecovery,
 		ToolKeys:             toolKeys,
 		RequiredToolKeys:     requiredToolKeys,
 		HostedToolGrants:     grants,
@@ -953,7 +943,7 @@ func (runner *Runner) ResolveApproval(
 	if snapshot.Run.Revision != expectedRevision {
 		return kernel.Snapshot{}, agentControlNoEffect(kernel.ErrConflict)
 	}
-	if state.ManagedRecovery != runner.managedRecovery || (state.WorkingStateSummary != nil && !runner.SupportsContextSummary()) {
+	if state.WorkingStateSummary != nil && !runner.SupportsContextSummary() {
 		return snapshot, agentControlNoEffect(ErrInvalidRequest)
 	}
 	if snapshot.Run.Status != kernel.RunStatusWaitingInput || len(state.PendingCalls) == 0 {
@@ -993,11 +983,6 @@ func (runner *Runner) resolveApproval(
 	if !ok || snapshot.Checkpoint.Status != kernel.CheckpointPending {
 		return kernel.Snapshot{}, ErrApprovalRequired
 	}
-	if b, ok := runner.managedOriginalDispatch(ctx, snapshot.Run.ID); ok && b.Phase == "resolve-approval" {
-		if b.Approval == nil || b.Approval.CheckpointID != snapshot.Checkpoint.ID || b.Approval.Decision != string(response.Decision) || b.Approval.Comment != strings.TrimSpace(response.Comment) {
-			return snapshot, ErrApprovalRequired
-		}
-	}
 	state.PendingApproval = binding
 	resolved, err := runner.approvals.ResolveToolApproval(snapshot.Checkpoint, response)
 	runner.noteRootCallbackFailure(err)
@@ -1007,11 +992,9 @@ func (runner *Runner) resolveApproval(
 	if !validResolvedApproval(snapshot.Checkpoint, resolved, response.Decision) {
 		return kernel.Snapshot{}, ErrApprovalRequired
 	}
-	if g := runner.activePhysicalGrant; g != nil && g.AdmissionOperation == "approval" {
-		var applied plugin.ApprovalResponse
-		if json.Unmarshal(resolved.Response, &applied) != nil || applied.Decision != response.Decision || applied.Comment != strings.TrimSpace(response.Comment) {
-			return snapshot, ErrApprovalRequired
-		}
+	var applied plugin.ApprovalResponse
+	if json.Unmarshal(resolved.Response, &applied) != nil || applied.Decision != response.Decision || applied.Comment != strings.TrimSpace(response.Comment) {
+		return snapshot, ErrApprovalRequired
 	}
 	event := kernel.EventDraft{Type: "interaction.resolved", Message: "Tool call approved", Wakeup: true}
 	if response.Decision == plugin.ApprovalReject {
@@ -1060,7 +1043,7 @@ func (runner *Runner) Resume(ctx context.Context, runID string, expectedRevision
 	if err != nil {
 		return kernel.Snapshot{}, err
 	}
-	if state.ManagedRecovery != runner.managedRecovery || (state.WorkingStateSummary != nil && !runner.SupportsContextSummary()) {
+	if state.WorkingStateSummary != nil && !runner.SupportsContextSummary() {
 		return snapshot, ErrInvalidRequest
 	}
 	if snapshot.Run.Revision != expectedRevision {
@@ -1117,15 +1100,6 @@ func (runner *Runner) Resume(ctx context.Context, runID string, expectedRevision
 			return repaired, recoveryErr
 		}
 		return snapshot, runner.unresolvedToolReturn(state)
-	}
-	if knownRootPhysicalSettlement(snapshot) {
-		if retained, lookupErr := runner.runtime.LookupChildExecution(ctx, runID); lookupErr == nil && retained.IsOwned() {
-			if recoveryErr := runner.ReconcilePhysicalExecution(ctx, runID); recoveryErr != nil {
-				return snapshot, recoveryErr
-			}
-		} else if lookupErr != nil && !errors.Is(lookupErr, kernel.ErrNotFound) {
-			return snapshot, lookupErr
-		}
 	}
 	// Claim an execution segment BEFORE Run middleware and any Model/Tool
 	// side effect. A runner without RunExecution still follows the original
@@ -1263,14 +1237,7 @@ func (runner *Runner) driveStep(ctx context.Context, snapshot kernel.Snapshot) (
 		if allowanceExhausted(state, "model") {
 			return runner.advanceCallAllowance(ctx, snapshot, state, "model")
 		}
-		snapshot, err = runner.ensureManagedPreparation(ctx, snapshot, state)
-		if err != nil {
-			return snapshot, true, err
-		}
-		updated, _, changed, inputErr := runner.admitRunInputs(ctx, snapshot, state, nil)
-		if inputErr != nil || changed {
-			return updated, inputErr != nil, inputErr
-		}
+
 	}
 	snapshot, state, invocation, err := runner.ensureModelInvocation(ctx, snapshot, state)
 	if err != nil {
@@ -2905,6 +2872,12 @@ func encodeState(state runState) (json.RawMessage, error) {
 }
 
 func decodeState(encoded json.RawMessage) (runState, error) {
+	var retired struct {
+		ManagedRecovery json.RawMessage `json:"managedRecovery"`
+	}
+	if json.Unmarshal(encoded, &retired) != nil || len(retired.ManagedRecovery) > 0 {
+		return runState{}, ErrInvalidRequest
+	}
 	state, err := decodeOriginalRunState(encoded)
 	if err != nil {
 		return runState{}, errors.Join(ErrInvalidRequest, err)

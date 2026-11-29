@@ -21,11 +21,6 @@ func selectFirstPartyStages(d *Dependencies) error {
 		}
 		d.BoundedContext = summary.bounded
 	}
-	// A registered recovery Host is a persistence identity, not an opt-in mode.
-	// A configured Context must prove its actual first-party store against it.
-	if d.Runtime.HasManagedRecoveryHost() && d.BoundedContext != nil && !validManagedStores(*d) {
-		return ErrInvalidRequest
-	}
 	return nil
 }
 
@@ -59,7 +54,7 @@ func (r *Runner) invokeFirstPartyRun(ctx context.Context, inv plugin.RunInvocati
 		return kernel.Snapshot{}, err
 	}
 	if admission.projectionErr == nil && admission.ledger.ID != "" {
-		callbackscope.Operation(stageCtx, b, "managed.budget.admitted", admission.ledger)
+		callbackscope.Operation(stageCtx, b, "budget.admitted", admission.ledger)
 	}
 	out, err = r.invokeContextRun(stageCtx, inv, terminal)
 	return b.finishRun(stageCtx, inv, admission, out, err)
@@ -78,25 +73,6 @@ func (r *Runner) invokeContextRun(ctx context.Context, inv plugin.RunInvocation,
 	hydrated, source, err := a.hydrate(stageCtx, inv)
 	if err != nil {
 		return kernel.Snapshot{}, err
-	}
-	// Revalidate the exact source used by the newly enabled preparation
-	// owner. The pre-PARK read cannot authorize a later substituted Context.
-	if frame, _ := callbackscope.RunCall(stageCtx).(*nativeRunAdmission); frame != nil && frame.managedObligations != nil && frame.managedObligations.Phase == "prepare" {
-		snapshot, e := r.runtime.Load(stageCtx, inv.RunID)
-		if e != nil {
-			return kernel.Snapshot{}, e
-		}
-		state, e := decodeState(snapshot.State)
-		if e != nil {
-			return kernel.Snapshot{}, e
-		}
-		current, e := r.readManagedPreparationContext(stageCtx, frame.managedHost, frame.managedObligations.PreparationContext, state)
-		if e != nil {
-			return kernel.Snapshot{}, e
-		}
-		if source.Checkpoint == nil || source.Checkpoint.ID != current.CheckpointID || kernel.ManagedDigest(source.Checkpoint) != current.CheckpointDigest {
-			return kernel.Snapshot{}, ErrInvalidRequest
-		}
 	}
 	out, err = terminal(callbackscope.Inherit(hydrated, stageCtx))
 	a.finishHydration(stageCtx, source)

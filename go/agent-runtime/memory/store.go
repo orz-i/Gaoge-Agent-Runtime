@@ -22,12 +22,8 @@ type Store struct {
 	ledgers           budget.LedgerMap
 	transitions       map[string]transitionState
 	transitionOrder   []string
-	effects           map[string]memoryEffect
-	effectOwners      map[string]map[string]struct{}
+	effects           map[string]kernel.Effect
 	executionClock    func() time.Time
-	managedAuthority  kernel.ManagedAuthority
-	managedTransfers  map[string]kernel.ManagedTransfer
-	managedCurrent    map[string]string
 }
 
 // A Run owns its snapshot, execution fence and event history together.
@@ -120,12 +116,8 @@ func NewStore() *Store {
 		runs:              make(map[string]memoryRun),
 		creationDecisions: make(map[string]kernel.RunCreationDecision),
 		transitions:       make(map[string]transitionState),
-		effects:           make(map[string]memoryEffect),
-		effectOwners:      make(map[string]map[string]struct{}),
+		effects:           make(map[string]kernel.Effect),
 		executionClock:    time.Now,
-		managedAuthority:  newMemoryManagedAuthority(),
-		managedTransfers:  make(map[string]kernel.ManagedTransfer),
-		managedCurrent:    make(map[string]string),
 	}
 }
 
@@ -243,12 +235,7 @@ func (store *Store) Load(_ context.Context, runID string) (kernel.Snapshot, erro
 }
 
 // applyLocked is reached only after ordinary or fenced eligibility checks.
-func (store *Store) applyLocked(ctx context.Context, runID string, expectedRevision uint64, mutation kernel.StoreMutation, control bool, consumed *kernel.ChildExecutionGrant) (kernel.Snapshot, error) {
-	if consumed == nil {
-		if err := store.nativeEntryGateLocked(runID); err != nil {
-			return kernel.Snapshot{}, err
-		}
-	}
+func (store *Store) applyLocked(ctx context.Context, runID string, expectedRevision uint64, mutation kernel.StoreMutation, control bool) (kernel.Snapshot, error) {
 	current, readErr := store.snapshotLocked(runID)
 	if readErr != nil {
 		return kernel.Snapshot{}, readErr
@@ -259,48 +246,8 @@ func (store *Store) applyLocked(ctx context.Context, runID string, expectedRevis
 	if current.Run.ParentRunID != mutation.Record.Run.ParentRunID {
 		return kernel.Snapshot{}, kernel.ErrExecutionConflict
 	}
-	// The original self-owned physical Grant fences every competing Run
-	// write, not only terminal cancellation. Only a first-party scoped
-	// Kernel Runtime carries its exact per-revision proof. Descendant
-	// Grants independently fence all competing ancestor mutations.
-	var rootGrantFound bool
-	for id := range store.effectOwners[runID] {
-		granted, ok := store.activeEffect(id)
-		if !ok {
-			return kernel.Snapshot{}, kernel.ErrExecutionConflict
-		}
-		if consumed != nil && granted.grant == *consumed {
-			continue
-		}
-		if granted.grant.ChildRunID == runID {
-			rootGrantFound = true
-			if !mutation.PhysicalPermit.Matches(granted.grant, current) {
-				return kernel.Snapshot{}, kernel.ErrChildExecutionBusy
-			}
-		} else {
-			return kernel.Snapshot{}, kernel.ErrChildExecutionBusy
-		}
-	}
-	if !rootGrantFound && mutation.PhysicalPermit.IsPresent() {
-		return kernel.Snapshot{}, kernel.ErrExecutionConflict
-	}
-	var safe kernel.ManagedSafePoint
-	if mutation.ManagedSafePoint.Present() {
-		g, ok := store.ownedGrantLocked(runID)
-		lease := store.runs[runID].execution.lease
-		safe = mutation.ManagedSafePoint.Point()
-		if !ok || g.completion.GrantID != "" || store.runs[runID].execution.quarantineRev != 0 || !activeMemoryLease(store.runs[runID].execution, lease, store.currentExecutionTime()) || safe.Host.KernelAuthority != store.managedAuthority || !mutation.ManagedSafePoint.MatchesMutation(current, mutation.Record, lease, g.grant, mutation.Events) {
-			return kernel.Snapshot{}, kernel.ErrExecutionConflict
-		}
-		if _, exists := store.managedTransfers[safe.ID]; exists {
-			return kernel.Snapshot{}, kernel.ErrExecutionConflict
-		}
-	}
 	next := snapshotFromRecord(mutation.Record)
 	next.EventHead = int64(len(store.runs[runID].events) + len(mutation.Events))
-	if safe.ID != "" && !kernel.ManagedSourceMatches(safe, next) {
-		return kernel.Snapshot{}, kernel.ErrExecutionConflict
-	}
 	ledger, err := kernel.PlanRunBudgetMutation(ctx, store.ledgers, current.Run, mutation, control)
 	if err != nil {
 		return kernel.Snapshot{}, err
@@ -311,9 +258,6 @@ func (store *Store) applyLocked(ctx context.Context, runID string, expectedRevis
 		return kernel.Snapshot{}, e
 	}
 	plan := statehistory.Prepare(string(next.Run.Kind), current.State, next.State, manifest, next.Run.Revision)
-	if safe.ID != "" {
-		store.saveManagedLocked(kernel.ManagedInitialTransfer(safe))
-	}
 	return store.commitRunLocked(next, mutation.Events, ledger, plan), nil
 }
 

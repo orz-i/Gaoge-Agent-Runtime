@@ -132,16 +132,10 @@ func PlanRunBudgetMutation(ctx context.Context, store budget.LedgerStore, curren
 		if m.Ledger != nil {
 			return nil, budget.ErrLedgerConflict
 		}
-		if m.ManagedSafePoint.Present() {
-			o, ok := m.ManagedSafePoint.Point().AgentObligations()
-			if !ok || o.LedgerID != "" {
-				return nil, budget.ErrLedgerConflict
-			}
-		}
 		return nil, nil
 	}
 	terminal := terminalStatus(next.Status)
-	if m.Ledger == nil && !terminal && !m.ManagedSafePoint.Present() {
+	if m.Ledger == nil && !terminal {
 		return nil, nil
 	}
 	l, e := LoadRunBudget(ctx, store, current)
@@ -169,13 +163,6 @@ func PlanRunBudgetMutation(ctx context.Context, store budget.LedgerStore, curren
 			return nil, e
 		}
 		l = m.Ledger.Next()
-	}
-	if m.ManagedSafePoint.Present() {
-		point := m.ManagedSafePoint.Point()
-		o, ok := point.AgentObligations()
-		if !ok || o.LedgerRevision != l.Revision || !o.MatchesLiveLedger(l, point.Host) {
-			return nil, budget.ErrLedgerConflict
-		}
 	}
 	return m.Ledger, nil
 }

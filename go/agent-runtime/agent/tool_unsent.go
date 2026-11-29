@@ -13,7 +13,7 @@ import (
 )
 
 func originalToolReservation(q tools.ExecutionRequest) budget.Reservation {
-	return budget.Reservation{ID: "tool:" + q.RunID + ":" + q.Call.ID, RunID: q.RunID, RequestHash: kernel.ManagedDigest(q), Requested: budget.Usage{ToolCalls: 1}}
+	return budget.Reservation{ID: "tool:" + q.RunID + ":" + q.Call.ID, RunID: q.RunID, RequestHash: kernel.Digest(q), Requested: budget.Usage{ToolCalls: 1}}
 }
 
 // Plan the accounting change for the exact acknowledged native intent,
@@ -164,40 +164,4 @@ func (r *Runner) parkUnsentAfterDispatchCAS(ctx context.Context, source kernel.S
 		return r.parkOriginalUnsentTool(cleanup, latest, intended, e.call, cause)
 	}
 	return source, true, errors.Join(cause, ErrToolOutcomeUnknown)
-}
-
-// reconcileOriginalUnsentTool consumes only the original native no-send
-// proof. A successor cannot create this proof from an undispatched ledger,
-// a context error, or a missing provider receipt.
-func (r *Runner) reconcileOriginalUnsentTool(ctx context.Context, s kernel.Snapshot, state runState, g kernel.ChildExecutionGrant, c kernel.PhysicalCallbackCompletion, q tools.ExecutionRequest, b kernel.OwnedToolReturn) (kernel.Snapshot, error) {
-	if !b.Unsent || state.ToolDispatchID != q.Call.ID || !c.MatchesReturnSnapshot(s) {
-		return s, ErrToolReceiptMismatch
-	}
-	if b.LedgerID != s.Run.BudgetScopeID {
-		return s, ErrToolReceiptMismatch
-	}
-	plan, err := r.planUnsentTool(ctx, s, state, q.Call)
-	if err != nil {
-		return s, err
-	}
-	if err := state.markUnsentTool(q.Call); err != nil {
-		return s, err
-	}
-
-	encoded, err := encodeState(state)
-	if err != nil {
-		return s, err
-	}
-	next, err := r.commitReturnedState(ctx, s, g, kernel.Mutation{Ledger: plan, Status: kernel.RunStatusRunning, State: encoded, Checkpoint: s.Checkpoint, Events: []kernel.EventDraft{unsentToolEvent(q.Call, r.clock.Now())}})
-	if err != nil {
-		return s, err
-	}
-	// The original no-send proof and any accounting change committed in the receipt CAS.
-	// Retire only if every other original physical obligation drained.
-	if knownRootPhysicalSettlement(next) {
-		if err = r.reconcileRootRetirement(ctx, next, g, &c); err != nil {
-			return next, err
-		}
-	}
-	return next, nil
 }

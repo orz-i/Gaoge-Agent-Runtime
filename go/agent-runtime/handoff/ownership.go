@@ -27,7 +27,7 @@ func (c *Coordinator) VerifiedLocalDelegationControl(ctx context.Context, rt *ke
 		return false
 	}
 	if native := c.LocalAgent(rt); native != nil {
-		return !c.PreparesLocal() && native.OwnsKernelRuntime(rt) || native.VerifiedDeferredRootControl(ctx, rt, child)
+		return native.ObservesKernelRuntime(rt)
 	}
 	owner, ok := c.config.Local.(LocalKernelChildRunner)
 	return ok && owner.OwnsKernelRuntime(rt)

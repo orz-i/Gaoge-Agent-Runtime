@@ -6,7 +6,6 @@ import (
 	"strings"
 
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/budget"
-	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/internal/featurecontrol"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/model"
 )
@@ -34,7 +33,7 @@ func (runner *Runner) ReconcileModelOutcome(ctx context.Context, runID string, r
 	if snapshot.Run.Revision != revision {
 		return snapshot, kernel.ErrConflict
 	}
-	if snapshot.Run.ParentRunID != "" || snapshot.Run.Status != kernel.RunStatusRunning {
+	if snapshot.Run.Status != kernel.RunStatusRunning {
 		return snapshot, ErrModelOutcomeUnknown
 	}
 	active, ok := activeModelInvocation(state)
@@ -42,17 +41,6 @@ func (runner *Runner) ReconcileModelOutcome(ctx context.Context, runID string, r
 		return snapshot, ErrModelOutcomeUnknown
 	}
 	inv := *active
-	grant, err := runner.runtime.LookupChildExecution(ctx, runID)
-	if err != nil {
-		return snapshot, errors.Join(ErrModelOutcomeUnknown, err)
-	}
-	completion, err := runner.runtime.LookupPhysicalCallbackReturn(ctx, grant)
-	if err != nil {
-		return snapshot, errors.Join(ErrModelOutcomeUnknown, ErrRootOutcomeUnknown, err)
-	}
-	if completion.NotEntered() {
-		return snapshot, ErrModelOutcomeUnknown
-	}
 	if !matchesFrozenProviderBinding(runner.model, inv) {
 		return snapshot, ErrProviderBindingMismatch
 	}
@@ -62,10 +50,10 @@ func (runner *Runner) ReconcileModelOutcome(ctx context.Context, runID string, r
 		return snapshot, ErrModelOutcomeUnknown
 	}
 	request := inv.SamplingPlan.request(inv.Request)
-	response, receiptErr := runner.recoveryModelReceipt(ctx, inv, request, completion.HostCompleted)
+	response, receiptErr := runner.recoveryModelReceipt(ctx, inv, request, true)
 	originalInvocation := inv
 	var ledgerMutation *budget.LedgerMutation
-	if a := runner.modelBudget(inv.SamplingPlan); a != nil && completion.HostCompleted && inv.Status == ModelInvocationPending {
+	if a := runner.modelBudget(inv.SamplingPlan); a != nil && inv.Status == ModelInvocationPending {
 		res, loadErr := runner.originalModelReservation(ctx, inv)
 		if loadErr != nil {
 			return snapshot, errors.Join(ErrModelOutcomeUnknown, loadErr)
@@ -82,7 +70,7 @@ func (runner *Runner) ReconcileModelOutcome(ctx context.Context, runID string, r
 			}
 		}
 	}
-	inv, err = runner.qualifiedRecoveredModelReceipt(state, inv, response, receiptErr, completion.HostCompleted)
+	inv, err = runner.qualifiedRecoveredModelReceipt(state, inv, response, receiptErr, true)
 	if err != nil {
 		return snapshot, err
 	}
@@ -91,12 +79,6 @@ func (runner *Runner) ReconcileModelOutcome(ctx context.Context, runID string, r
 		// verifier response may overwrite it, even under the same call ID.
 		if !samePersistedModelResponse(originalInvocation.Response, inv.Response) || originalInvocation.ProviderResponseID != inv.ProviderResponseID || originalInvocation.ErrorCode != inv.ErrorCode {
 			return snapshot, ErrInvalidModelResponse
-		}
-		if !completion.HostCompleted {
-			return snapshot, ErrRootOutcomeUnknown
-		}
-		if err = runner.ReconcilePhysicalExecution(ctx, runID); err != nil {
-			return snapshot, err
 		}
 		return snapshot, nil
 	}
@@ -107,23 +89,9 @@ func (runner *Runner) ReconcileModelOutcome(ctx context.Context, runID string, r
 	if err != nil {
 		return snapshot, err
 	}
-	if !completion.HostCompleted {
-		source := featurecontrol.Seal(runID, revision, "agent_owned_model_receipt_evidence_source", grant.ID, snapshot.State, snapshot.Checkpoint)
-		target := featurecontrol.Seal(runID, revision, "agent_owned_model_receipt_evidence_target", grant.ID, encoded, snapshot.Checkpoint)
-		evidence, evidenceErr := runner.runtime.ApplyOwnedModelReceiptEvidence(ctx, grant, revision, kernel.Mutation{Status: snapshot.Run.Status, State: encoded, Checkpoint: snapshot.Checkpoint, ErrorCode: snapshot.Run.ErrorCode, ErrorDetail: snapshot.Run.ErrorDetail}, source, target)
-		if evidenceErr != nil {
-			return snapshot, errors.Join(ErrRootOutcomeUnknown, evidenceErr)
-		}
-		// Full response evidence is retained, not consumed. No budget usage,
-		// transcript, Tool authorization, wakeup or Host settlement is minted.
-		return evidence, ErrRootOutcomeUnknown
-	}
-	repaired, err := runner.commitReturnedState(ctx, snapshot, grant, kernel.Mutation{Ledger: ledgerMutation, Status: kernel.RunStatusRunning, State: encoded, Checkpoint: snapshot.Checkpoint, Events: []kernel.EventDraft{{Type: "agent.model_invocation.completed", Message: inv.ID, Wakeup: true}}})
+	repaired, err := runner.commitOperationTransition(ctx, snapshot, kernel.Mutation{Ledger: ledgerMutation, Status: kernel.RunStatusRunning, State: encoded, Checkpoint: snapshot.Checkpoint, Events: []kernel.EventDraft{{Type: "agent.model_invocation.completed", Message: inv.ID, Wakeup: true}}}, true)
 	if err != nil {
 		return snapshot, errors.Join(ErrModelOutcomeUnknown, err)
-	}
-	if err = runner.ReconcilePhysicalExecution(ctx, runID); err != nil {
-		return repaired, err
 	}
 	return repaired, nil
 }

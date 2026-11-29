@@ -248,7 +248,7 @@ func (r *Runner) terminalDelegationOutcome(ctx context.Context, owner Invocation
 			return handoff.Delegation{}, "", e
 		}
 		d.Status, d.Error = handoff.Status(decision.Status), decision.Reason
-		return d, kernel.ManagedDigest(decision), nil
+		return d, kernel.Digest(decision), nil
 	}
 	if e != nil || !sameHandoffFrozenExecution(d, frozen) || !terminalRuntimeStatus(child.Run.Status) {
 		return handoff.Delegation{}, "", errors.Join(ErrExecutionOutcomeUnknown, e)
@@ -256,7 +256,7 @@ func (r *Runner) terminalDelegationOutcome(ctx context.Context, owner Invocation
 	d = handoff.ProjectChild(d, child)
 	digest := ""
 	if d.NativeLocal {
-		digest = kernel.ManagedDigest(child)
+		digest = kernel.Digest(child)
 	}
 	return d, digest, nil
 }
@@ -321,7 +321,7 @@ func (runner *Runner) observesLocalChild(ctx context.Context, turnID string, coo
 		if e != nil && !errors.Is(e, kernel.ErrNotFound) {
 			return false
 		}
-		if e == nil && receipt.Evidence.Completion.HostCompleted && kernel.ManagedDigest(receipt.Evidence.Snapshot) == kernel.ManagedDigest(child) {
+		if e == nil && receipt.Evidence.Completion.HostCompleted && kernel.Digest(receipt.Evidence.Snapshot) == kernel.Digest(child) {
 			return true
 		}
 		return rt.VerifyExecutionCustody(ctx, child, kernel.CustodyRetired) == nil ||

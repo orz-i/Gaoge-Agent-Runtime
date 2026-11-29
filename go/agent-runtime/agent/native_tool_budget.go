@@ -5,7 +5,6 @@ import (
 	"errors"
 
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/budget"
-	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/internal/callbackscope"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/plugin"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/tools"
@@ -70,7 +69,6 @@ func (r *Runner) executeNativeTool(ctx context.Context, source kernel.Snapshot, 
 	event := kernel.EventDraft{Type: "tool.dispatch_intent", Message: q.Call.ID, Wakeup: true}
 	snapshot := source
 	stageAttempted := false
-	frame, _ := callbackscope.RootToolFrame(ctx).(*originalToolFrame)
 	result, entered, callErr := r.invokePendingTool(ctx, source, e.call, e.definition, release, func(callCtx context.Context) (kernel.Snapshot, error) {
 		stageAttempted = true
 		var next kernel.Snapshot
@@ -78,7 +76,6 @@ func (r *Runner) executeNativeTool(ctx context.Context, source kernel.Snapshot, 
 		if plan == nil {
 			// The unmetered owner may seal original no-entry across the
 			// intent ACK cut; no ledger reservation is being released.
-			frame.recordUnsent(q, "")
 			next, err = r.commitToolTransition(callCtx, source, state, source.Checkpoint, kernel.RunStatusRunning, event)
 		} else {
 			if err = r.requireNativeAdmission(callCtx, source.Run); err != nil {
@@ -95,17 +92,21 @@ func (r *Runner) executeNativeTool(ctx context.Context, source kernel.Snapshot, 
 		}
 		snapshot = next
 		if plan != nil {
-			frame.recordHold(q, scope, "")
 		}
 		return next, nil
 	}, func() {
 		if plan == nil {
-			frame.recordHold(q, "", "")
 		}
 	})
 	accounting := context.WithoutCancel(ctx)
 	if !entered {
 		if plan == nil {
+			if stageAttempted && snapshot.Run.Revision == source.Run.Revision {
+				// Failed intent ACK is not this caller's no-entry evidence for
+				// an identical target committed by a possible concurrent owner.
+				latest, loadErr := r.runtime.Load(accounting, source.Run.ID)
+				return latest, true, errors.Join(ErrToolOutcomeUnknown, callErr, loadErr)
+			}
 			var next kernel.Snapshot
 			var done bool
 			var err error
@@ -131,13 +132,11 @@ func (r *Runner) executeNativeTool(ctx context.Context, source kernel.Snapshot, 
 			return current, true, errors.Join(ErrToolOutcomeUnknown, callErr)
 		}
 		if snapshot.Run.Revision == source.Run.Revision+1 && sameToolTransitionSource(current, snapshot) {
-			frame.recordUnsent(q, scope)
 			next, done, err := r.parkOriginalUnsentTool(accounting, current, currentState, q.Call, callErr)
 			r.noteNativeAdmissionReturn(next, err)
 			return next, done, err
 		}
 		snapshot, state = current, currentState
-		frame.recordHold(q, scope, "")
 	}
 	late := errors.Is(callErr, ErrToolLateResult)
 	receiptErr := callErr
@@ -149,16 +148,14 @@ func (r *Runner) executeNativeTool(ctx context.Context, source kernel.Snapshot, 
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return snapshot, true, ctxErr
 		}
-		if terminal {
-			e.state = state
-			return r.persistToolReturn(ctx, snapshot, e, result, receiptErr)
-		}
-		if tools.ValidRetryableNoEffectReceipt(result, receiptErr, q.Call.ID) {
+		if !terminal && tools.ValidRetryableNoEffectReceipt(result, receiptErr, q.Call.ID) {
 			state.ToolDispatchID = ""
 			failed, err := r.fail(ctx, snapshot, state, "agent.tool_retry_exhausted", errors.Join(ErrToolFailure, receiptErr))
 			return failed, false, err
 		}
-		return snapshot, true, errors.Join(ErrToolOutcomeUnknown, receiptErr)
+		if !terminal {
+			return snapshot, true, errors.Join(ErrToolOutcomeUnknown, receiptErr)
+		}
 	}
 	if plan == nil && !terminal && pendingKind == "" {
 		return snapshot, true, errors.Join(ErrToolOutcomeUnknown, ErrToolReceiptMismatch, tools.ValidateExecutionResult(result))
@@ -176,10 +173,9 @@ func (r *Runner) executeNativeTool(ctx context.Context, source kernel.Snapshot, 
 		}
 		next, yielded := snapshot, true
 		switch {
-		case terminal && plan != nil:
+		case terminal:
 			next, err = r.recordBudgetedToolReceipt(accounting, snapshot, state, q, result, receiptErr, settlement)
 		case terminal || pendingKind != "":
-			frame.recordHold(q, scope, pendingKind)
 			e.state, e.ledger = state, settlement
 			writeCtx := ctx
 			if plan != nil {
@@ -201,7 +197,6 @@ func (r *Runner) executeNativeTool(ctx context.Context, source kernel.Snapshot, 
 		}
 		if settlement != nil {
 			if terminal {
-				frame.recordSettled(q, settlement.Next())
 			}
 			if err = a.ports.Project(accounting, settlement.Next()); err != nil {
 				return next, true, err
@@ -210,7 +205,7 @@ func (r *Runner) executeNativeTool(ctx context.Context, source kernel.Snapshot, 
 		if (terminal || pendingKind != "") && late {
 			return next, true, ErrToolLateResult
 		}
-		if terminal && plan != nil {
+		if terminal {
 			recovered, _, err := r.preparePendingToolExecution(next)
 			if err != nil {
 				return next, true, err
@@ -266,7 +261,7 @@ func (a *BoundedBudgetAdapter) planToolReturn(ctx context.Context, scope string,
 }
 
 func (r *Runner) recordBudgetedToolReceipt(ctx context.Context, s kernel.Snapshot, state runState, q tools.ExecutionRequest, result tools.ExecutionResult, callErr error, ledger *budget.LedgerMutation) (kernel.Snapshot, error) {
-	if ledger == nil || state.ToolDispatchID != q.Call.ID {
+	if state.ToolDispatchID != q.Call.ID {
 		return s, ErrToolReceiptMismatch
 	}
 	outcome := newToolOutcomeReceipt(result, callErr)

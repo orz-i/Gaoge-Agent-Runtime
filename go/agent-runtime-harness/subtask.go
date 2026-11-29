@@ -419,7 +419,7 @@ func (runner *Runner) ResolveSubtaskApproval(ctx context.Context, turnID, taskID
 	if decodeErr != nil {
 		return Snapshot{}, decodeErr
 	}
-	a := kernel.ManagedApprovalDecision{CheckpointID: checkpointID, Decision: string(request.Decision), Comment: strings.TrimSpace(request.Comment)}
+	a := kernel.ApprovalDecision{CheckpointID: checkpointID, Decision: string(request.Decision), Comment: strings.TrimSpace(request.Comment)}
 	ctx, nativeApproval, err := runner.prepareApprovalDispatch(ctx, turn, invocation, snapshot, a)
 	if err != nil {
 		return Snapshot{}, err

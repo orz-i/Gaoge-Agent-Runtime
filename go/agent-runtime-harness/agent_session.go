@@ -225,12 +225,7 @@ func OpenAgentSession(options AgentSessionOptions) (*SessionClient, error) {
 			return nil, ErrInvalidRequest
 		}
 	}
-	if options.Runtime.HasManagedRecoveryHost() {
-		host, ok := options.Store.(kernel.ManagedRecoveryHostStore)
-		if !ok || !options.Runtime.UsesManagedRecoveryHost(host) {
-			return nil, ErrInvalidRequest
-		}
-	}
+
 	var delegation *DelegationToolHandler
 	if options.DelegationPolicy != nil {
 		delegation = NewDelegationToolHandler()

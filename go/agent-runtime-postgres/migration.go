@@ -1,14 +1,11 @@
 package postgres
 
 import (
-	"crypto/rand"
-	"encoding/hex"
 	"errors"
 
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-postgres/models"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/budget/sqlledger"
 	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
 )
 
 var ErrNilDatabase = errors.New("postgres kernel store database is nil")
@@ -21,8 +18,7 @@ var ErrUnsupportedSchema = errors.New("unsupported PostgreSQL Kernel profile: st
 func Models() []interface{} {
 	return []interface{}{
 		&models.KernelRunRecord{}, &models.KernelStateHistoryRecord{}, &models.KernelRunIdentityRecord{}, &models.KernelEventRecord{}, &models.KernelTransitionOutboxRecord{},
-		&models.KernelEffectRecord{}, &models.KernelEffectOwnerRecord{},
-		&models.KernelManagedAuthorityRecord{}, &models.KernelManagedHistoryRecord{},
+		&models.KernelEffectRecord{},
 		&models.RunRelationRecord{}, &sqlledger.Record{},
 	}
 }
@@ -34,29 +30,16 @@ func Migrate(db *gorm.DB) error {
 	return db.Transaction(func(tx *gorm.DB) error {
 		// A stopped-writer hard cut, never an implicit upgrade of a live
 		// original execution or its permanent identity.
-		for _, old := range []string{"agent_harness_budgets", "agent_kernel_child_effect_grants", "agent_kernel_grant_identities", "agent_kernel_owned_retirements", "agent_kernel_managed_transfers"} {
+		for _, old := range []string{"agent_harness_budgets", "agent_kernel_child_effect_grants", "agent_kernel_grant_identities", "agent_kernel_owned_retirements", "agent_kernel_managed_transfers", "agent_kernel_managed_authority", "agent_kernel_managed_history", "agent_kernel_effect_owners"} {
 			if tx.Migrator().HasTable(old) {
 				return ErrUnsupportedSchema
 			}
 		}
-		if tx.Migrator().HasTable(&models.KernelRunRecord{}) &&
-			(!tx.Migrator().HasTable(&models.KernelEffectRecord{}) || !tx.Migrator().HasTable(&models.KernelEffectOwnerRecord{}) || !tx.Migrator().HasTable(&models.KernelStateHistoryRecord{})) {
+		if tx.Migrator().HasTable(&models.KernelEffectRecord{}) && !tx.Migrator().HasColumn(&models.KernelEffectRecord{}, "InputJSON") {
 			return ErrUnsupportedSchema
 		}
-		if tx.Migrator().HasTable(&models.KernelManagedHistoryRecord{}) {
-			// Terminal was emitted even for unresolved transfers. Refuse
-			// the old wire before any schema write, including JSON null.
-			predicate := "jsonb_exists(payload::jsonb, 'Terminal')"
-			if tx.Name() == "sqlite" {
-				predicate = "json_type(payload, '$.Terminal') IS NOT NULL"
-			}
-			var retired int64
-			if err := tx.Model(&models.KernelManagedHistoryRecord{}).Where(predicate).Count(&retired).Error; err != nil {
-				return err
-			}
-			if retired != 0 {
-				return ErrUnsupportedSchema
-			}
+		if tx.Migrator().HasTable(&models.KernelRunRecord{}) && !tx.Migrator().HasColumn(&models.KernelRunRecord{}, "Frontier") {
+			return ErrUnsupportedSchema
 		}
 		if err := tx.AutoMigrate(Models()...); err != nil {
 			return err
@@ -65,12 +48,7 @@ func Migrate(db *gorm.DB) error {
 			return err
 		}
 
-		var namespace [32]byte
-		if _, err := rand.Read(namespace[:]); err != nil {
-			return err
-		}
-		row := models.KernelManagedAuthorityRecord{Key: "managed-recovery-authority/v1", Namespace: hex.EncodeToString(namespace[:]), Generation: 1, Version: 1}
-		return tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&row).Error
+		return nil
 	})
 }
 

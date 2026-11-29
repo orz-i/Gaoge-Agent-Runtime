@@ -99,7 +99,7 @@ func (a *BoundedContextAdapter) hydrate(ctx context.Context, inv plugin.RunInvoc
 	if hydrated == nil || source.RunID != inv.RunID || len(source.SourceBinding) == 0 || !json.Valid(source.SourceBinding) {
 		return ctx, BoundedContextHydration{}, ErrInvalidRequest
 	}
-	callbackscope.Operation(ctx, a, "managed.hydrated", source)
+	callbackscope.Operation(ctx, a, "context.hydrated", source)
 	return hydrated, source, nil
 }
 
@@ -107,12 +107,6 @@ func (a *BoundedContextAdapter) finishHydration(ctx context.Context, source Boun
 	// Hydration has returned and all downstream work has actually exited.
 	// There is no hidden post-Next Host callback here.
 	callbackscope.Record(ctx, a, "context.hydrate.returned", source)
-}
-
-func (a *BoundedContextAdapter) prepareManaged(ctx context.Context, incoming model.Request) (prepared model.Request, prepareErr error) {
-	callbackscope.ManagedPrepareEntered(ctx, a)
-	defer func() { callbackscope.ManagedPrepareReturned(ctx, a, prepared, prepareErr) }()
-	return a.prepare(ctx, incoming, nil)
 }
 
 // prepare owns the only Context preparation algorithm. Only a rejection

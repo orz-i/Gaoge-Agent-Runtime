@@ -28,11 +28,6 @@ type contextSummaryPorts struct {
 	resolve ModelWindowResolver
 }
 
-func (p contextSummaryPorts) ContextSummaryRecoveryHost() kernel.ManagedRecoveryHostStore {
-	host, _ := p.store.(kernel.ManagedRecoveryHostStore)
-	return host
-}
-
 func summaryTurn(turn Turn) agent.SummaryTurn {
 	value := agent.SummaryTurn{
 		ID: turn.ID, SessionID: turn.SessionID, ConfigSnapshotID: turn.ConfigSnapshotID,

@@ -747,7 +747,6 @@ func Models() []any {
 	return []any{
 		&sessionRecord{}, &turnRecord{}, &invocationRecord{}, &interactionRecord{}, &configRecord{},
 		&contextCheckpointRecord{}, &contextHeadRecord{}, &contextArtifactRecord{}, &itemRecord{},
-		&managedAuthorityRecord{},
 	}
 }
 
@@ -772,7 +771,7 @@ func Migrate(db *gorm.DB) error {
 		if err := tx.AutoMigrate(Models()...); err != nil {
 			return err
 		}
-		return initializeManagedAuthority(tx)
+		return nil
 	})
 }
 
@@ -1476,7 +1475,7 @@ func appendItemTx(tx *gorm.DB, value harness.Item, outcome *itemAppendOutcome) e
 	if err = lockTurn(tx, value.TurnID); err != nil {
 		return err
 	}
-	if harness.IsManagedDispatchClosure(value) {
+	if harness.IsRetiredAuthorityItem(value) {
 		return harness.ErrConflict
 	}
 	// The original authority namespace and its completion identity are

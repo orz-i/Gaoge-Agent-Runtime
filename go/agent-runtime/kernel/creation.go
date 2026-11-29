@@ -70,7 +70,7 @@ func DecodeCreationDecision(runID, payload string) (RunCreationDecision, error) 
 }
 
 func (r *Runtime) DecideBeforeCreate(ctx context.Context, c RunCreationDecision) (RunCreationDecision, error) {
-	if r == nil || ctx == nil || r.execution != nil || r.physicalGrant != nil || !c.Valid() {
+	if r == nil || ctx == nil || r.execution != nil || !c.Valid() {
 		return RunCreationDecision{}, ErrInvalidInput
 	}
 	return r.store.DecideBeforeCreate(ctx, c)

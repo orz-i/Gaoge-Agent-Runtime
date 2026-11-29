@@ -11,7 +11,7 @@ import (
 )
 
 // Approval Items project the committed original Runtime approval journal.
-func approvalProjection(turnID, invID, runID string, subtask bool, a kernel.ManagedApprovalDecision, request Item, children []Item, after uint64, now time.Time) (Item, bool, error) {
+func approvalProjection(turnID, invID, runID string, subtask bool, a kernel.ApprovalDecision, request Item, children []Item, after uint64, now time.Time) (Item, bool, error) {
 	decision, err := approvalDecisionFact(turnID, invID, runID, subtask, a, now)
 	if err != nil {
 		return Item{}, false, err
@@ -37,7 +37,7 @@ func approvalProjection(turnID, invID, runID string, subtask bool, a kernel.Mana
 	}
 }
 
-func verifyNativeApprovalProjection(turnID, invID, runID string, a kernel.ManagedApprovalDecision, items []Item) error {
+func verifyNativeApprovalProjection(turnID, invID, runID string, a kernel.ApprovalDecision, items []Item) error {
 	parent := stableID("hia", turnID, a.CheckpointID)
 	var request Item
 	var children []Item
@@ -53,7 +53,7 @@ func verifyNativeApprovalProjection(turnID, invID, runID string, a kernel.Manage
 	return err
 }
 
-func (r *Runner) readNativeApprovalProjection(ctx context.Context, turn Turn, inv Invocation, a kernel.ManagedApprovalDecision, now time.Time) (Item, bool, error) {
+func (r *Runner) readNativeApprovalProjection(ctx context.Context, turn Turn, inv Invocation, a kernel.ApprovalDecision, now time.Time) (Item, bool, error) {
 	parent := stableID("hia", turn.ID, a.CheckpointID)
 	request, err := r.store.GetItem(ctx, parent)
 	if err != nil {
@@ -106,7 +106,7 @@ func (r *Runner) recordNativeApprovalDecisions(ctx context.Context, turn Turn, i
 
 // Root and child approvals bind the same original journal request before
 // invoking the callback. Legacy parented children keep their Host request.
-func (r *Runner) prepareApprovalDispatch(ctx context.Context, turn Turn, inv Invocation, source kernel.Snapshot, a kernel.ManagedApprovalDecision) (context.Context, bool, error) {
+func (r *Runner) prepareApprovalDispatch(ctx context.Context, turn Turn, inv Invocation, source kernel.Snapshot, a kernel.ApprovalDecision) (context.Context, bool, error) {
 	if inv.ParentItemID != "" && source.Run.ParentRunID != "" {
 		return ctx, false, nil
 	}
@@ -124,19 +124,12 @@ func (r *Runner) approvalCallback(source kernel.Snapshot, decision plugin.Approv
 
 // The original native approval gate, not a Host Dispatch, elects control.
 // Root and independently owned local Named Agents consume the same journal.
-func (r *Runner) resolveNativeApproval(ctx context.Context, native *agent.Runner, turn Turn, inv Invocation, source kernel.Snapshot, a kernel.ManagedApprovalDecision, physical func(context.Context) (kernel.Snapshot, error)) (kernel.Snapshot, error) {
+func (r *Runner) resolveNativeApproval(ctx context.Context, native *agent.Runner, turn Turn, inv Invocation, source kernel.Snapshot, a kernel.ApprovalDecision, physical func(context.Context) (kernel.Snapshot, error)) (kernel.Snapshot, error) {
 	if err := r.requireInvocationRootModelOutputCeiling(ctx, inv); err != nil {
 		return kernel.Snapshot{}, err
 	}
 	if err := r.originalNativeCommand(ctx, inv); err != nil {
 		return kernel.Snapshot{}, errors.Join(ErrConflict, err)
 	}
-	if _, exists, err := r.readNativeApprovalProjection(ctx, turn, inv, a, source.Run.UpdatedAt); err != nil || exists {
-		return kernel.Snapshot{}, errors.Join(ErrConflict, err)
-	}
-	result, outcome, err := r.observeNativeCommand(ctx, native, inv, "resolve-approval", &a, physical)
-	if inv.ParentItemID != "" && err == nil && (!outcome.Matches(inv.ExecutionRefID, plugin.RunResolveApproval) || outcome.Kind() == agent.PhysicalCallCreated || outcome.Kind() == agent.PhysicalCallNotEntered) {
-		return kernel.Snapshot{}, ErrExecutionOutcomeUnknown
-	}
-	return result, err
+	return physical(ctx)
 }

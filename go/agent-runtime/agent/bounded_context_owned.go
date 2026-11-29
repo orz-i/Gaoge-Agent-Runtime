@@ -30,17 +30,6 @@ func (e provenCandidateRejection) Unwrap() error { return e.cause }
 // neither claims managed suspension nor grants trust to generic Host callbacks.
 func (r *Runner) prepareBoundedContext(ctx context.Context, source kernel.Snapshot, request model.Request) (model.Request, error) {
 	a := r.boundedContext
-	// A managed transfer must retain the exact original hydrated frame's
-	// preparation evidence. The actual preparation and sampling selection
-	// remain the same concrete operation as the ordinary native path.
-	if _, bound := r.managedOriginalDispatch(ctx, source.Run.ID); r.managedRecovery && (bound || r.managedObligationSource != nil) {
-		prepared, err := a.prepareManaged(ctx, model.CloneRequest(request))
-		r.noteRootCallbackFailure(err)
-		if err == nil && !validPreparedModelRequest(request, prepared) {
-			err = ErrInvalidRequest
-		}
-		return model.CloneRequest(prepared), err
-	}
 	callCtx, ticket := callbackscope.EnterPreparation(ctx, request.RunID, a, struct {
 		Source  kernel.Snapshot
 		Request model.Request

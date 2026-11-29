@@ -38,29 +38,6 @@ type ControlGuard struct {
 	// Unexported and minted only by first-party Feature validators; custom SDK
 	// consumers and independent Store adapters cannot forge a guarded resume.
 	verified *featurecontrol.Proof
-	managed  *ManagedAdmissionProof
-}
-
-// CancellationGuard carries the already authorized original recovery source
-// into the ordinary terminal control transaction. It confers no dispatch.
-func (p ManagedAdmissionProof) CancellationGuard() ControlGuard {
-	return ControlGuard{Kind: ControlCancel, managed: &p}
-}
-
-// ManagedCancellation identifies a sealed cancellation of the original
-// expired physical effect. The Store constructs the terminal mutation from
-// that source under its own lock; no caller-provided mutation is accepted.
-func (g *ControlGuard) ManagedCancellation(runID string, revision uint64, m StoreMutation) (ManagedAdmissionProof, bool, error) {
-	if g == nil || g.managed == nil {
-		return ManagedAdmissionProof{}, false, nil
-	}
-	p := *g.managed
-	if g.Kind != ControlCancel || g.CheckpointID != "" || g.BlockedCode != "" || g.WaitID != "" || g.WaitDeadlineAt != nil || g.verified != nil ||
-		!p.Matches(p.transfer, ManagedCancel) || runID != p.transfer.SafePoint.Host.RunID || revision != p.transfer.SafePoint.Source.Run.Revision ||
-		!reflect.DeepEqual(m, StoreMutation{}) {
-		return p, true, ErrExecutionConflict
-	}
-	return p, true, nil
 }
 
 // ValidateControl is pure, Feature-neutral gate validation. Store adapters
@@ -73,6 +50,7 @@ func ValidateControl(current Snapshot, guard ControlGuard, mutation StoreMutatio
 	}
 	// Control may not rewrite immutable Run identity or change its deadline.
 	if next.Run.Kind != current.Run.Kind || next.Run.Actor != current.Run.Actor ||
+		next.Run.Frontier != current.Run.Frontier ||
 		next.Run.Thread != current.Run.Thread || next.Run.Goal != current.Run.Goal ||
 		next.Run.RequestID != current.Run.RequestID ||
 		next.Run.ParentRunID != current.Run.ParentRunID || next.Run.BudgetScopeID != current.Run.BudgetScopeID || next.Run.LogicalParentRunID != current.Run.LogicalParentRunID ||
@@ -171,6 +149,9 @@ func ValidateControl(current Snapshot, guard ControlGuard, mutation StoreMutatio
 			return ErrInvalidInput
 		}
 	case ControlCancel:
+		if current.Run.Kind == "agent.remote" {
+			return ErrEffectPending
+		}
 		if guard.WaitID != "" || guard.WaitDeadlineAt != nil {
 			return ErrInvalidInput
 		}
@@ -179,6 +160,9 @@ func ValidateControl(current Snapshot, guard ControlGuard, mutation StoreMutatio
 			return ErrInvalidInput
 		}
 	case ControlDeadline:
+		if current.Run.Kind == "agent.remote" {
+			return ErrEffectPending
+		}
 		if guard.WaitID != "" || guard.WaitDeadlineAt != nil {
 			return ErrInvalidInput
 		}
@@ -203,17 +187,6 @@ func (runtime *Runtime) ApplyControl(ctx context.Context, runID string, expected
 	if runtime == nil || mutation.Ledger != nil || hasReservedApplyEvidence(mutation.Events) {
 		return Snapshot{}, false, controlNoEffectBeforeStore(ErrInvalidInput)
 	}
-	if guard.managed != nil {
-		if ctx == nil || runtime.execution != nil || runtime.physicalGrant != nil || permit != nil || !reflect.DeepEqual(mutation, Mutation{}) {
-			return Snapshot{}, false, ErrExecutionConflict
-		}
-		// Exact ACK replay is evaluated under the same native commit.
-		return runtime.store.Commit(ctx, runID, expectedRevision, StoreMutation{}, ControlCommit(guard))
-	}
-
-	if runtime.execution != nil && (guard.Kind != ControlApproval || runtime.physicalGrant == nil || !runtime.physicalGrant.IsOwned() || !runtime.physicalGrant.MatchesExecution(*runtime.execution)) {
-		return Snapshot{}, false, controlNoEffectBeforeStore(ErrInvalidInput)
-	}
 	current, err := runtime.Load(ctx, runID)
 	if err != nil {
 		return Snapshot{}, false, controlNoEffectBeforeStore(err)
@@ -225,18 +198,6 @@ func (runtime *Runtime) ApplyControl(ctx context.Context, runID string, expected
 		return Snapshot{}, false, controlNoEffectBeforeStore(err)
 	}
 	next := runtime.makeStoreMutation(current, mutation)
-	if runtime.physicalGrant != nil {
-		if current.Run.ID != runtime.physicalGrant.ChildRunID {
-			return Snapshot{}, false, controlNoEffectBeforeStore(ErrExecutionConflict)
-		}
-		next.PhysicalPermit = PhysicalApplyPermit{
-			grant:     *runtime.physicalGrant,
-			execution: runtime.execution,
-			proof: featurecontrol.Seal(current.Run.ID, current.Run.Revision,
-				physicalFeatureProofDomain(current.Run.Kind, "apply"),
-				runtime.physicalGrant.ID, current.State, current.Checkpoint),
-		}
-	}
 	// The Store sees the exact same unforgeable, mutation-bound proof and
 	// checks it again under the authoritative transaction/row lock.
 	guard.verified = permit

@@ -272,7 +272,7 @@ func (runner *Runner) ResolveApproval(
 	if err != nil {
 		return Snapshot{}, err
 	}
-	a := kernel.ManagedApprovalDecision{CheckpointID: request.CheckpointID, Decision: string(request.Decision), Comment: strings.TrimSpace(request.Comment)}
+	a := kernel.ApprovalDecision{CheckpointID: request.CheckpointID, Decision: string(request.Decision), Comment: strings.TrimSpace(request.Comment)}
 	if err = runner.recordApprovalRequestItem(ctx, turn, invocation, runtimeSnapshot); err != nil {
 		return Snapshot{}, err
 	}
@@ -659,14 +659,7 @@ func NewRunner(dependencies Dependencies) (*Runner, error) {
 	if !native.ObservesKernelRuntime(dependencies.Runtime) {
 		return nil, ErrInvalidRequest
 	}
-	if native.SupportsManagedRecovery() {
-		host, supported := dependencies.Store.(kernel.ManagedRecoveryHostStore)
-		if !supported || !native.ObservesKernelRuntime(dependencies.Runtime) || !dependencies.Runtime.UsesManagedRecoveryHost(host) ||
-			!native.NativeRootCallbacksScoped() || dependencies.Interactions != nil ||
-			(dependencies.Budget != nil && dependencies.Budget.dependencies.Runtime != dependencies.Runtime) {
-			return nil, ErrInvalidRequest
-		}
-	}
+
 	if dependencies.Budget != nil {
 		if dependencies.Budget.dependencies.Runtime != dependencies.Runtime {
 			return nil, ErrInvalidRequest
@@ -1022,9 +1015,7 @@ func (runner *Runner) Cancel(ctx context.Context, turnID string, reason string) 
 			return Snapshot{}, loadErr
 		}
 	}
-	if managed, recognized, managedErr := runner.cancelManagedOriginal(ctx, turn, invocation, reason); recognized {
-		return managed, managedErr
-	}
+
 	intent, err := runner.cancelPreflightWithIntent(ctx, turn, invocation.ExecutionRefID,
 		func() error {
 			if checkErr := runner.checkInteractionCancellation(ctx, turn, ""); checkErr != nil {
@@ -1665,7 +1656,7 @@ func (runner *Runner) requireInvocationRootModelOutputCeiling(ctx context.Contex
 		return err
 	}
 	view, viewErr := agent.ViewState(current)
-	if viewErr != nil || view.ManagedRecovery != runner.agent.SupportsManagedRecovery() {
+	if viewErr != nil {
 		return ErrInvalidRequest
 	}
 	return nil
@@ -1706,7 +1697,7 @@ func (runner *Runner) recordApprovalDecisionItem(
 	pending approvalRequestItemPayload,
 	request ResolveApprovalRequest,
 ) error {
-	item, err := approvalDecisionFact(turn.ID, invocation.ID, invocation.ExecutionRefID, invocation.ParentItemID != "", kernel.ManagedApprovalDecision{
+	item, err := approvalDecisionFact(turn.ID, invocation.ID, invocation.ExecutionRefID, invocation.ParentItemID != "", kernel.ApprovalDecision{
 		CheckpointID: pending.CheckpointID, Decision: string(request.Decision), Comment: strings.TrimSpace(request.Comment),
 	}, runner.clock.Now().UTC())
 	if err != nil {

@@ -5,27 +5,6 @@ import (
 	"fmt"
 )
 
-func validateFinalRetirements(ctx context.Context, q schemaQuery) error {
-	var pending int
-	if err := q.QueryRowContext(ctx, `SELECT count(*) FROM runtime_managed_history WHERE json_type(CAST(payload_json AS TEXT),'$.State') IS NOT NULL
-        OR json_type(CAST(payload_json AS TEXT),'$.Selection.ID') IS NOT NULL
-        OR json_type(CAST(payload_json AS TEXT),'$.Terminal') IS NOT NULL`).Scan(&pending); err != nil {
-		return err
-	}
-	if pending != 0 {
-		return fmt.Errorf("%w: retired managed wire requires a fresh profile", ErrUnsupportedSchema)
-	}
-	if err := q.QueryRowContext(ctx, `SELECT count(*) FROM runtime_effects
-        WHERE retirement_json<>'' AND (json_type(retirement_json,'$.Phase') IS NOT NULL
-        OR json_type(retirement_json,'$.ACKIdentity') IS NOT NULL)`).Scan(&pending); err != nil {
-		return err
-	}
-	if pending != 0 {
-		return fmt.Errorf("%w: retired receipt wire requires a fresh profile", ErrUnsupportedSchema)
-	}
-	return nil
-}
-
 // The native ledger cannot contain an existing live Agent without its
 // original Run binding. No historical charge or execution fact is inferred
 // or rewritten by Open or migration.

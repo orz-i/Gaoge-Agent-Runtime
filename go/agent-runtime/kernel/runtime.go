@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/budget"
-	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/internal/featurecontrol"
 )
 
 // Clock supplies orchestration time.
@@ -45,6 +44,22 @@ func (runtime *Runtime) Cancel(
 	}
 	if current.Run.Revision != expectedRevision {
 		return Snapshot{}, controlNoEffectBeforeStore(ErrConflict)
+	}
+	// A remote shadow is not a local execution. Until its original adapter
+	// records protocol evidence, generic subtree control cannot forge an ACK.
+	if current.Run.Kind == "agent.remote" {
+		return current, controlNoEffectBeforeStore(ErrEffectPending)
+	}
+	children, err := runtime.store.ListChildren(ctx, runID)
+	if err != nil {
+		return Snapshot{}, controlNoEffectBeforeStore(err)
+	}
+	for _, child := range children {
+		if !terminalStatus(child.Run.Status) {
+			if _, err = runtime.Cancel(ctx, child.Run.ID, child.Run.Revision, reason); err != nil {
+				return Snapshot{}, err
+			}
+		}
 	}
 	controlRuntime := runtime
 	if runtime != nil && runtime.execution != nil {
@@ -104,8 +119,6 @@ type Dependencies struct {
 	Store Store
 	Clock Clock
 	IDs   IDSource
-	// ManagedRecoveryHost is trusted storage configured once, never a per-call issuer.
-	ManagedRecoveryHost ManagedRecoveryHostStore
 }
 
 // Runtime owns feature-neutral Run transitions and no background workers.
@@ -116,13 +129,6 @@ type Runtime struct {
 	// execution optionally binds this Runtime to one Store-authorized segment.
 	// It is never inherited by a fresh Runtime created from the same Store.
 	execution *ExecutionLease
-	// physicalGrant binds a first-party parented or owned
-	// Agent execution segment to its original Store Grant.
-	// A Store mutation carries a fresh per-revision proof to prevent another
-	// worker from modifying this Root while physical effects are in flight.
-	physicalGrant *ChildExecutionGrant
-	managedIntent *ManagedSafePointProof
-	managedHost   *managedHostRegistration
 }
 
 // New creates a minimal Runtime with no optional feature dependencies.
@@ -136,11 +142,7 @@ func New(dependencies Dependencies) (*Runtime, error) {
 	if dependencies.IDs == nil {
 		dependencies.IDs = randomIDSource{}
 	}
-	registration, err := newManagedHostRegistration(dependencies.ManagedRecoveryHost)
-	if err != nil {
-		return nil, err
-	}
-	return &Runtime{store: dependencies.Store, clock: dependencies.Clock, ids: dependencies.IDs, managedHost: registration}, nil
+	return &Runtime{store: dependencies.Store, clock: dependencies.Clock, ids: dependencies.IDs}, nil
 }
 
 // Create starts one explicitly selected Runtime Kind.
@@ -270,36 +272,6 @@ func (runtime *Runtime) apply(ctx context.Context, runID string, expectedRevisio
 		}
 	}
 	proposed := runtime.makeStoreMutation(current, mutation)
-	if runtime.physicalGrant != nil {
-		if current.Run.ID != runtime.physicalGrant.ChildRunID {
-			return Snapshot{}, ErrExecutionConflict
-		}
-		proposed.PhysicalPermit = PhysicalApplyPermit{
-			grant:     *runtime.physicalGrant,
-			execution: runtime.execution,
-			proof: featurecontrol.Seal(current.Run.ID, current.Run.Revision,
-				physicalFeatureProofDomain(current.Run.Kind, "apply"),
-				runtime.physicalGrant.ID, current.State, current.Checkpoint),
-		}
-	}
-	if runtime.managedIntent != nil {
-		candidate := runtime.managedIntent.point
-		if runtime.execution == nil || runtime.physicalGrant == nil || !runtime.managedIntent.proof.Matches(current.Run.ID, current.Run.Revision, "managed_intent_source", runtime.physicalGrant.ID, current.State, candidate) {
-			return Snapshot{}, ErrExecutionConflict
-		}
-		candidate.Source = Snapshot{Run: proposed.Record.Run, State: cloneJSON(proposed.Record.State), Checkpoint: cloneCheckpoint(proposed.Record.Checkpoint), Result: cloneResult(proposed.Record.Result), EventHead: current.EventHead + int64(len(proposed.Events))}
-		if !candidate.Valid() {
-			return Snapshot{}, ErrInvalidInput
-		}
-		if mutation.Ledger != nil {
-			p, ok := candidate.AgentObligations()
-			l := mutation.Ledger.Next()
-			if !ok || p.LedgerRevision != l.Revision || !p.MatchesLiveLedger(l, candidate.Host) {
-				return Snapshot{}, budget.ErrLedgerConflict
-			}
-		}
-		proposed.ManagedSafePoint = ManagedSafePointProof{point: candidate, proof: featurecontrol.Seal(current.Run.ID, current.Run.Revision, "managed_safe_point", runtime.physicalGrant.ID, current.State, candidate)}
-	}
 	out, _, err := runtime.store.Commit(ctx, runID, expectedRevision, proposed, CommitAuthority{Lease: runtime.execution})
 	return out, err
 }

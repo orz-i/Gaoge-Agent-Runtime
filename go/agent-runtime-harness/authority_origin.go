@@ -1,6 +1,9 @@
 package harness
 
-import "strings"
+import (
+	"encoding/json"
+	"strings"
+)
 
 // ValidReservedAuthorityOrigin is a pure write-admission guard shared by
 // Memory and SQL. No Item may use either original physical-operation
@@ -53,4 +56,11 @@ func ValidReservedAuthorityCompletion(value Item, parent Item, found bool) bool 
 			parent.ParentItemID == ExecutionDispatchParentItemID
 	}
 	return true
+}
+
+// Retired Managed Host receipts are not new admissible product facts.
+func IsRetiredAuthorityItem(item Item) bool {
+	var v struct{ Boundary string }
+	_ = json.Unmarshal(item.Payload, &v)
+	return v.Boundary == "managed_dispatch_transferred" || v.Boundary == "managed_dispatch_cancelled_before_next_effect"
 }

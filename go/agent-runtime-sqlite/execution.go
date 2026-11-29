@@ -47,9 +47,6 @@ func (s *Store) AcquireExecution(ctx context.Context, req kernel.ExecutionAcquir
 		return kernel.ExecutionLease{}, conflictOrDatabaseError(err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	if err = ownedGrantBlocks(ctx, tx, req.RunID, nil, true); err != nil {
-		return kernel.ExecutionLease{}, err
-	}
 	now, err := sqliteExecutionNow(ctx, tx)
 	if err != nil {
 		return kernel.ExecutionLease{}, err
@@ -102,9 +99,6 @@ func (s *Store) RenewExecution(ctx context.Context, req kernel.ExecutionRenewReq
 		return kernel.ExecutionLease{}, conflictOrDatabaseError(err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	if err = ownedGrantBlocks(ctx, tx, req.Lease.RunID, &req.Lease, false); err != nil {
-		return kernel.ExecutionLease{}, err
-	}
 	now, err := sqliteExecutionNow(ctx, tx)
 	if err != nil {
 		return kernel.ExecutionLease{}, err
@@ -141,9 +135,6 @@ func (s *Store) ReleaseExecution(ctx context.Context, lease kernel.ExecutionLeas
 		return conflictOrDatabaseError(err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	if err = ownedGrantBlocks(ctx, tx, lease.RunID, nil, true); err != nil {
-		return err
-	}
 	now, err := sqliteExecutionNow(ctx, tx)
 	if err != nil {
 		return err
@@ -180,9 +171,6 @@ func (s *Store) CheckExecution(ctx context.Context, runID string, lease *kernel.
 		return conflictOrDatabaseError(err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	if err = ownedGrantBlocks(ctx, tx, runID, lease, false); err != nil {
-		return err
-	}
 	var epoch, expiry, now, quarantineRev int64
 	var owner, id, status string
 	err = tx.QueryRowContext(ctx, `SELECT execution_epoch,execution_owner,execution_lease_id,execution_expiry_ms,status,

@@ -88,9 +88,6 @@ func (store *KernelStore) AcquireExecution(ctx context.Context, request kernel.E
 		if err != nil {
 			return err
 		}
-		if scopeErr := pgRejectOwnedPhysical(tx, request.RunID); scopeErr != nil {
-			return scopeErr
-		}
 		now, err := pgStoreNow(tx)
 		if err != nil {
 			return err
@@ -99,7 +96,7 @@ func (store *KernelStore) AcquireExecution(ctx context.Context, request kernel.E
 		if err != nil {
 			return err
 		}
-		lease, err = kernel.PlanExecutionAcquire(kernel.Run{ID: current.RunID, Kind: kernel.RunKind(current.Kind), Status: kernel.RunStatus(current.Status)}, pgManagedLease(current), now, request, id, current.ExecutionQuarantineRevision != 0)
+		lease, err = kernel.PlanExecutionAcquire(kernel.Run{ID: current.RunID, Kind: kernel.RunKind(current.Kind), Status: kernel.RunStatus(current.Status)}, pgExecutionLease(current), now, request, id, current.ExecutionQuarantineRevision != 0)
 		if err != nil {
 			return err
 		}
@@ -122,7 +119,7 @@ func (store *KernelStore) AcquireExecution(ctx context.Context, request kernel.E
 		if persisted.ExecutionExpiresAt == nil {
 			return kernel.ErrExecutionConflict
 		}
-		lease = pgManagedLease(persisted)
+		lease = pgExecutionLease(persisted)
 		return nil
 	})
 	if err != nil {
@@ -139,9 +136,6 @@ func (store *KernelStore) RenewExecution(ctx context.Context, req kernel.Executi
 		current, err := lockKernelRun(tx, lease.RunID)
 		if err != nil {
 			return err
-		}
-		if scopeErr := pgMatchOwnedPhysical(tx, lease.RunID, &lease); scopeErr != nil {
-			return scopeErr
 		}
 		now, err := pgStoreNow(tx)
 		if err != nil {
@@ -188,9 +182,6 @@ func (store *KernelStore) ReleaseExecution(ctx context.Context, lease kernel.Exe
 		current, err := lockKernelRun(tx, lease.RunID)
 		if err != nil {
 			return err
-		}
-		if scopeErr := pgRejectOwnedPhysical(tx, lease.RunID); scopeErr != nil {
-			return scopeErr
 		}
 		now, err := pgStoreNow(tx)
 		if err != nil {
@@ -257,9 +248,6 @@ func (store *KernelStore) CheckExecution(ctx context.Context, runID string, leas
 	return store.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		record, err := lockKernelRun(tx, runID)
 		if err != nil {
-			return err
-		}
-		if err = pgMatchOwnedPhysical(tx, runID, lease); err != nil {
 			return err
 		}
 

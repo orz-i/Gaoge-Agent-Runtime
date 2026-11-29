@@ -140,16 +140,7 @@ func (runner *Runner) NotifyExternalToolResultReady(ctx context.Context, signal 
 		}
 		var next kernel.Snapshot
 		var applyErr error
-		grant, grantErr := runner.runtime.LookupChildExecution(ctx, signal.RunID)
-		if grantErr == nil && grant.IsOwned() {
-			completion, completionErr := runner.runtime.LookupPhysicalCallbackReturn(ctx, grant)
-			if snapshot.Run.ParentRunID != "" || completionErr != nil || !completion.HostCompleted {
-				return snapshot, ErrRootOutcomeUnknown
-			}
-			next, applyErr = runner.commitReturnedState(ctx, snapshot, grant, mutation)
-		} else if grantErr != nil && !errors.Is(grantErr, kernel.ErrNotFound) {
-			return snapshot, grantErr
-		} else if runner.runExecution != nil {
+		if runner.runExecution != nil {
 			// A waiting native Run may have a live/expired owner. This is a
 			// Feature-validated CONTROL, not permission to execute a Tool.
 			// Seal the exact wait identity/next state and recheck inside the

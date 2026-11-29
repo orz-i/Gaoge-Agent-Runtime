@@ -19,7 +19,6 @@ const maxListItems = 500
 
 // MemoryStore is the reference Store implementation used by conformance and small embedded hosts.
 type MemoryStore struct {
-	managedAuthority        kernel.ManagedAuthority
 	mu                      sync.RWMutex
 	sessions                map[string]Session
 	turns                   map[string]Turn
@@ -491,13 +490,8 @@ func listMemoryStoreValues[T any](
 
 // NewMemoryStore creates an empty isolated Harness Store.
 func NewMemoryStore() *MemoryStore {
-	authority, err := NewManagedHostAuthority()
-	if err != nil {
-		panic(err)
-	}
 	return &MemoryStore{
-		managedAuthority: authority,
-		sessions:         map[string]Session{}, turns: map[string]Turn{}, configs: map[string]ConfigSnapshot{},
+		sessions: map[string]Session{}, turns: map[string]Turn{}, configs: map[string]ConfigSnapshot{},
 		invocations: map[string]Invocation{}, invocationExecutionRefs: map[string]string{},
 		interactions: map[string]Interaction{}, contextCheckpoints: map[string]runtimecontext.Checkpoint{},
 		contextHeads: map[string]string{}, contextArtifacts: map[string]runtimecontext.Artifact{},
@@ -883,7 +877,7 @@ func (store *MemoryStore) AppendItem(ctx context.Context, value Item) (Item, boo
 		}
 		return cloneItem(existing), false, nil
 	}
-	if IsManagedDispatchClosure(value) {
+	if IsRetiredAuthorityItem(value) {
 		return Item{}, false, ErrConflict
 	}
 	if !ValidNativeNoRunProjection(ctx, value, store.invocationExecutionRefs[value.RunID] != "") {
@@ -1079,4 +1073,13 @@ func sameHostRef(left, right *HostRef) bool {
 		return left == nil && right == nil
 	}
 	return *left == *right
+}
+
+func (s *MemoryStore) appendSettlementItemLocked(item Item) {
+	item = cloneItem(item)
+	s.items[item.TurnID] = append(s.items[item.TurnID], item)
+	s.itemIDs[item.ID] = item
+	if item.ParentItemID != "" {
+		s.itemChildren[item.ParentItemID] = append(s.itemChildren[item.ParentItemID], item)
+	}
 }
