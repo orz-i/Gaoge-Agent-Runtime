@@ -135,15 +135,14 @@ func TestNativeDirectAndContinuationWorkerCompeteUnderSameLease(t *testing.T) {
 		t.Fatal("hosted worker never claimed first model dispatch")
 	}
 	// The hosted owner already committed a model-invocation intent, so
-	// reload its latest Revision to isolate the Store epoch conflict (rather
-	// than rejecting only a stale revision passed by the direct caller).
+	// reload the admitted revision so a competing caller reaches recovery.
 	latest, err := rt.Load(t.Context(), started.Run.ID)
 	if err != nil || latest.Run.Revision <= started.Run.Revision {
 		t.Fatalf("hosted owner did not persist its model intent: %+v err=%v", latest.Run, err)
 	}
-	grant, err := rt.LookupChildExecution(t.Context(), started.Run.ID)
-	if err != nil {
-		t.Fatal(err)
+	intent, err := rt.LoadEffect(t.Context(), latest.Run.Frontier)
+	if err != nil || intent.RunID != latest.Run.ID || intent.Kind != "model" || intent.Phase != kernel.EffectPending {
+		t.Fatalf("original model admission missing: %+v %v", intent, err)
 	}
 	_, contender := direct.Resume(t.Context(), started.Run.ID, latest.Run.Revision)
 	if !errors.Is(contender, agent.ErrModelOutcomeUnknown) || m.calls.Load() != 1 {
@@ -170,9 +169,9 @@ func TestNativeDirectAndContinuationWorkerCompeteUnderSameLease(t *testing.T) {
 		t.Fatal("parallel delivery duplicated Model")
 	}
 	unchanged, loadErr := rt.Load(t.Context(), started.Run.ID)
-	retained, grantErr := rt.LookupChildExecution(t.Context(), started.Run.ID)
-	if loadErr != nil || grantErr != nil || !reflect.DeepEqual(latest, unchanged) || grant != retained {
-		t.Fatalf("rejected activation changed owner: %v %v", loadErr, grantErr)
+	retained, effectErr := rt.LoadEffect(t.Context(), intent.ID)
+	if loadErr != nil || effectErr != nil || !reflect.DeepEqual(latest, unchanged) || !reflect.DeepEqual(intent, retained) {
+		t.Fatalf("rejected activation changed the original Run or Effect: %v %v", loadErr, effectErr)
 	}
 
 	close(m.release)

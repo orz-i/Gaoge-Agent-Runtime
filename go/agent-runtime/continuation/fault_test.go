@@ -7,7 +7,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/agent"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/continuation"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/memory"
@@ -25,7 +24,7 @@ func TestProjectorRetryAfterEnqueueBeforeOutboxAckDoesNotDuplicateJob(t *testing
 	if err != nil {
 		t.Fatal(err)
 	}
-	run := createRun(t, runtime, "ack-crash", agent.RunKind)
+	run := createRun(t, runtime, "ack-crash", "fixture")
 	committed, err := runtime.Apply(t.Context(), run.Run.ID, run.Run.Revision, kernel.Mutation{
 		Status: kernel.RunStatusRunning, State: json.RawMessage(`{}`),
 		Events: []kernel.EventDraft{{Type: "agent.model_continued", Message: "activation_budget", Wakeup: true}},

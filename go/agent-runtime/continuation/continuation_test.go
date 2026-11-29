@@ -12,6 +12,7 @@ import (
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/continuation"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/memory"
+	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/model"
 	queuecore "github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/queue"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/runrelation"
 )
@@ -29,8 +30,8 @@ func TestSchedulerEnqueuesOneOwningParentContinuation(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fixture := newSchedulerFixture(t)
-			parent := createRun(t, fixture.runtime, "parent", agent.RunKind)
-			child := createRun(t, fixture.runtime, "child", agent.RunKind)
+			parent := createRun(t, fixture.runtime, "parent", "fixture")
+			child := createRun(t, fixture.runtime, "child", "fixture")
 			ensureRelation(t, fixture.relations, runrelation.Draft{ParentRunID: parent.Run.ID, ChildRunID: child.Run.ID, Kind: tc.kind, OwnerNodeID: tc.owner})
 			completed := completeRun(t, fixture.runtime, child)
 			for range 2 {
@@ -85,7 +86,7 @@ func TestSchedulerProjectsUnknownWakeupAsGenericRunReady(t *testing.T) {
 }
 func TestSchedulerCoalescesBusinessPhaseWakeupsByRevisionAndGeneration(t *testing.T) {
 	fixture := newSchedulerFixture(t)
-	run := createRun(t, fixture.runtime, "one-native-wakeup", agent.RunKind)
+	run := createRun(t, fixture.runtime, "one-native-wakeup", "fixture")
 	early := fixedClock{}.Now().Add(time.Minute)
 	late := early.Add(time.Minute)
 	committed, err := fixture.runtime.Apply(t.Context(), run.Run.ID, run.Run.Revision, kernel.Mutation{
@@ -137,10 +138,20 @@ func TestSchedulerCoalescesBusinessPhaseWakeupsByRevisionAndGeneration(t *testin
 func TestDispatcherSkipsPausedBudgetUntilExplicitGrantWakeup(t *testing.T) {
 	t.Parallel()
 	runtime := newRuntime(t)
-	initial := createRun(t, runtime, "pause-then-grant", agent.RunKind)
-	paused, err := runtime.Apply(t.Context(), initial.Run.ID, initial.Run.Revision, kernel.Mutation{Status: kernel.RunStatusPausedBudget, State: json.RawMessage(`{"allowance":1}`), ErrorCode: "agent.model_allowance_exhausted", Events: []kernel.EventDraft{{Type: "agent.budget_paused"}}})
+	provider := &allowanceFixtureModel{}
+	loop, err := agent.NewRunner(agent.Dependencies{Runtime: runtime, Model: provider})
 	if err != nil {
 		t.Fatal(err)
+	}
+	paused, err := loop.StartRun(t.Context(), agent.StartRequest{
+		ID: "pause-then-grant", Goal: "finish in a second activation", Actor: kernel.ActorRef{TenantID: "t", ActorID: "a"},
+		Thread: kernel.ThreadRef{Kind: "test", ID: "allowance"}, CallAllowance: &agent.CallAllowance{LLMCalls: 1},
+	})
+	if err == nil && paused.Run.Status == kernel.RunStatusRunning {
+		paused, err = loop.Resume(t.Context(), paused.Run.ID, paused.Run.Revision)
+	}
+	if err != nil || paused.Run.Status != kernel.RunStatusPausedBudget || provider.calls != 1 {
+		t.Fatalf("Agent did not pause after one physical call: %+v %v calls=%d", paused.Run, err, provider.calls)
 	}
 	resumer := &recordingResumer{snapshot: paused}
 	dispatcher, err := continuation.NewDispatcher(runtime, continuation.RegisterResumer(agent.RunKind, resumer))
@@ -151,9 +162,9 @@ func TestDispatcherSkipsPausedBudgetUntilExplicitGrantWakeup(t *testing.T) {
 	if err = dispatcher.Dispatch(t.Context(), payload); err != nil || resumer.calls != 0 {
 		t.Fatalf("paused Run wakeup improperly dispatched: %d %v", resumer.calls, err)
 	}
-	renewed, err := runtime.Apply(t.Context(), paused.Run.ID, paused.Run.Revision, kernel.Mutation{Status: kernel.RunStatusRunning, State: json.RawMessage(`{"allowance":2}`), Events: []kernel.EventDraft{{Type: "agent.allowance_granted", Wakeup: true}}})
-	if err != nil {
-		t.Fatal(err)
+	renewed, err := loop.GrantCallAllowance(t.Context(), paused.Run.ID, paused.Run.Revision, agent.CallAllowance{LLMCalls: 1})
+	if err != nil || provider.calls != 1 {
+		t.Fatalf("allowance did not commit independently of dispatch: %v calls=%d", err, provider.calls)
 	}
 	payload.ExpectedRevision = renewed.Run.Revision
 	payload.SourceRevision = renewed.Run.Revision
@@ -165,6 +176,14 @@ func TestDispatcherSkipsPausedBudgetUntilExplicitGrantWakeup(t *testing.T) {
 		t.Fatalf("stale pause lost its unverified recovery fact or replayed: %d %v", resumer.calls, err)
 	}
 }
+
+type allowanceFixtureModel struct{ calls int }
+
+func (m *allowanceFixtureModel) Generate(context.Context, model.Request) (model.Response, error) {
+	m.calls++
+	return model.Response{Content: "first result", Continue: true}, nil
+}
+
 func TestWorkerClaimsDispatchesAndAcknowledges(t *testing.T) {
 	t.Parallel()
 	fixture := newWorkerFixture(t)

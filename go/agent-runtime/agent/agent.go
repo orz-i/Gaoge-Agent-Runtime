@@ -949,7 +949,7 @@ func (runner *Runner) Resume(ctx context.Context, runID string, expectedRevision
 	if state.ToolDispatchID != "" {
 		repaired, recoveryErr := runner.reconcileToolReceipt(ctx, snapshot, state, state.ToolDispatchID)
 		if recoveryErr != nil {
-			return repaired, errors.Join(ErrToolOutcomeUnknown, recoveryErr)
+			return repaired, errors.Join(runner.unresolvedToolReturn(state), recoveryErr)
 		}
 		return repaired, nil
 	}

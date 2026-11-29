@@ -22,7 +22,7 @@ type applyResponseFaultStore struct {
 }
 
 func (store *applyResponseFaultStore) Commit(commitCtx context.Context, commitID string, commitRev uint64, commitMutation kernel.StoreMutation, commitAuth kernel.CommitAuthority) (kernel.Snapshot, bool, error) {
-	if commitAuth.Lease == nil && commitAuth.Control == nil && commitAuth.Recovery == nil {
+	if commitAuth.Lease == nil && commitAuth.Control == nil && !commitAuth.ReceiptOnly() {
 		if store.failed {
 			return store.Store.Commit(commitCtx, commitID, commitRev, commitMutation, commitAuth)
 		}

@@ -45,7 +45,8 @@ type durableWaitFixture struct {
 
 func newDurableWaitFixture(t *testing.T) *durableWaitFixture {
 	t.Helper()
-	fixture := &durableWaitFixture{store: &durableWaitStore{Store: memory.NewStore()}, clock: &durableWaitClock{now: time.Date(2026, 10, 13, 0, 0, 0, 0, time.UTC)}, model: &durableWaitModel{}}
+	clock := &durableWaitClock{now: time.Date(2026, 10, 13, 0, 0, 0, 0, time.UTC)}
+	fixture := &durableWaitFixture{store: &durableWaitStore{Store: memory.NewStoreWithExecutionClock(clock)}, clock: clock, model: &durableWaitModel{}}
 	var err error
 	fixture.runtime, err = kernel.New(kernel.Dependencies{Store: fixture.store, Clock: fixture.clock})
 	if err != nil {
@@ -74,7 +75,7 @@ func newDurableWaitFixture(t *testing.T) *durableWaitFixture {
 				return tools.ExecutionResult{}, errors.New("provider has no authoritative terminal receipt")
 			}
 			return tools.ExecutionResult{Content: json.RawMessage(`42`),
-				Receipt: tools.Receipt{ExecutionID: request.Call.ID, Disposition: "committed"}}, nil
+				Receipt: tools.Receipt{ExecutionID: request.Call.ID, Disposition: "committed", OwnerReceiptDigest: kernel.Digest([2]string{request.Call.ID, "42"})}}, nil
 		}),
 	})
 	if err != nil {
@@ -255,7 +256,7 @@ func TestNativeToolWaitDispatchRequiresVerifiedProviderReceipt(t *testing.T) {
 				return tools.ExecutionResult{}, errors.New("provider receipt is not available")
 			}
 			return tools.ExecutionResult{Content: json.RawMessage(`{"committed":true}`),
-				Receipt: tools.Receipt{ExecutionID: request.Call.ID, Disposition: "committed"}}, nil
+				Receipt: tools.Receipt{ExecutionID: request.Call.ID, Disposition: "committed", OwnerReceiptDigest: kernel.Digest([2]string{request.Call.ID, "committed"})}}, nil
 		}),
 	})
 	if err != nil {
@@ -387,13 +388,12 @@ type durableWaitStore struct {
 }
 
 func (s *durableWaitStore) Commit(commitCtx context.Context, commitID string, commitRev uint64, commitMutation kernel.StoreMutation, commitAuth kernel.CommitAuthority) (kernel.Snapshot, bool, error) {
-	if commitAuth.Recovery != nil {
-		if s.recoveryConflicts > 0 {
+	for _, change := range commitMutation.Effects {
+		if commitAuth.ReceiptOnly() && change.After.Kind == "tool" && change.After.Phase == kernel.EffectRecorded && s.recoveryConflicts > 0 {
 			s.recoveryConflicts--
 			s.recoveryFaults++
 			return kernel.Snapshot{}, false, kernel.ErrConflict
 		}
-		return s.Store.Commit(commitCtx, commitID, commitRev, commitMutation, commitAuth)
 	}
 	return s.Store.Commit(commitCtx, commitID, commitRev, commitMutation, commitAuth)
 }

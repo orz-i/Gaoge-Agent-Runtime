@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/internal/featurecontrol"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
 )
 
@@ -32,10 +33,16 @@ func TestPausedBudgetIsNonterminalCASLifecycle(t *testing.T) {
 	}); !errors.Is(err, kernel.ErrInvalidInput) {
 		t.Fatalf("budget pause cannot be treated as approval: %v", err)
 	}
-	resumed, err := runtime.Apply(t.Context(), paused.Run.ID, paused.Run.Revision, kernel.Mutation{
+	resume := kernel.Mutation{
 		Status: kernel.RunStatusRunning, State: json.RawMessage(`{"paused":false}`),
 		Events: []kernel.EventDraft{{Type: "agent.allowance_granted", Wakeup: true}},
-	})
+	}
+	if _, err = runtime.Apply(t.Context(), paused.Run.ID, paused.Run.Revision, resume); !errors.Is(err, kernel.ErrExecutionRequired) {
+		t.Fatalf("unguarded write resumed a paused Run: %v", err)
+	}
+	guard := kernel.ControlGuard{Kind: kernel.ControlAllowance, BlockedCode: paused.Run.ErrorCode}
+	proof := featurecontrol.Seal(paused.Run.ID, paused.Run.Revision, string(guard.Kind), guard.BlockedCode, resume.State, resume.Checkpoint)
+	resumed, _, err := runtime.ApplyControl(t.Context(), paused.Run.ID, paused.Run.Revision, guard, resume, proof)
 	if err != nil || resumed.Run.EndedAt != nil || resumed.Run.ErrorCode != "" {
 		t.Fatalf("resume=%#v err=%v", resumed.Run, err)
 	}
