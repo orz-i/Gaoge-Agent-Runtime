@@ -43,11 +43,15 @@
   creation and execution. Host steering and working-state summary are
   root-scoped. The Agent's old `ParentRunID`, `DisableInputs` and Start or
   approval preflight hooks are retired.
-- Runtime SQLite uses profile v17 and Harness SQLite uses profile v5.
-  PostgreSQL verifies the current native Effect schema before writing. Earlier
-  draft profiles contain a different Run state and operation evidence format,
-  even where SQL columns match. Initialize a fresh profile and preserve
-  previous data with its original writer for reconciliation or export.
+- Tool Effects and budget reservations use bounded internal IDs. Original Run
+  and Tool call IDs remain in the operation request and receipt. Budget
+  consumers that construct or inspect a Tool reservation use
+  `budget.ToolReservationID(runID, callID)`.
+- Runtime SQLite uses profile v18 and Harness SQLite uses profile v5.
+  PostgreSQL verifies the native Effect v18 marker before writing. Draft v17
+  used a different Tool Effect ID, even where SQL columns match. Initialize a
+  fresh profile and preserve the old profile with its original writer for
+  reconciliation or export.
 
 The remaining entries record earlier beta changes. The PR #164 contract above
 supersedes the retired execution and profile descriptions.

@@ -85,7 +85,7 @@ func TestBudgetFixedStagesEncloseProviderAndExecutor(t *testing.T) {
 	physical := 0
 	reg, err := tools.NewRegistry([]tools.Registration{{Definition: tools.Definition{Key: "read", Name: "read", InputSchema: []byte(`{"type":"object"}`)}, Handler: tools.HandlerFunc(func(ctx context.Context, q tools.ExecutionRequest) (tools.ExecutionResult, error) {
 		l, err := store.LoadBudget(ctx, "turn")
-		res := l.Reservations["tool:"+q.RunID+":"+q.Call.ID]
+		res := l.Reservations[budget.ToolReservationID(q.RunID, q.Call.ID)]
 		if err != nil || l.FinishedRuns[q.RunID] || res.Status != budget.ReservationHeld || !res.Dispatched || len(res.Receipt) != 0 {
 			t.Fatalf("Executor not enclosed by original accounting: %+v %v", res, err)
 		}

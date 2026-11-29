@@ -73,7 +73,7 @@ func TestRealPostgresExecutionBudgetExpiryDuringLedgerLock(t *testing.T) {
 		t.Fatal(err)
 	}
 	plan, err := budget.PlanLedgerMutation(ctx, l, func(c budget.Coordinator) error {
-		_, e := c.Reserve(ctx, "scope", budget.Reservation{ID: "tool:run:call", RunID: "run", RequestHash: "original", Requested: budget.Usage{ToolCalls: 1}}, true)
+		_, e := c.Reserve(ctx, "scope", budget.Reservation{ID: budget.ToolReservationID("run", "call"), RunID: "run", RequestHash: "original", Requested: budget.Usage{ToolCalls: 1}}, true)
 		return e
 	})
 	if err != nil || plan == nil {

@@ -159,7 +159,7 @@ func exerciseFirstPartyLifecycle(t *testing.T, mode string) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			id := "tool:" + task.RunID + ":approved-child-write"
+			id := budget.ToolReservationID(task.RunID, "approved-child-write")
 			fact, e := base.LoadEffect(ctx, id)
 			if e != nil {
 				t.Fatal(e)

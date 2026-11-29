@@ -107,7 +107,7 @@ func TestVerifiedToolOutcomeSettlementIsIdempotentAndFrozen(t *testing.T) {
 				t.Fatal("original held call not reached", e, started.Run.Status, physical)
 			}
 			pending, e := base.LoadEffect(ctx, started.Run.Frontier)
-			if e != nil || pending.ID != "tool:hosted-run:held-call" || pending.Phase != kernel.EffectPending || len(pending.Outcome) != 0 {
+			if e != nil || pending.ID != budget.ToolReservationID("hosted-run", "held-call") || pending.Phase != kernel.EffectPending || len(pending.Outcome) != 0 {
 				t.Fatalf("missing original pending Tool: %+v %v", pending, e)
 			}
 			if _, e = r.ReconcileToolOutcome(ctx, started.Run.ID, started.Run.Revision, "foreign-call"); !errors.Is(e, agent.ErrToolReceiptMismatch) || lookups != 0 {
@@ -121,7 +121,7 @@ func TestVerifiedToolOutcomeSettlementIsIdempotentAndFrozen(t *testing.T) {
 			if e != nil {
 				t.Fatal(e)
 			}
-			held := saved.Reservations["tool:hosted-run:held-call"]
+			held := saved.Reservations[budget.ToolReservationID("hosted-run", "held-call")]
 			if held.Status != budget.ReservationSettled || saved.View("").Usage.ToolCalls != 1 || saved.View("").Reserved.ToolCalls != 0 {
 				t.Fatal("first receipt not durable", held)
 			}
@@ -158,7 +158,7 @@ func TestVerifiedToolOutcomeSettlementIsIdempotentAndFrozen(t *testing.T) {
 				t.Fatal("missing original Tool receipt")
 			}
 			after, e := base.LoadBudget(ctx, "hosted-budget-turn")
-			if e != nil || after.View("").Usage.ToolCalls != 1 || after.View("").Reserved.ToolCalls != 0 || string(after.Reservations["tool:hosted-run:held-call"].Receipt) != string(held.Receipt) {
+			if e != nil || after.View("").Usage.ToolCalls != 1 || after.View("").Reserved.ToolCalls != 0 || string(after.Reservations[budget.ToolReservationID("hosted-run", "held-call")].Receipt) != string(held.Receipt) {
 				t.Fatal("replay rewrote receipt or charged twice", e, after.View(""))
 			}
 			consumed, e := base.LoadEffect(ctx, pending.ID)

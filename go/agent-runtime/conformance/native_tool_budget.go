@@ -83,7 +83,7 @@ func runNativeToolBudget(t *testing.T, factory func(*testing.T) ExecutionBudgetS
 				}
 				found, ok, e := agent.FrozenPendingDispatch(snap)
 				l, e2 := f.Ledger.LoadBudget(c, "scope")
-				res := l.Reservations["tool:"+q.RunID+":"+q.Call.ID]
+				res := l.Reservations[budget.ToolReservationID(q.RunID, q.Call.ID)]
 				if e != nil || e2 != nil || !ok || found.ID != q.Call.ID || !res.Dispatched || res.Status != budget.ReservationHeld || res.RequestHash != kernel.Digest(q) {
 					t.Fatalf("physical handler without paired admission: %v %v %+v", e, e2, res)
 				}
@@ -147,7 +147,7 @@ func runNativeToolBudget(t *testing.T, factory func(*testing.T) ExecutionBudgetS
 			if e != nil {
 				t.Fatal(e)
 			}
-			res, exists := l.Reservations["tool:"+start.ID+":call"]
+			res, exists := l.Reservations[budget.ToolReservationID(start.ID, "call")]
 			_, pending, e := agent.FrozenPendingDispatch(snap)
 			if e != nil || exists != tc.dispatched || res.Dispatched != tc.dispatched || (res.Status == budget.ReservationSettled) != tc.settled || pending != (tc.dispatched && !tc.settled) {
 				t.Fatalf("split Tool facts: pending=%v ledger=%+v err=%v original=%v", pending, res, e, callErr)
@@ -178,7 +178,7 @@ func runNativeToolBudget(t *testing.T, factory func(*testing.T) ExecutionBudgetS
 					t.Fatalf("consume original Tool receipt: %s %v sends=%d", completed.Run.Status, e, sends)
 				}
 				l, e = f.Ledger.LoadBudget(ctx, "scope")
-				if e != nil || l.Reservations["tool:"+start.ID+":call"].Status != budget.ReservationSettled || l.View(start.ID).Usage.ToolCalls != 1 {
+				if e != nil || l.Reservations[budget.ToolReservationID(start.ID, "call")].Status != budget.ReservationSettled || l.View(start.ID).Usage.ToolCalls != 1 {
 					t.Fatalf("original Tool accounting: %v %+v", e, l)
 				}
 			}

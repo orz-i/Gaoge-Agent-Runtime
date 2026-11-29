@@ -98,11 +98,11 @@ func TestHarnessToolCapacityWaitIsNotPhysicalDispatch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wait := l.Reservations["tool:hosted-run:held-call"]
+	wait := l.Reservations[budget.ToolReservationID("hosted-run", "held-call")]
 	if wait.ID != "" || wait.Dispatched || wait.Active {
 		t.Fatal("capacity wait dispatched", wait)
 	}
-	if _, err = ks.LoadEffect(ctx, "tool:hosted-run:held-call"); !errors.Is(err, kernel.ErrNotFound) {
+	if _, err = ks.LoadEffect(ctx, budget.ToolReservationID("hosted-run", "held-call")); !errors.Is(err, kernel.ErrNotFound) {
 		t.Fatal("capacity wait admitted original Tool effect", err)
 	}
 	if _, err = r.ReconcileToolOutcome(ctx, cur.Run.ID, cur.Run.Revision, "held-call"); !errors.Is(err, agent.ErrToolReceiptMismatch) || lookups != 0 {

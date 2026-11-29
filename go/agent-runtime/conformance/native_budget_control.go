@@ -83,7 +83,7 @@ func runNativeBudgetControl(t *testing.T, factory func(*testing.T) ExecutionBudg
 			if mode != "cancel" {
 				// A second original obligation keeps its quota until its outcome is known.
 				c := budget.Coordinator{Store: f.Ledger}
-				q := budget.Reservation{ID: "tool:child:unknown", RunID: "child", RequestHash: "original", Requested: budget.Usage{ToolCalls: 1}}
+				q := budget.Reservation{ID: budget.ToolReservationID("child", "unknown"), RunID: "child", RequestHash: "original", Requested: budget.Usage{ToolCalls: 1}}
 				if _, err = c.Reserve(ctx, "scope", q, true); err != nil {
 					t.Fatal(err)
 				}
@@ -139,7 +139,7 @@ func runNativeBudgetControl(t *testing.T, factory func(*testing.T) ExecutionBudg
 				f.Store, f.Ledger = f.Reopen(t)
 			}
 			actual, err := f.Ledger.LoadBudget(ctx, "scope")
-			if err != nil || !actual.RunCancelled("child") || actual.RunCancelled("parent") || !actual.FinishedRuns["child"] || actual.Reservations["tool:child:first"].Status != budget.ReservationSettled {
+			if err != nil || !actual.RunCancelled("child") || actual.RunCancelled("parent") || !actual.FinishedRuns["child"] || actual.Reservations[budget.ToolReservationID("child", "first")].Status != budget.ReservationSettled {
 				t.Fatalf("split cancellation: %v %+v", err, actual)
 			}
 			if mode == "reject-unknown-then-cancel" && actual.View("child").Usage.ToolCalls != 2 {

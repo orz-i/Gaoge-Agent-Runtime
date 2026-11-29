@@ -375,7 +375,7 @@ func nativeAuthorityNamedChildTwoTools(t *testing.T, factory func(*testing.T) Na
 				// cancellation boundary without injecting a second actual Tool call.
 				c := budget.Coordinator{Store: runs}
 				// A held obligation consumes one additional slot.
-				q := budget.Reservation{ID: "tool:" + task.RunID + ":held", RunID: task.RunID, RequestHash: "held", Requested: budget.Usage{ToolCalls: 1}}
+				q := budget.Reservation{ID: budget.ToolReservationID(task.RunID, "held"), RunID: task.RunID, RequestHash: "held", Requested: budget.Usage{ToolCalls: 1}}
 				if _, e = c.Reserve(ctx, pending.Turn.ID, q, true); e != nil {
 					t.Fatal(e)
 				}

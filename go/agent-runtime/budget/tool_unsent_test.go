@@ -22,7 +22,7 @@ func TestPlanUnsentToolDispatchPreservesOriginalReservationAndRevision(t *testin
 			if err != nil {
 				t.Fatal(err)
 			}
-			q := budget.Reservation{ID: "tool:run:call", RunID: "run", RequestHash: "original-call-digest", Requested: budget.Usage{ToolCalls: 1}}
+			q := budget.Reservation{ID: budget.ToolReservationID("run", "call"), RunID: "run", RequestHash: "original-call-digest", Requested: budget.Usage{ToolCalls: 1}}
 			plan, err := budget.PlanDispatch(ctx, source, q, true)
 			if err != nil {
 				t.Fatal(err)
@@ -102,7 +102,7 @@ func TestPlanDispatchToolExactIdentityAndElectedCancellation(t *testing.T) {
 			if _, err := c.RegisterRun(ctx, "scope", "run", budget.RunBudget{}); err != nil {
 				t.Fatal(err)
 			}
-			q := budget.Reservation{ID: "tool:run:call", RunID: "run", RequestHash: "original", Requested: budget.Usage{ToolCalls: 1}}
+			q := budget.Reservation{ID: budget.ToolReservationID("run", "call"), RunID: "run", RequestHash: "original", Requested: budget.Usage{ToolCalls: 1}}
 			held, err := c.Reserve(ctx, "scope", q, true)
 			if err != nil {
 				t.Fatal(err)
@@ -142,5 +142,40 @@ func TestPlanDispatchToolExactIdentityAndElectedCancellation(t *testing.T) {
 				t.Fatal("previous physical dispatch incorrectly certified unsent", res)
 			}
 		})
+	}
+}
+
+func TestPlanDispatchDistinctToolCallsInOneLedger(t *testing.T) {
+	ctx := t.Context()
+	const scope = "scope"
+	c := budget.Coordinator{Store: budget.NewMemoryLedgerStore()}
+	if _, err := c.Ensure(ctx, scope, budget.Limits{MaxToolCalls: 2}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.RegisterRun(ctx, scope, "run:branch", budget.RunBudget{}); err != nil {
+		t.Fatal(err)
+	}
+	ledger, err := c.RegisterRun(ctx, scope, "run", budget.RunBudget{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, pair := range [][2]string{{"run:branch", "call"}, {"run", "branch:call"}} {
+		runID, callID := pair[0], pair[1]
+		request := budget.Reservation{ID: budget.ToolReservationID(runID, callID), RunID: runID, RequestHash: callID, Requested: budget.Usage{ToolCalls: 1}}
+		change, err := budget.PlanDispatch(ctx, ledger, request, true)
+		if err != nil {
+			t.Fatalf("admit %q for %q: %v", callID, runID, err)
+		}
+		ledger = change.Next()
+		if stored := ledger.Reservations[request.ID]; !stored.Dispatched || stored.RunID != runID {
+			t.Fatalf("lost original reservation for %q: %+v", runID, stored)
+		}
+	}
+	if len(ledger.Reservations) != 2 || ledger.View("").Reserved.ToolCalls != 2 {
+		t.Fatalf("distinct Tool calls did not reserve capacity independently: %+v", ledger.Reservations)
+	}
+	foreign := budget.Reservation{ID: budget.ToolReservationID("run:branch", "another"), RunID: "run", RequestHash: "another", Requested: budget.Usage{ToolCalls: 1}}
+	if _, err := budget.PlanDispatch(ctx, ledger, foreign, true); !errors.Is(err, budget.ErrInvalidUsage) {
+		t.Fatalf("foreign Tool key acquired a reservation: %v", err)
 	}
 }

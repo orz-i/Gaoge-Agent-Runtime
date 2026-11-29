@@ -61,7 +61,7 @@ func RunExecutionBudgetSuite(t *testing.T, factory func(*testing.T) ExecutionBud
 		return e
 	}
 
-	request := budget.Reservation{ID: "tool:run:call", RunID: id, RequestHash: "original", Requested: budget.Usage{ToolCalls: 1}}
+	request := budget.Reservation{ID: budget.ToolReservationID(id, "call"), RunID: id, RequestHash: "original", Requested: budget.Usage{ToolCalls: 1}}
 	receipt := json.RawMessage(`{"call":"call","result":"ok"}`)
 	reserve := func(ctx context.Context) func(budget.Coordinator) error {
 		return func(c budget.Coordinator) error { _, e := c.Reserve(ctx, scope, request, true); return e }
@@ -184,7 +184,7 @@ func RunExecutionBudgetSuite(t *testing.T, factory func(*testing.T) ExecutionBud
 		s = prepare(t, f, lease, s)
 		_, before := load(t, f)
 		denied := request
-		denied.ID = "tool:run:other"
+		denied.ID = budget.ToolReservationID(id, "other")
 		denied.Requested.ToolCalls = 2
 		e := atomic(f, t.Context(), &lease, nil, mutation(s, kernel.RunStatusRunning, json.RawMessage(`{"phase":"forbidden"}`)), func(c budget.Coordinator) error { _, e := c.Reserve(t.Context(), scope, denied, true); return e })
 		if e == nil {
@@ -278,7 +278,7 @@ func RunExecutionBudgetSuite(t *testing.T, factory func(*testing.T) ExecutionBud
 			t.Fatal(e)
 		}
 		childReq := request
-		childReq.ID = "tool:child:call"
+		childReq.ID = budget.ToolReservationID("child", "call")
 		childReq.RunID = childRun.ID
 		if e = atomic(f, ctx, &lease, nil, mutation(child, kernel.RunStatusRunning, json.RawMessage(`{"phase":"prepared"}`)), func(c budget.Coordinator) error {
 			_, e := c.Reserve(ctx, scope, childReq, true)

@@ -14,6 +14,7 @@ import (
 	harness "github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-harness"
 	nativesqlite "github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-sqlite"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/agent"
+	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/budget"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/handoff"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/runrelation"
@@ -352,7 +353,7 @@ func TestCancellationProtocolBeforeShadowCreateReturnsExactParentToolReceipt(t *
 				if err != nil || decision.Status != kernel.RunStatusCancelled || decision.Reason != reason || decision.LogicalParentRunID != root.ExecutionRefID {
 					t.Fatalf("missing original native cancellation: %+v (%v)", decision, err)
 				}
-				toolID := "tool:" + root.ExecutionRefID + ":delegate"
+				toolID := budget.ToolReservationID(root.ExecutionRefID, "delegate")
 				if phase == "tool-return-before" {
 					pending, err := rt.LoadEffect(ctx, toolID)
 					if !errors.Is(startErr, errRemotePhaseCut) || !cut.hit || err != nil || pending.Phase != kernel.EffectPending || len(pending.Outcome) != 0 {

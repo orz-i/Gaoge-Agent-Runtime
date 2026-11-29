@@ -113,7 +113,7 @@ type KernelEffectRecord struct {
 	ID          string `gorm:"size:160;primaryKey"`
 	RunID       string `gorm:"size:64;not null;index:idx_kernel_effect_run"`
 	Kind        string `gorm:"size:32;not null"`
-	Phase       string `gorm:"size:32;not null;check:agent_kernel_effects_v17_phase,phase IN ('pending','recorded','consumed')"`
+	Phase       string `gorm:"size:32;not null;check:agent_kernel_effects_v18_phase,phase IN ('pending','recorded','consumed')"`
 	InputJSON   string `gorm:"type:text;not null"`
 	OutcomeJSON string `gorm:"type:text;not null;default:''"`
 }

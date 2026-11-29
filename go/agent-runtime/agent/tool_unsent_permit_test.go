@@ -132,7 +132,7 @@ func TestNativeToolPermitPrecedesSharedCapacity(t *testing.T) {
 			if err != nil || admitted.View("").Usage.LLMCalls != 1 || admitted.View("").Reserved.ToolCalls != 0 {
 				t.Fatal("local queue changed the original model-only accounting", err, admitted.View(""))
 			}
-			if _, exists := admitted.Reservations["tool:"+req.ID+":permit-call"]; exists {
+			if _, exists := admitted.Reservations[budget.ToolReservationID(req.ID, "permit-call")]; exists {
 				t.Fatal("local queue acquired shared Tool capacity")
 			}
 			cancel()

@@ -11,6 +11,7 @@ import (
 
 	interactionadapter "github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/adapters/interaction"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/agent"
+	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/budget"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/interaction"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/jsoncontract"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
@@ -27,6 +28,7 @@ func RunNativeEffectSuite(t *testing.T, factory nativeEffectStoreFactory) {
 	t.Run("tool-retry-exhaustion", func(t *testing.T) { runNativeToolRetryExhaustionClosesOriginalEffect(t, factory) })
 	t.Run("tool-admission-cancel", func(t *testing.T) { runNativeToolNoSendCanRequeue(t, factory) })
 	t.Run("tool-original-receipt", func(t *testing.T) { runOriginalToolRecovery(t, factory) })
+	t.Run("tool-effect-identity", func(t *testing.T) { runNativeToolEffectIdentity(t, factory) })
 	t.Run("external-input", func(t *testing.T) { runNativeExternalInputRetainsUnknownUntilOriginalEvidence(t, factory) })
 	t.Run("commit-boundaries", func(t *testing.T) { runNativeEffectCommitBoundaries(t, factory) })
 	t.Run("cancellation-and-children", func(t *testing.T) { runNativeEffectCancellationRaceAndChildren(t, factory) })
@@ -113,7 +115,7 @@ func runNativeToolRetryExhaustionClosesOriginalEffect(t *testing.T, factory nati
 	if err != nil || failed.Run.Status != kernel.RunStatusFailed || failed.Run.ErrorCode != "agent.tool_retry_exhausted" || failed.Run.Frontier != "" {
 		t.Fatalf("known exhausted retries left a pending Run: %+v %v", failed.Run, err)
 	}
-	effect, err := store.LoadEffect(t.Context(), "tool:retry-exhaustion:retry-call")
+	effect, err := store.LoadEffect(t.Context(), budget.ToolReservationID(start.ID, "retry-call"))
 	var outcome struct{ Result tools.ExecutionResult }
 	if err != nil || effect.Phase != kernel.EffectConsumed || json.Unmarshal(effect.Outcome, &outcome) != nil || outcome.Result.Receipt.Disposition != tools.ReceiptDispositionRejected {
 		t.Fatalf("original no-effect receipt missing: %+v %v", effect, err)
@@ -165,7 +167,7 @@ func runNativeToolNoSendCanRequeue(t *testing.T, factory nativeEffectStoreFactor
 			if err != nil {
 				t.Fatal(err)
 			}
-			effect, err := store.LoadEffect(t.Context(), "tool:tool-interrupted:finish-call")
+			effect, err := store.LoadEffect(t.Context(), budget.ToolReservationID(request.ID, "finish-call"))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -644,7 +646,7 @@ func runNativeApproval(t *testing.T, factory nativeEffectStoreFactory) {
 			if err != nil || wait.Run.Status != kernel.RunStatusWaitingInput || checks != 1 || modelCalls != 1 || toolCalls != 0 {
 				t.Fatalf("approval wait: %+v checks=%d model=%d tool=%d err=%v", wait.Run, checks, modelCalls, toolCalls, err)
 			}
-			effectID := "tool:approved-run:exact-call"
+			effectID := budget.ToolReservationID(request.ID, "exact-call")
 			if _, err := store.LoadEffect(t.Context(), effectID); !errors.Is(err, kernel.ErrNotFound) {
 				t.Fatalf("tool admitted before approval: %v", err)
 			}
@@ -825,7 +827,7 @@ func runNativeEffectCutover(t *testing.T, factory nativeEffectStoreFactory) {
 		t.Fatalf("tool=%+v calls=%d err=%v", toolDone.Run, toolCalls, e)
 	}
 	store = reopen()
-	toolEffect, e := store.LoadEffect(t.Context(), "tool:native-tool:finish-call")
+	toolEffect, e := store.LoadEffect(t.Context(), budget.ToolReservationID("native-tool", "finish-call"))
 	if e != nil || toolEffect.Phase != kernel.EffectConsumed {
 		t.Fatalf("tool effect=%+v err=%v", toolEffect, e)
 	}

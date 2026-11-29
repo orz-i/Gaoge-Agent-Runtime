@@ -258,7 +258,7 @@ func runNativeBudgetBinding(t *testing.T, factory func(*testing.T) ExecutionBudg
 					t.Fatal("foreign ledger changed")
 				}
 			default:
-				res := budget.Reservation{ID: "tool:root:call", RunID: "root", RequestHash: "x", Requested: budget.Usage{ToolCalls: 1}}
+				res := budget.Reservation{ID: budget.ToolReservationID("root", "call"), RunID: "root", RequestHash: "x", Requested: budget.Usage{ToolCalls: 1}}
 				if mode != "complete" {
 					if _, e = c.Reserve(ctx, "scope", res, true); e != nil {
 						t.Fatal(e)

@@ -147,7 +147,7 @@ func TestToolRejectionCannotAdvanceWithoutAccountingAcknowledgement(t *testing.T
 			if e != nil {
 				t.Fatal(e)
 			}
-			res := saved.Reservations["tool:run:permit-call"]
+			res := saved.Reservations[budget.ToolReservationID("run", "permit-call")]
 			if !res.Dispatched || (cut == "settle" && res.Status != budget.ReservationHeld) || (cut == "project" && res.Status != budget.ReservationSettled) {
 				t.Fatalf("original reservation changed: %+v", res)
 			}

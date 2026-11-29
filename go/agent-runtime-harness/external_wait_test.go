@@ -10,6 +10,7 @@ import (
 
 	harness "github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-harness"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/agent"
+	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/budget"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/handoff"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/memory"
@@ -143,7 +144,7 @@ func TestLocalDelegationExternalWaitDoesNotPollAndResumesBothCalls(t *testing.T)
 	if err != nil || child.Run.Status != kernel.RunStatusCompleted {
 		t.Fatalf("child=%#v, %v", child.Run, err)
 	}
-	receipt, receiptErr := runtime.LoadEffect(t.Context(), "tool:"+child.Run.ID+":child-external-call")
+	receipt, receiptErr := runtime.LoadEffect(t.Context(), budget.ToolReservationID(child.Run.ID, "child-external-call"))
 	if receiptErr != nil || receipt.Phase != kernel.EffectConsumed || len(receipt.Outcome) == 0 {
 		t.Fatalf("external Tool history lacks original outcome: %+v %v", receipt, receiptErr)
 	}

@@ -16,7 +16,7 @@ import (
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
 )
 
-const expectedKernelSchemaVersion = 17
+const expectedKernelSchemaVersion = 18
 
 func TestCancelledCreateDoesNotPublishAndCanRetry(t *testing.T) {
 	path := filepath.Join(privateDir(t), "fresh.sqlite")

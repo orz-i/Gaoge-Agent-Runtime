@@ -2,6 +2,8 @@ package budget
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -368,9 +370,28 @@ func dispatchReservation(value *Reservation) error {
 	return nil
 }
 
+// ToolReservationID identifies a logical Tool call within its Run.
+func ToolReservationID(runID, callID string) string {
+	call := sha256.Sum256([]byte(callID))
+	return toolReservationPrefix(runID) + hex.EncodeToString(call[:])
+}
+
+func toolReservationPrefix(runID string) string {
+	run := sha256.Sum256([]byte(runID))
+	return "tool:" + hex.EncodeToString(run[:]) + ":"
+}
+
 func validToolReservationIdentity(expected Reservation) bool {
-	prefix := "tool:" + expected.RunID + ":"
-	return validReservationRequest(expected) && strings.HasPrefix(expected.ID, prefix) && len(expected.ID) > len(prefix) && expected.Requested == (Usage{ToolCalls: 1}) && expected.PhysicalRequestHash == ""
+	if !validReservationRequest(expected) || expected.Requested != (Usage{ToolCalls: 1}) || expected.PhysicalRequestHash != "" {
+		return false
+	}
+	call, ok := strings.CutPrefix(expected.ID, toolReservationPrefix(expected.RunID))
+	if !ok || len(call) != sha256.Size*2 || call != strings.ToLower(call) {
+		return false
+	}
+	var digest [sha256.Size]byte
+	_, err := hex.Decode(digest[:], []byte(call))
+	return err == nil
 }
 
 func sameToolReservationIdentity(res, expected Reservation) bool {

@@ -167,7 +167,7 @@ func TestDeferredNamedAgentRecoveredToolResultReachesParent(t *testing.T) {
 			if e != nil || done.Run.Status != kernel.RunStatusCompleted || physical != 1 || len(m.requests) != 3 {
 				t.Fatal("original receipt recovery and child business consume", e, done.Run.Status, physical, len(m.requests))
 			}
-			fact, factErr := rt.LoadEffect(ctx, "tool:"+child.RunID+":lookup")
+			fact, factErr := rt.LoadEffect(ctx, budget.ToolReservationID(child.RunID, "lookup"))
 			if factErr != nil || fact.Phase != kernel.EffectConsumed || len(fact.Outcome) == 0 || boundedApproval && childApprovals != 1 {
 				t.Fatalf("original child Tool/approval did not survive recovery: %+v checks=%d err=%v", fact, childApprovals, factErr)
 			}

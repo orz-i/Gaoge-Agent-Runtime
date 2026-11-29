@@ -86,7 +86,7 @@ func TestToolRejectedReceiptAuthority(t *testing.T) {
 			if view.Usage.ToolCalls != 1 || view.Reserved.ToolCalls != 0 {
 				t.Fatalf("known rejection not settled: %+v %v", view, err)
 			}
-			fact, e := rt.LoadEffect(t.Context(), "tool:"+request.RunID+":held-call")
+			fact, e := rt.LoadEffect(t.Context(), budget.ToolReservationID(request.RunID, "held-call"))
 			var evidence struct {
 				Result          tools.ExecutionResult
 				ErrorCode       string

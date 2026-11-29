@@ -185,7 +185,7 @@ func TestExternalWaitOnMemberOnlyToolUsesExactElectedSubtree(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			original := ledger.Reservations["tool:"+member.RunID+":lookup"]
+			original := ledger.Reservations[budget.ToolReservationID(member.RunID, "lookup")]
 			if original.Status != budget.ReservationSettled || len(original.Receipt) != 0 || original.Usage.ToolCalls != 0 ||
 				ledger.View(member.RunID).Usage.ToolCalls != 0 || c.owner.prepared != 1 || len(c.model.requests) != 2 {
 				t.Fatalf("budget/effects: %+v calls=%d prepared=%d", original, len(c.model.requests), c.owner.prepared)

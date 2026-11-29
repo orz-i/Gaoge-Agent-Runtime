@@ -14,16 +14,17 @@ import (
 )
 
 func originalToolReservation(q tools.ExecutionRequest) budget.Reservation {
-	return budget.Reservation{ID: "tool:" + q.RunID + ":" + q.Call.ID, RunID: q.RunID, RequestHash: kernel.Digest(q), Requested: budget.Usage{ToolCalls: 1}}
+	return budget.Reservation{ID: budget.ToolReservationID(q.RunID, q.Call.ID), RunID: q.RunID, RequestHash: kernel.Digest(q), Requested: budget.Usage{ToolCalls: 1}}
 }
 
 // The logical call and its usage reservation retain their identity. Only a
 // proven no-send advances the physical attempt, whose retired ID stays closed.
 func (state runState) toolEffectID(runID, callID string) string {
+	id := budget.ToolReservationID(runID, callID)
 	if attempt := state.ToolRequeues[callID]; attempt != 0 {
-		return "tool_retry:" + kernel.Digest([3]string{runID, callID, strconv.FormatUint(attempt, 10)})
+		return "tool_retry:" + kernel.Digest([2]string{id, strconv.FormatUint(attempt, 10)})
 	}
-	return "tool:" + runID + ":" + callID
+	return id
 }
 
 // Plan the accounting change for the exact acknowledged native intent,

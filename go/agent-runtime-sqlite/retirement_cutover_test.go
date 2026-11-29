@@ -52,6 +52,15 @@ func TestLegacyEffectProfilesRefusedWithoutWrites(t *testing.T) {
 }
 
 func TestEarlyOperationEvidenceProfileRefusedWithoutWrites(t *testing.T) {
+	for _, version := range []int{16, 17} {
+		t.Run(fmt.Sprint(version), func(t *testing.T) {
+			verifyEarlyOperationEvidenceProfile(t, version)
+		})
+	}
+}
+
+func verifyEarlyOperationEvidenceProfile(t *testing.T, version int) {
+	t.Helper()
 	path := filepath.Join(testprofile.Dir(t), "early-operation-evidence.sqlite")
 	raw, err := sql.Open("sqlite", "file:"+filepath.ToSlash(path)+"?_pragma=foreign_keys(1)")
 	if err != nil {
@@ -63,11 +72,11 @@ func TestEarlyOperationEvidenceProfileRefusedWithoutWrites(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if _, err := raw.Exec(`PRAGMA user_version=16;
+	if _, err := raw.Exec(fmt.Sprintf("PRAGMA user_version=%d;", version) + `
 		INSERT INTO runtime_runs(run_id,scope_id,kind,status,revision,run_json,state_json)
 		VALUES('root','scope','agent','running',1,'{}','{}');
 		INSERT INTO runtime_effects(effect_id,run_id,kind,phase,input_json,outcome_json)
-		VALUES('original','root','tool','recorded','{"Call":{"ID":"call"}}','{"Result":{"Output":"original"}}');`); err != nil {
+		VALUES('tool:root:call','root','tool','recorded','{"Call":{"ID":"call"}}','{"Result":{"Output":"original"}}');`); err != nil {
 		t.Fatal(err)
 	}
 	if err := raw.Close(); err != nil {
