@@ -19,7 +19,7 @@ type lostPGApplyResponseStore struct {
 }
 
 func (store *lostPGApplyResponseStore) Commit(commitCtx context.Context, commitID string, commitRev uint64, commitMutation kernel.StoreMutation, commitAuth kernel.CommitAuthority) (kernel.Snapshot, bool, error) {
-	if commitAuth.Lease == nil && commitAuth.Control == nil && commitAuth.Recovery == nil {
+	if commitAuth.Lease == nil && commitAuth.Control == nil {
 		committed, _, err := store.Store.Commit(commitCtx, commitID, commitRev, commitMutation, commitAuth)
 		if err != nil {
 			return committed, false, err

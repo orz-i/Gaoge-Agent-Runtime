@@ -28,36 +28,36 @@ type auditClaimAdvancesRevision struct {
 	did bool
 }
 
-func (w *auditClaimAdvancesRevision) BeginPhysicalExecution(ctx context.Context, p kernel.PhysicalAdmission) (kernel.PhysicalAdmissionResult, error) {
-	g := p.Candidate().Grant
-	var zero kernel.PhysicalAdmissionResult
-	if w.did {
-		return w.Store.BeginPhysicalExecution(ctx, p)
+func (w *auditClaimAdvancesRevision) AcquireExecution(ctx context.Context, request kernel.ExecutionAcquireRequest) (kernel.ExecutionLease, error) {
+	lease, err := w.Store.AcquireExecution(ctx, request)
+	if err != nil || w.did {
+		return lease, err
 	}
 	w.did = true
-	rt, e := kernel.New(kernel.Dependencies{Store: w.Store})
-	if e != nil {
-		return zero, e
+	mutate := func() error {
+		rt, err := kernel.New(kernel.Dependencies{Store: w.Store})
+		if err != nil {
+			return err
+		}
+		scoped, err := rt.WithExecution(lease)
+		if err != nil {
+			return err
+		}
+		runner, err := agent.NewRunner(agent.Dependencies{Runtime: scoped, Model: controlTestModel{}})
+		if err != nil {
+			return err
+		}
+		_, _, err = runner.ResolveExternalInput(ctx, request.RunID, "concurrent-input", json.RawMessage(`{"selected":true}`),
+			func(context.Context) (json.RawMessage, bool, error) {
+				return json.RawMessage(`{"accepted":true}`), false, nil
+			})
+		return err
 	}
-	lease, e := rt.AcquireExecution(ctx, kernel.ExecutionAcquireRequest{RunID: g.ChildRunID, OwnerID: "competing-revision", LeaseDuration: time.Minute})
-	if e != nil {
-		return zero, e
+	if err := mutate(); err != nil {
+		_ = w.Store.ReleaseExecution(ctx, lease)
+		return kernel.ExecutionLease{}, err
 	}
-	fresh, e := rt.Load(ctx, g.ChildRunID)
-	if e != nil {
-		return zero, e
-	}
-	scoped, e := rt.WithExecution(lease)
-	if e != nil {
-		return zero, e
-	}
-	if _, e = scoped.Apply(ctx, g.ChildRunID, fresh.Run.Revision, kernel.Mutation{Status: kernel.RunStatusRunning, State: fresh.State, Checkpoint: fresh.Checkpoint, Events: []kernel.EventDraft{{Type: "simulated.concurrent.new-revision"}}}); e != nil {
-		return zero, e
-	}
-	if e = rt.ReleaseExecution(ctx, lease); e != nil {
-		return zero, e
-	}
-	return w.Store.BeginPhysicalExecution(ctx, p)
+	return lease, nil
 }
 
 func TestNativeResumeReloadsSnapshotAfterAcquireBeforeTool(t *testing.T) {
@@ -217,7 +217,7 @@ func TestDefaultNativeRunRejectsCompetingOwnerDuringTool(t *testing.T) {
 		nativeErr == nil, next.Run.Status, physical.Load(), oldErr)
 	if !errors.Is(nativeErr, kernel.ErrConflict) ||
 		!errors.Is(freshNativeErr, agent.ErrToolOutcomeUnknown) ||
-		!errors.Is(forbiddenClaimErr, kernel.ErrChildExecutionBusy) ||
+		!errors.Is(forbiddenClaimErr, kernel.ErrExecutionConflict) ||
 		physical.Load() != 1 || oldErr != nil {
 		t.Fatalf("default-native Run admitted competing execution: effects=%d stale=%v fresh=%v storeClaim=%v legacy=%v",
 			physical.Load(), nativeErr, freshNativeErr, forbiddenClaimErr, oldErr)

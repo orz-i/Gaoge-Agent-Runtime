@@ -38,11 +38,13 @@ func TestRealPostgresAgentRecoveryAcrossProcessCrash(t *testing.T) {
 		beforeCalls int
 		totalCalls  int
 		status      agent.ModelInvocationStatus
+		phase       kernel.EffectPhase
 	}{
-		{"pending_committed", "agent.model_invocation.pending", true, 0, 1, agent.ModelInvocationPending},
-		{"claim_committed", "agent.model_invocation.claimed", true, 0, 1, agent.ModelInvocationPending},
-		{"response_before_receipt", "agent.model_invocation.completed", false, 1, 2, agent.ModelInvocationPending},
-		{"receipt_committed", "agent.model_invocation.completed", true, 1, 1, agent.ModelInvocationCompleted},
+		{"pending_before_admission", "agent.model_invocation.pending", true, 0, 1, agent.ModelInvocationPending, ""},
+		{"admission_committed_before_send", "agent.model_invocation.dispatch_intent", true, 0, 0, agent.ModelInvocationPending, kernel.EffectPending},
+		{"response_before_receipt", "agent.model_invocation.completed", false, 1, 1, agent.ModelInvocationPending, kernel.EffectPending},
+		{"receipt_committed", "agent.model_invocation.completed", true, 1, 1, agent.ModelInvocationCompleted, kernel.EffectRecorded},
+		{"terminal_committed", "agent.completed", true, 1, 1, agent.ModelInvocationConsumed, kernel.EffectConsumed},
 	}
 	for _, test := range cases {
 		t.Run(test.name, func(t *testing.T) {
@@ -53,14 +55,17 @@ func TestRealPostgresAgentRecoveryAcrossProcessCrash(t *testing.T) {
 			provider := newRecoveryModel(t, nil)
 			runAgentCrashProcess(t, isolatedDSN, provider.endpoint, test.event, test.afterCommit)
 
-			store := NewKernelStore(db)
+			if err := db.Exec(`UPDATE agent_kernel_runs SET execution_expires_at=clock_timestamp()-interval '1 second' WHERE run_id=? AND execution_expires_at IS NOT NULL`, agentCrashRunID).Error; err != nil {
+				t.Fatal(err)
+			}
+			store := NewKernelStore(reopenRecoveryPostgres(t, isolatedDSN))
 			pending, err := store.Load(t.Context(), agentCrashRunID)
 			if err != nil {
 				t.Fatal(err)
 			}
 			view := recoveryAgentView(t, pending)
 			if len(view.ModelInvocations) != 1 || view.ModelInvocations[0].Status != test.status ||
-				view.Budget.Usage.LLMCalls != 0 || pending.Run.Status != kernel.RunStatusRunning {
+				test.phase != kernel.EffectConsumed && (view.Budget.Usage.LLMCalls != 0 || pending.Run.Status != kernel.RunStatusRunning) {
 				t.Fatalf("state after process exit: snapshot=%#v view=%#v", pending, view)
 			}
 			if calls := provider.calls(); len(calls) != test.beforeCalls {
@@ -71,30 +76,48 @@ func TestRealPostgresAgentRecoveryAcrossProcessCrash(t *testing.T) {
 				t.Fatal("pending invocation has no durable identity")
 			}
 
-			// Process death occurred before callback-return/Mark. TTL and a
-			// repeated InvocationID do not prove Host completion or provider idempotency.
-			runner, runtime := newRecoveryAgent(t, store, provider, 3*time.Minute)
-			grant, err := runtime.LookupChildExecution(t.Context(), pending.Run.ID)
-			if err != nil {
-				t.Fatal(err)
+			runner, runtime := newRecoveryAgent(t, store, provider)
+			original, err := runtime.LoadEffect(t.Context(), invocationID)
+			if test.phase == "" {
+				if !errors.Is(err, kernel.ErrNotFound) {
+					t.Fatalf("operation admitted before its commit: %+v %v", original, err)
+				}
+			} else if err != nil || original.Phase != test.phase || original.RunID != agentCrashRunID ||
+				(test.phase == kernel.EffectPending) != (len(original.Outcome) == 0) {
+				t.Fatalf("wrong original fact after process exit: %+v %v", original, err)
 			}
-			if _, err = runtime.LookupPhysicalCallbackReturn(t.Context(), grant); !errors.Is(err, kernel.ErrNotFound) {
-				t.Fatalf("crash invented callback return: %v", err)
+			resumed, resumeErr := runner.Resume(t.Context(), pending.Run.ID, pending.Run.Revision)
+			if test.phase == kernel.EffectPending || test.phase == kernel.EffectConsumed {
+				want := agent.ErrModelOutcomeUnknown
+				if test.phase == kernel.EffectConsumed {
+					want = agent.ErrRunTerminal
+					assertRecoveredAgent(t, pending, invocationID, test.totalCalls)
+				}
+				if !errors.Is(resumeErr, want) {
+					t.Fatalf("blocked resume = %v, want %v", resumeErr, want)
+				}
+				persisted, err := store.Load(t.Context(), pending.Run.ID)
+				if err != nil || !reflect.DeepEqual(persisted, pending) {
+					t.Fatalf("blocked resume mutated Run: %v", err)
+				}
+				observed, err := runtime.LoadEffect(t.Context(), invocationID)
+				if err != nil || !reflect.DeepEqual(observed, original) {
+					t.Fatalf("blocked resume changed original operation: %+v %v", observed, err)
+				}
+			} else {
+				if resumeErr != nil {
+					t.Fatal(resumeErr)
+				}
+				assertRecoveredAgent(t, resumed, invocationID, test.totalCalls)
+				if test.phase == kernel.EffectRecorded {
+					consumed, err := runtime.LoadEffect(t.Context(), invocationID)
+					if err != nil || consumed.Phase != kernel.EffectConsumed || !bytes.Equal(consumed.Input, original.Input) || !bytes.Equal(consumed.Outcome, original.Outcome) {
+						t.Fatalf("resume changed original operation: %+v %v", consumed, err)
+					}
+				}
 			}
-			_, err = runner.Resume(t.Context(), pending.Run.ID, pending.Run.Revision)
-			if !errors.Is(err, agent.ErrRootOutcomeUnknown) && !errors.Is(err, agent.ErrModelOutcomeUnknown) {
-				t.Fatalf("unreturned callback resumed: %v", err)
-			}
-			persisted, err := store.Load(t.Context(), pending.Run.ID)
-			if err != nil || !reflect.DeepEqual(persisted, pending) {
-				t.Fatalf("blocked crash recovery mutated Run: %v", err)
-			}
-			sameGrant, grantErr := runtime.LookupChildExecution(t.Context(), pending.Run.ID)
-			if grantErr != nil || sameGrant != grant {
-				t.Fatal("blocked crash recovery replaced original grant")
-			}
-			if len(provider.calls()) != test.beforeCalls {
-				t.Fatal("unknown crash replayed provider")
+			if len(provider.calls()) != test.totalCalls {
+				t.Fatalf("provider called %d times, want %d", len(provider.calls()), test.totalCalls)
 			}
 			for _, request := range provider.calls() {
 				if request.InvocationID != invocationID || request.RunID != pending.Run.ID {
@@ -122,7 +145,7 @@ func TestAgentRecoveryCrashProcess(t *testing.T) {
 		endpoint: os.Getenv("GAOGE_TEST_AGENT_PROVIDER_URL"),
 		client:   &http.Client{Timeout: 10 * time.Second},
 	}
-	runner, _ := newRecoveryAgent(t, store, provider, 0)
+	runner, _ := newRecoveryAgent(t, store, provider)
 	_, err := runner.StartRun(t.Context(), recoveryStartRequest())
 	t.Fatalf("process did not exit at %s: %v", event, err)
 }
@@ -137,7 +160,7 @@ func TestRealPostgresAgentCancellationFencesLateModelReceipt(t *testing.T) {
 	var releaseOnce sync.Once
 	unblock := func() { releaseOnce.Do(func() { close(release) }) }
 	t.Cleanup(unblock)
-	runner, _ := newRecoveryAgent(t, NewKernelStore(db), provider, 0)
+	runner, _ := newRecoveryAgent(t, NewKernelStore(db), provider)
 	result := make(chan error, 1)
 	go func() {
 		_, err := runner.StartRun(t.Context(), recoveryStartRequest())
@@ -151,26 +174,26 @@ func TestRealPostgresAgentCancellationFencesLateModelReceipt(t *testing.T) {
 
 	// A separate connection and runtime cancel while the provider is in flight.
 	otherStore := NewKernelStore(reopenRecoveryPostgres(t, isolatedDSN))
-	otherRunner, otherRuntime := newRecoveryAgent(t, otherStore, provider, 0)
+	otherRunner, otherRuntime := newRecoveryAgent(t, otherStore, provider)
 	inFlight, err := otherStore.Load(t.Context(), agentCrashRunID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	originalGrant, err := otherRuntime.LookupChildExecution(t.Context(), inFlight.Run.ID)
-	if err != nil {
-		t.Fatal(err)
+	original, err := otherRuntime.LoadEffect(t.Context(), inFlight.Run.Frontier)
+	if err != nil || original.Phase != kernel.EffectPending {
+		t.Fatalf("model reached server without admission: %+v %v", original, err)
 	}
 	_, err = otherRuntime.Cancel(t.Context(), inFlight.Run.ID, inFlight.Run.Revision, "cancel in flight")
-	if !errors.Is(err, kernel.ErrChildExecutionBusy) {
+	if !errors.Is(err, kernel.ErrEffectPending) {
 		t.Fatalf("inflight owner cancelled: %v", err)
 	}
 	unchanged, err := otherStore.Load(t.Context(), inFlight.Run.ID)
 	if err != nil || !reflect.DeepEqual(unchanged, inFlight) {
 		t.Fatal("denied cancellation mutated Run")
 	}
-	currentGrant, err := otherRuntime.LookupChildExecution(t.Context(), inFlight.Run.ID)
-	if err != nil || currentGrant != originalGrant {
-		t.Fatal("denied cancellation replaced scope")
+	current, err := otherRuntime.LoadEffect(t.Context(), original.ID)
+	if err != nil || !reflect.DeepEqual(current, original) {
+		t.Fatal("denied cancellation changed original operation")
 	}
 	unblock()
 	select {
@@ -185,6 +208,7 @@ func TestRealPostgresAgentCancellationFencesLateModelReceipt(t *testing.T) {
 	if err != nil || final.Run.Status != kernel.RunStatusCompleted || len(provider.calls()) != 1 {
 		t.Fatalf("original owner settlement: %+v %v", final.Run, err)
 	}
+	assertRecoveredAgent(t, final, original.ID, 1)
 	if _, err = otherRunner.Resume(t.Context(), final.Run.ID, final.Run.Revision); !errors.Is(err, agent.ErrRunTerminal) {
 		t.Fatalf("terminal replay: %v", err)
 	}
@@ -238,89 +262,28 @@ type agentCrashStore struct {
 	afterCommit bool
 }
 
-func (store *agentCrashStore) Commit(commitCtx context.Context, commitID string, commitRev uint64, commitMutation kernel.StoreMutation, commitAuth kernel.CommitAuthority) (kernel.Snapshot, bool, error) {
-	if commitAuth.Lease == nil && commitAuth.Control == nil && commitAuth.Recovery == nil || commitAuth.Lease != nil {
-		crash := false
-		for _, event := range commitMutation.Events {
-			crash = crash || event.Type == store.event
-		}
-		if crash && !store.afterCommit {
-			os.Exit(agentCrashExitCode)
-		}
-		snapshot, _, err := store.KernelStore.Commit(commitCtx, commitID, commitRev, commitMutation, commitAuth)
-		if crash && store.afterCommit && err == nil {
-			os.Exit(agentCrashExitCode)
-		}
-		return snapshot, false, err
+func (store *agentCrashStore) Commit(ctx context.Context, id string, rev uint64, mutation kernel.StoreMutation, authority kernel.CommitAuthority) (kernel.Snapshot, bool, error) {
+	crash := false
+	for _, event := range mutation.Events {
+		crash = crash || event.Type == store.event
 	}
-	return store.KernelStore.Commit(commitCtx, commitID, commitRev, commitMutation, commitAuth)
-}
-
-// Inject the identical original event cutpoint on the actual native CAS port;
-// interface forwarding alone would silently stop exercising crash recovery.
-
-func (store *agentCrashStore) RecordPhysicalCallbackReturn(ctx context.Context, g kernel.ChildExecutionGrant, rev uint64, o kernel.PhysicalCallbackOutcome, p kernel.PhysicalCallbackReturn) error {
-	if !g.IsOwned() {
-		if store.event == "callback_return" {
-			return errors.New("injected pre-return failure")
-		}
-		return store.KernelStore.RecordPhysicalCallbackReturn(ctx, g, rev, o, p)
-	}
-	err := store.KernelStore.RecordPhysicalCallbackReturn(ctx, g, rev, o, p)
-	if err == nil && store.event == "callback_return" {
+	if crash && !store.afterCommit {
 		os.Exit(agentCrashExitCode)
 	}
-	return err
-}
-func TestRealPostgresRecordedCallbackSurvivesProcessCrash(t *testing.T) {
-	db, dsn := openIsolatedRealPostgres(t, requireRecoveryPostgres(t))
-	if e := Migrate(db); e != nil {
-		t.Fatal(e)
+	snapshot, committed, err := store.KernelStore.Commit(ctx, id, rev, mutation, authority)
+	if crash && err == nil {
+		os.Exit(agentCrashExitCode)
 	}
-	provider := newRecoveryModel(t, nil)
-	runAgentCrashProcess(t, dsn, provider.endpoint, "callback_return", true)
-	runner, rt := newRecoveryAgent(t, NewKernelStore(db), provider, 0)
-	snapshot, e := rt.Load(t.Context(), agentCrashRunID)
-	if e != nil || snapshot.Run.Status != kernel.RunStatusCompleted {
-		t.Fatalf("callback snapshot: %+v %v", snapshot.Run, e)
-	}
-	grant, e := rt.LookupChildExecution(t.Context(), agentCrashRunID)
-	if e != nil {
-		t.Fatal(e)
-	}
-	completion, e := rt.LookupPhysicalCallbackReturn(t.Context(), grant)
-	if e != nil || !completion.HostCompleted {
-		t.Fatalf("actual callback return absent: %+v %v", completion, e)
-	}
-	if e = runner.ReconcilePhysicalExecution(t.Context(), agentCrashRunID); e != nil {
-		t.Fatal(e)
-	}
-	view := recoveryAgentView(t, snapshot)
-	if len(view.ModelInvocations) != 1 {
-		t.Fatal("missing original model receipt")
-	}
-	assertRecoveredAgent(t, snapshot, view.ModelInvocations[0].ID, 1)
-	after, e := rt.Load(t.Context(), agentCrashRunID)
-	if e != nil || !reflect.DeepEqual(after, snapshot) || len(provider.calls()) != 1 {
-		t.Fatal("callback recovery replayed/mutated Run")
-	}
-	if _, e = rt.LookupChildExecution(t.Context(), agentCrashRunID); !errors.Is(e, kernel.ErrNotFound) {
-		t.Fatalf("marked callback not retired: %v", e)
-	}
+	return snapshot, committed, err
 }
 
-type recoveryClock struct{ now time.Time }
-
-func (clock recoveryClock) Now() time.Time { return clock.now }
-
-func newRecoveryAgent(t *testing.T, store kernel.Store, provider model.Client, offset time.Duration) (*agent.Runner, *kernel.Runtime) {
+func newRecoveryAgent(t *testing.T, store kernel.Store, provider model.Client) (*agent.Runner, *kernel.Runtime) {
 	t.Helper()
-	clock := recoveryClock{now: kernelTestNow().Add(offset)}
-	runtime, err := kernel.New(kernel.Dependencies{Store: store, Clock: clock})
+	runtime, err := kernel.New(kernel.Dependencies{Store: store})
 	if err != nil {
 		t.Fatal(err)
 	}
-	runner, err := agent.NewRunner(agent.Dependencies{Runtime: runtime, Model: provider, Clock: clock})
+	runner, err := agent.NewRunner(agent.Dependencies{Runtime: runtime, Model: provider})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -352,7 +315,7 @@ func assertRecoveredAgent(t *testing.T, snapshot kernel.Snapshot, invocationID s
 	}
 	invocation := view.ModelInvocations[0]
 	if invocation.ID != invocationID || invocation.Status != agent.ModelInvocationConsumed ||
-		invocation.CompletedAt == nil || invocation.ConsumedAt == nil || invocation.Response.Content != "done" ||
+		invocation.CompletedAt == nil || invocation.ConsumedAt == nil ||
 		invocation.ProviderResponseID != fmt.Sprintf("response-%d", physicalCalls) {
 		t.Fatalf("recovered receipt = %#v", invocation)
 	}

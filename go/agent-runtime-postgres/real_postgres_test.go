@@ -109,7 +109,7 @@ func TestRealPostgresKernelStoreConformanceAndRestart(t *testing.T) {
 	}
 	runID := "run_restart_" + strings.ReplaceAll(uuid.NewString(), "-", "")
 	created, err := firstRuntime.Create(t.Context(), kernel.CreateRequest{
-		ID: runID, Kind: kernel.RunKind("agent"),
+		ID: runID, Kind: "test",
 		Actor:  kernel.ActorRef{TenantID: "tenant", ActorID: "actor"},
 		Thread: kernel.ThreadRef{Kind: "conversation", ID: "thread"},
 		Goal:   "verify restart", State: json.RawMessage(`{"step":1}`),

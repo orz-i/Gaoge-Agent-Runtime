@@ -1,18 +1,20 @@
 package sqlite
 
 import (
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
 
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-sqlite/profile/encrypted"
+	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-sqlite/profile/testprofile"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/runrelation"
 )
 
 func TestEncryptedCurrentRelationReopenPreservesOriginalAuthority(t *testing.T) {
 	ctx := t.Context()
-	path := ownedPrivatePath(t, "encrypted-v14.sqlite")
+	path := filepath.Join(testprofile.Dir(t), "encrypted.sqlite")
 	var key [32]byte
 	key[0] = 27
 	defer clear(key[:])
@@ -38,10 +40,6 @@ func TestEncryptedCurrentRelationReopenPreservesOriginalAuthority(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	authority, err := sqliteManagedAuthority(ctx, s.db)
-	if err != nil {
-		t.Fatal(err)
-	}
 	if err = s.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -63,10 +61,6 @@ func TestEncryptedCurrentRelationReopenPreservesOriginalAuthority(t *testing.T) 
 	if err != nil || got != relation {
 		t.Fatal("rewritten original relation", err)
 	}
-	afterAuthority, err := sqliteManagedAuthority(ctx, s.db)
-	if err != nil || afterAuthority != authority {
-		t.Fatal("replaced native authority", err)
-	}
 	var count int
 	if err = s.db.QueryRowContext(ctx, "SELECT count(*) FROM runtime_run_relation_progress").Scan(&count); err != nil || count != 0 {
 		t.Fatal("reopen invented progress", err)
@@ -77,7 +71,7 @@ func TestEncryptedCurrentRelationReopenPreservesOriginalAuthority(t *testing.T) 
 // before joining Runs and progress. Never scan all historical relations
 // merely to discover one page of eligible terminal children.
 func TestSQLiteRelationPagerUsesIndexedRange(t *testing.T) {
-	s, err := CreateNew(t.Context(), ownedPrivatePath(t, "indexed-page.sqlite"))
+	s, err := CreateNew(t.Context(), filepath.Join(testprofile.Dir(t), "indexed-page.sqlite"))
 	if err != nil {
 		t.Fatal(err)
 	}

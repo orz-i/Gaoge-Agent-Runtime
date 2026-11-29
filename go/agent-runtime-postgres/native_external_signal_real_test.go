@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -71,7 +72,7 @@ func TestRealPostgresNativeExternalSignalAndVerifiedReceipt(t *testing.T) {
 					return tools.ExecutionResult{}, errors.New("no verified external provider result")
 				}
 				return tools.ExecutionResult{Content: json.RawMessage(`{"ok":true}`),
-					Receipt: tools.Receipt{ExecutionID: request.Call.ID, Disposition: "committed"}}, nil
+					Receipt: tools.Receipt{ExecutionID: request.Call.ID, Disposition: "committed", OwnerReceiptDigest: strings.Repeat("d", 64)}}, nil
 			}),
 		})
 		if err != nil {
@@ -94,33 +95,33 @@ func TestRealPostgresNativeExternalSignalAndVerifiedReceipt(t *testing.T) {
 	notifier, rt := mk(NewKernelStore(reopenRecoveryPostgres(t, isolation)), "notifier")
 	signal := agent.ExternalToolResultSignal{RunID: wait.Run.ID, CallID: "real-pg-tool", OperationID: "real-pg-op",
 		InputDigest: strings.Repeat("c", 64), SignalID: "signal-1"}
-	originalGrant, err := rt.LookupChildExecution(t.Context(), wait.Run.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	originalCompletion, err := rt.LookupPhysicalCallbackReturn(t.Context(), originalGrant)
-	if err != nil {
-		t.Fatal(err)
+	original, err := rt.LoadEffect(t.Context(), wait.Run.Frontier)
+	if err != nil || original.Phase != kernel.EffectPending || len(original.Outcome) != 0 {
+		t.Fatalf("external wait lost pending operation: %+v %v", original, err)
 	}
 	notified, err := notifier.NotifyExternalToolResultReady(t.Context(), signal)
 	if err != nil || notified.Run.Revision != wait.Run.Revision+1 {
 		t.Fatalf("PG native guarded signal: %+v %v", notified.Run, err)
 	}
-	if err = rt.RequireExecution(t.Context(), wait.Run.ID); !errors.Is(err, kernel.ErrChildExecutionBusy) {
+	if _, err = rt.Cancel(t.Context(), wait.Run.ID, notified.Run.Revision, "waiting for original outcome"); !errors.Is(err, kernel.ErrEffectPending) {
 		t.Fatalf("signal did not preserve native sticky fence: %v", err)
 	}
-	currentGrant, err := rt.LookupChildExecution(t.Context(), wait.Run.ID)
-	if err != nil || currentGrant != originalGrant {
-		t.Fatal("signal replaced original grant")
-	}
-	completion, err := rt.LookupPhysicalCallbackReturn(t.Context(), originalGrant)
-	if err != nil || completion != originalCompletion || effects != 1 || modelCalls != 1 {
-		t.Fatal("signal changed original callback completion or dispatched")
+	current, err := rt.LoadEffect(t.Context(), original.ID)
+	if err != nil || !reflect.DeepEqual(current, original) || effects != 1 || modelCalls != 1 {
+		t.Fatal("signal changed original operation or dispatched")
 	}
 	reconciler, _ := mk(NewKernelStore(reopenRecoveryPostgres(t, isolation)), "reconciler")
-	done, err := reconciler.ReconcileToolOutcome(t.Context(), notified.Run.ID, notified.Run.Revision, "real-pg-tool")
+	recorded, err := reconciler.ReconcileToolOutcome(t.Context(), notified.Run.ID, notified.Run.Revision, "real-pg-tool")
+	if err != nil || recorded.Run.Status != kernel.RunStatusRunning {
+		t.Fatalf("PG verified receipt after signal failed: %+v %v", recorded.Run, err)
+	}
+	done, err := reconciler.Resume(t.Context(), recorded.Run.ID, recorded.Run.Revision)
 	if err != nil || done.Run.Status != kernel.RunStatusCompleted || effects != 1 || modelCalls != 1 {
 		t.Fatalf("PG verified receipt after signal failed: %+v effects=%d model=%d err=%v",
 			done.Run, effects, modelCalls, err)
+	}
+	consumed, err := rt.LoadEffect(t.Context(), original.ID)
+	if err != nil || consumed.Phase != kernel.EffectConsumed || len(consumed.Outcome) == 0 || !reflect.DeepEqual(consumed.Input, original.Input) {
+		t.Fatalf("verified external receipt did not consume original operation: %+v %v", consumed, err)
 	}
 }

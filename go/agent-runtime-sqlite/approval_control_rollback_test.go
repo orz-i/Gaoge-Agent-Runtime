@@ -3,6 +3,7 @@ package sqlite_test
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -24,12 +25,12 @@ func TestVerifiedApprovalRollbackRetainsEpochAndWait(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = store.Close() }()
-	testAdapter := &controlTestFencedCreateStore{Store: store}
+	testAdapter := &captureApprovalLease{Store: store}
 	starting, err := kernel.New(kernel.Dependencies{Store: testAdapter})
 	if err != nil {
 		t.Fatal(err)
 	}
-	first, err := controlTestRunner(starting, marker, false)
+	first, err := controlTestRunner(starting, marker)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -63,7 +64,7 @@ func TestVerifiedApprovalRollbackRetainsEpochAndWait(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	approver, err := controlTestRunner(approvalRuntime, marker, false)
+	approver, err := controlTestRunner(approvalRuntime, marker)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -92,8 +93,8 @@ func TestVerifiedApprovalRollbackRetainsEpochAndWait(t *testing.T) {
 	}
 	if _, err = plain.RenewExecution(ctx, kernel.ExecutionRenewRequest{
 		Lease: approvalLease, LeaseDuration: time.Second,
-	}); err != nil {
-		t.Fatalf("exact caller-owned approval lease was revoked: %v", err)
+	}); !errors.Is(err, kernel.ErrExecutionConflict) {
+		t.Fatalf("successful approval did not revoke previous lease: %v", err)
 	}
 	marks, err := os.ReadFile(marker)
 	if err != nil {

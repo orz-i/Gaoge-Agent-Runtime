@@ -21,7 +21,7 @@ func RunRelationalReconciliationSuite(t *testing.T, store kernel.Store, relation
 	create := func(id string, terminal bool) kernel.Snapshot {
 		t.Helper()
 		s, e := rt.Create(ctx, kernel.CreateRequest{
-			ID: id, Kind: "agent", Actor: kernel.ActorRef{TenantID: "tenant", ActorID: "actor"},
+			ID: id, Kind: "test", Actor: kernel.ActorRef{TenantID: "tenant", ActorID: "actor"},
 			Thread: kernel.ThreadRef{Kind: "conversation", ID: "thread"}, Goal: "reconcile", State: []byte("{}"),
 		})
 		if e != nil {

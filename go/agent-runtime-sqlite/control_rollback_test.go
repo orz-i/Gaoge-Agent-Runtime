@@ -25,7 +25,7 @@ func TestGuardedCancelRollbackDoesNotRevokeOwner(t *testing.T) {
 		t.Fatal(err)
 	}
 	created, err := runtime.Create(ctx, kernel.CreateRequest{ExecutionRequired: true,
-		ID: "control-rollback", Kind: "agent", Actor: kernel.ActorRef{TenantID: "p", ActorID: "a"},
+		ID: "control-rollback", Kind: "test", Actor: kernel.ActorRef{TenantID: "p", ActorID: "a"},
 		Thread: kernel.ThreadRef{Kind: "conversation", ID: "t"}, Goal: "atomic control", State: json.RawMessage(`{}`),
 	})
 	if err != nil {

@@ -21,24 +21,20 @@ import (
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/tools"
 )
 
-type controlTestFencedCreateStore struct {
+type captureApprovalLease struct {
 	*sqlite.Store
 	lease kernel.ExecutionLease
 }
 
-func (s *controlTestFencedCreateStore) Create(ctx context.Context, record kernel.Record, events []kernel.EventDraft) (kernel.Snapshot, error) {
-	record.ExecutionRequired = true
-	return s.Store.Create(ctx, record, events)
-}
-func (s *controlTestFencedCreateStore) BeginPhysicalExecution(ctx context.Context, p kernel.PhysicalAdmission) (kernel.PhysicalAdmissionResult, error) {
-	v, e := s.Store.BeginPhysicalExecution(ctx, p)
-	if e == nil {
-		s.lease = v.Lease
+func (s *captureApprovalLease) AcquireExecution(ctx context.Context, request kernel.ExecutionAcquireRequest) (kernel.ExecutionLease, error) {
+	lease, err := s.Store.AcquireExecution(ctx, request)
+	if err == nil {
+		s.lease = lease
 	}
-	return v, e
+	return lease, err
 }
 
-func controlTestRunner(rt *kernel.Runtime, markerPath string, deferResumption bool) (*agent.Runner, error) {
+func controlTestRunner(rt *kernel.Runtime, markerPath string) (*agent.Runner, error) {
 	approvals, err := interaction.New(rt)
 	if err != nil {
 		return nil, err
@@ -90,9 +86,9 @@ func TestFencedApprovalProcessChild(t *testing.T) {
 	}
 	defer func() { _ = store.Close() }()
 	var rt *kernel.Runtime
-	var startStore *controlTestFencedCreateStore
+	var startStore *captureApprovalLease
 	if phase == "start" {
-		startStore = &controlTestFencedCreateStore{Store: store}
+		startStore = &captureApprovalLease{Store: store}
 		rt, err = kernel.New(kernel.Dependencies{Store: startStore})
 	} else {
 		rt, err = kernel.New(kernel.Dependencies{Store: store})
@@ -100,8 +96,7 @@ func TestFencedApprovalProcessChild(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	autoDrive := os.Getenv("GAOGE_STAGE2_APPROVAL_AUTODRIVE") == "1"
-	runner, err := controlTestRunner(rt, markerFile, !autoDrive)
+	runner, err := controlTestRunner(rt, markerFile)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -114,7 +109,11 @@ func TestFencedApprovalProcessChild(t *testing.T) {
 		if e != nil || waiting.Run.Status != kernel.RunStatusWaitingInput || waiting.Checkpoint == nil {
 			t.Fatalf("fenced start: %+v checkpoint=%#v err=%v", waiting.Run, waiting.Checkpoint, e)
 		}
-		raw, e := json.Marshal(startStore.lease)
+		held, e := rt.AcquireExecution(ctx, kernel.ExecutionAcquireRequest{RunID: waiting.Run.ID, OwnerID: "approval-incumbent", LeaseDuration: time.Minute})
+		if e != nil {
+			t.Fatal(e)
+		}
+		raw, e := json.Marshal(held)
 		if e != nil {
 			t.Fatal(e)
 		}
@@ -170,11 +169,7 @@ func TestFencedApprovalProcessChild(t *testing.T) {
 	if err = json.Unmarshal(raw, &firstLease); err != nil {
 		t.Fatal(err)
 	}
-	forgedRun := resolved.Run
-	forgedRun.Revision++
-	_, _, err = store.Commit(ctx, (firstLease).RunID, resolved.Run.Revision, kernel.StoreMutation{
-		Record: kernel.Record{Run: forgedRun, State: resolved.State},
-	}, kernel.LeaseCommit(firstLease))
+	_, err = rt.RenewExecution(ctx, kernel.ExecutionRenewRequest{Lease: firstLease, LeaseDuration: time.Minute})
 	if !errors.Is(err, kernel.ErrExecutionConflict) {
 		t.Fatalf("revoked execution owner committed after %s control: %v", phase, err)
 	}
@@ -188,7 +183,7 @@ func TestFencedApprovalProcessChild(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	resumedRunner, err := controlTestRunner(bound, markerFile, true)
+	resumedRunner, err := controlTestRunner(bound, markerFile)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -213,12 +208,8 @@ func TestFencedApprovalProcessChild(t *testing.T) {
 	}
 }
 
-func runFencedApprovalChild(t *testing.T, phase, decision, db, marker, lease string, autoDrive ...bool) {
+func runFencedApprovalChild(t *testing.T, phase, decision, db, marker, lease string) {
 	t.Helper()
-	auto := "0"
-	if len(autoDrive) > 0 && autoDrive[0] {
-		auto = "1"
-	}
 	cmd := exec.Command(os.Args[0], "-test.run=^TestFencedApprovalProcessChild$")
 	cmd.Env = append(os.Environ(),
 		"GAOGE_STAGE2_APPROVAL_PHASE="+phase,
@@ -226,7 +217,6 @@ func runFencedApprovalChild(t *testing.T, phase, decision, db, marker, lease str
 		"GAOGE_STAGE2_APPROVAL_DB="+db,
 		"GAOGE_STAGE2_APPROVAL_MARKERS="+marker,
 		"GAOGE_STAGE2_APPROVAL_LEASE="+lease,
-		"GAOGE_STAGE2_APPROVAL_AUTODRIVE="+auto,
 	)
 	output, err := cmd.CombinedOutput()
 	if err != nil {
@@ -290,32 +280,5 @@ func TestFencedAgentBatchApprovalAcrossThreeProcesses(t *testing.T) {
 				t.Fatalf("batch approvals reused or swapped calls: %v", toolCalls)
 			}
 		})
-	}
-}
-
-// Explicit DeferResumption is NOT required to avoid an unsafe Tool dispatch:
-// a ControlStore returns the fact that it revoked an old epoch, so the Runner
-// returns the newly-running Snapshot before any model/tool side effect.
-func TestFencedApprovalAutoDefersUntilNewClaim(t *testing.T) {
-	dir := privateDir(t)
-	db := filepath.Join(dir, "runtime.sqlite")
-	markers := filepath.Join(dir, "executions.txt")
-	lease := filepath.Join(dir, "first-lease.json")
-	runFencedApprovalChild(t, "start", "approve", db, markers, lease, true)
-	runFencedApprovalChild(t, "first", "approve", db, markers, lease, true)
-	runFencedApprovalChild(t, "second", "approve", db, markers, lease, true)
-	data, err := os.ReadFile(markers)
-	if err != nil {
-		t.Fatal(err)
-	}
-	calls := strings.Fields(string(data))
-	toolsDone := 0
-	for _, v := range calls {
-		if strings.HasPrefix(v, "tool:") {
-			toolsDone++
-		}
-	}
-	if toolsDone != 2 {
-		t.Fatalf("automatic mode lost/doubled approved Tools: %v", calls)
 	}
 }

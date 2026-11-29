@@ -62,7 +62,7 @@ func TestRealPostgresExecutionBudgetExpiryDuringLedgerLock(t *testing.T) {
 	original, err := s.Create(ctx, kernel.Record{
 		ExecutionRequired: true,
 		BudgetEnrollment:  &budget.RunEnrollment{ScopeID: "scope", Limits: budget.Limits{MaxToolCalls: 1}},
-		Run:               kernel.Run{ID: "run", BudgetScopeID: "scope", Kind: "agent", Actor: kernel.ActorRef{TenantID: "tenant", ActorID: "actor"}, Thread: kernel.ThreadRef{Kind: "thread", ID: "thread"}, Goal: "ledger lock", Revision: 1, Status: kernel.RunStatusRunning, CreatedAt: now, UpdatedAt: now},
+		Run:               kernel.Run{ID: "run", BudgetScopeID: "scope", Kind: "test", Actor: kernel.ActorRef{TenantID: "tenant", ActorID: "actor"}, Thread: kernel.ThreadRef{Kind: "thread", ID: "thread"}, Goal: "ledger lock", Revision: 1, Status: kernel.RunStatusRunning, CreatedAt: now, UpdatedAt: now},
 		State:             json.RawMessage(`{"phase":"initial"}`),
 	}, nil)
 	if err != nil {

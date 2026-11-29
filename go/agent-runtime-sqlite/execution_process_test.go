@@ -57,7 +57,7 @@ func TestExecutionEpochTakeoverAcrossOSProcesses(t *testing.T) {
 		t.Fatal(err)
 	}
 	created, err := rt.Create(ctx, kernel.CreateRequest{ExecutionRequired: true,
-		ID: "execution-restart", Kind: "agent", Actor: kernel.ActorRef{TenantID: "local", ActorID: "profile"},
+		ID: "execution-restart", Kind: "test", Actor: kernel.ActorRef{TenantID: "local", ActorID: "profile"},
 		Thread: kernel.ThreadRef{Kind: "conversation", ID: "t"}, Goal: "same-revision takeover", State: json.RawMessage(`{}`),
 	})
 	if err != nil {
@@ -141,7 +141,7 @@ func TestFencedApplyAtomicRollbackOnReadyWorkFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	created, err := runtime.Create(ctx, kernel.CreateRequest{ExecutionRequired: true,
-		ID: "fenced-rollback", Kind: "agent", Actor: kernel.ActorRef{TenantID: "p", ActorID: "a"},
+		ID: "fenced-rollback", Kind: "test", Actor: kernel.ActorRef{TenantID: "p", ActorID: "a"},
 		Thread: kernel.ThreadRef{Kind: "conversation", ID: "t"}, Goal: "atomic fence", State: json.RawMessage(`{}`),
 	})
 	if err != nil {

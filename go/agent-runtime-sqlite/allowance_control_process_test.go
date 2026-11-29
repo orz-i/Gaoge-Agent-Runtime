@@ -76,9 +76,9 @@ func TestFencedAllowanceProcessChild(t *testing.T) {
 	}
 	defer func() { _ = store.Close() }()
 	var runtime *kernel.Runtime
-	var fencing *controlTestFencedCreateStore
+	var fencing *captureApprovalLease
 	if phase == "start" {
-		fencing = &controlTestFencedCreateStore{Store: store}
+		fencing = &captureApprovalLease{Store: store}
 		runtime, err = kernel.New(kernel.Dependencies{Store: fencing})
 	} else {
 		runtime, err = kernel.New(kernel.Dependencies{Store: store})
@@ -139,11 +139,7 @@ func TestFencedAllowanceProcessChild(t *testing.T) {
 	if err = json.Unmarshal(leaseData, &old); err != nil {
 		t.Fatal(err)
 	}
-	staleRun := granted.Run
-	staleRun.Revision++
-	_, _, err = store.Commit(ctx, (old).RunID, granted.Run.Revision, kernel.StoreMutation{
-		Record: kernel.Record{Run: staleRun, State: granted.State},
-	}, kernel.LeaseCommit(old))
+	_, err = runtime.RenewExecution(ctx, kernel.ExecutionRenewRequest{Lease: old, LeaseDuration: time.Minute})
 	if !errors.Is(err, kernel.ErrExecutionConflict) {
 		t.Fatalf("original executor committed after grant: %v", err)
 	}

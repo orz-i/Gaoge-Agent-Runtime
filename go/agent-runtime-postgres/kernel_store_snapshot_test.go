@@ -35,7 +35,7 @@ func testKernelStoreApplyOwnSnapshot(t *testing.T, db *gorm.DB) {
 		if tx.Statement.Context.Value(ownSnapshotQueryKey{}) != true {
 			return
 		}
-		// Locking the original Root Run and checking its physical Grant
+		// Locking the original Run and checking its frontier
 		// can issue multiple valid queries INSIDE the commit transaction.
 		// Only a post-commit read would substitute another worker's r3
 		// for the r2 snapshot owned by this Apply operation.
@@ -130,9 +130,9 @@ func testKernelStoreCreateOwnSnapshot(t *testing.T, db *gorm.DB) {
 }
 
 func snapshotTestRecord(id string) kernel.Record {
-	now := time.Now().UTC()
+	now := time.Now().UTC().Truncate(time.Microsecond)
 	return kernel.Record{
-		Run: kernel.Run{ID: id, Kind: "agent", Status: kernel.RunStatusRunning,
+		Run: kernel.Run{ID: id, Kind: "test", Status: kernel.RunStatusRunning,
 			Actor:  kernel.ActorRef{TenantID: "tenant", ActorID: "actor"},
 			Thread: kernel.ThreadRef{Kind: "conversation", ID: "thread"},
 			Goal:   "snapshot isolation", Revision: 1, CreatedAt: now, UpdatedAt: now},

@@ -20,7 +20,7 @@ func RunReconciliationFaultIsolationSuite(t *testing.T, store kernel.Store, rela
 	}
 	create := func(id, tenant string, done bool) kernel.Snapshot {
 		t.Helper()
-		v, e := rt.Create(ctx, kernel.CreateRequest{ID: id, Kind: "agent", Actor: kernel.ActorRef{TenantID: tenant, ActorID: "actor"}, Thread: kernel.ThreadRef{Kind: "conversation", ID: "thread"}, Goal: "reconcile", State: []byte(`{}`)})
+		v, e := rt.Create(ctx, kernel.CreateRequest{ID: id, Kind: "test", Actor: kernel.ActorRef{TenantID: tenant, ActorID: "actor"}, Thread: kernel.ThreadRef{Kind: "conversation", ID: "thread"}, Goal: "reconcile", State: []byte(`{}`)})
 		if e != nil {
 			t.Fatal(e)
 		}

@@ -1,13 +1,16 @@
 package sqlite
 
 import (
+	"path/filepath"
+	"testing"
+
+	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-sqlite/profile/testprofile"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/conformance"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
-	"testing"
 )
 
 func TestStateHistoryNativeSQLite(t *testing.T) {
-	path := ownedPrivatePath(t, "history.sqlite")
+	path := filepath.Join(testprofile.Dir(t), "history.sqlite")
 	first, e := CreateNew(t.Context(), path)
 	if e != nil {
 		t.Fatal(e)

@@ -5,14 +5,16 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
-
-	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
 	"testing"
+	"time"
+
+	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/internal/featurecontrol"
+	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
 )
 
 // RunStateHistorySuite uses opaque fixture states only to verify the
 // persistence boundary. Actual Agent seals and physical recovery are
-// exercised by existing Agent/Managed conformance.
+// exercised by RunNativeEffectSuite.
 func RunStateHistorySuite(t *testing.T, store kernel.Store, reopen func() kernel.Store, counts func() (int, error), collision func(bool) error, corrupt func() error) {
 	t.Helper()
 	ctx := t.Context()
@@ -26,9 +28,22 @@ func RunStateHistorySuite(t *testing.T, store kernel.Store, reopen func() kernel
 	a := json.RawMessage(`{"messages":` + transcript + `,"modelInvocations":[{"status":"consumed","id":"one"},{"status":"pending","id":"two","request":{"messages":` + frozen + `}}],"_originalStateEvidence":{"version":"agent-state-opaque-v5","digest":"fixture"}}`)
 	b := json.RawMessage(`{"messages":[` + message + `,{"role":"assistant","content":"answer"}],"modelInvocations":[{"status":"consumed","id":"one"},{"status":"completed","id":"two","request":{"messages":` + frozen + `}}],"_originalStateEvidence":{"version":"agent-state-opaque-v5","digest":"fixture"}}`)
 	c := json.RawMessage(`{"messages":[{"role":"user","content":"compacted"}],"modelInvocations":[{"status":"consumed","id":"one"},{"status":"consumed","id":"two"}],"_originalStateEvidence":{"version":"agent-state-opaque-v5","digest":"fixture"}}`)
-	original, e := rt.Create(ctx, kernel.CreateRequest{ID: "state-history", Kind: "agent", Actor: kernel.ActorRef{TenantID: "tenant", ActorID: "actor"}, Thread: kernel.ThreadRef{Kind: "test", ID: "thread"}, Goal: "exact history", State: a})
+	original, e := rt.Create(ctx, kernel.CreateRequest{ID: "state-history", Kind: "agent", Actor: kernel.ActorRef{TenantID: "tenant", ActorID: "actor"}, Thread: kernel.ThreadRef{Kind: "test", ID: "thread"}, Goal: "exact history", State: a, ExecutionRequired: true})
 	if e != nil {
 		t.Fatal(e)
+	}
+	lease, err := rt.AcquireExecution(ctx, kernel.ExecutionAcquireRequest{RunID: original.Run.ID, OwnerID: "history-writer", LeaseDuration: time.Minute})
+	if err != nil {
+		t.Fatal(err)
+	}
+	apply := func(source kernel.Snapshot, state json.RawMessage) (kernel.Snapshot, error) {
+		scoped, err := rt.WithExecution(lease)
+		if err != nil {
+			return kernel.Snapshot{}, err
+		}
+		mutation := kernel.Mutation{Status: kernel.RunStatusRunning, State: state}
+		proof := featurecontrol.Seal(source.Run.ID, source.Run.Revision, "agent_effect_transition", kernel.Digest(source), state, kernel.EffectTransitionTarget(mutation, nil, ""))
+		return scoped.ApplyEffects(ctx, source, mutation, nil, "", proof, false)
 	}
 	check := func(s kernel.Snapshot, want json.RawMessage, n int) {
 		t.Helper()
@@ -41,13 +56,13 @@ func RunStateHistorySuite(t *testing.T, store kernel.Store, reopen func() kernel
 		}
 	}
 	check(original, a, 2)
-	next, e := rt.Apply(ctx, original.Run.ID, original.Run.Revision, kernel.Mutation{Status: kernel.RunStatusRunning, State: b})
+	next, e := apply(original, b)
 	if e != nil {
 		t.Fatal(e)
 	}
 	check(next, b, 3)
 	// An old revision cannot append a different history or alter the prefix.
-	if _, e = rt.Apply(ctx, original.Run.ID, original.Run.Revision, kernel.Mutation{Status: kernel.RunStatusRunning, State: c}); !errors.Is(e, kernel.ErrConflict) {
+	if _, e = apply(original, c); !errors.Is(e, kernel.ErrConflict) {
 		t.Fatalf("stale write accepted: %v", e)
 	}
 	fresh := reopen()
@@ -65,7 +80,7 @@ func RunStateHistorySuite(t *testing.T, store kernel.Store, reopen func() kernel
 	if e = collision(true); e != nil {
 		t.Fatal(e)
 	}
-	if _, e = rt.Apply(ctx, next.Run.ID, next.Run.Revision, kernel.Mutation{Status: kernel.RunStatusRunning, State: c}); e == nil {
+	if _, e = apply(next, c); e == nil {
 		t.Fatal("conflicting history append committed")
 	}
 	unchanged, e := fresh.Load(ctx, next.Run.ID)
@@ -76,7 +91,7 @@ func RunStateHistorySuite(t *testing.T, store kernel.Store, reopen func() kernel
 	if e = collision(false); e != nil {
 		t.Fatal(e)
 	}
-	compacted, e := rt.Apply(ctx, next.Run.ID, next.Run.Revision, kernel.Mutation{Status: kernel.RunStatusRunning, State: c})
+	compacted, e := apply(next, c)
 	if e != nil {
 		t.Fatal(e)
 	}

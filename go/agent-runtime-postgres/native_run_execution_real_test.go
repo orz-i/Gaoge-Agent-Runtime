@@ -72,6 +72,7 @@ func TestRealPostgresNativeRunLeaseApprovalAndResume(t *testing.T) {
 		runner, err := agent.NewRunner(agent.Dependencies{
 			Runtime: rt, Model: nativePostgresModel{calls: &calls}, Catalog: registry, Executor: registry,
 			Approvals:        interactionadapter.New(approvals),
+			DeferResumption:  true,
 			ApprovalPolicies: []plugin.ApprovalPolicy{nativePostgresApprovalPolicy{}},
 			RunExecution:     &agent.RunExecution{OwnerID: owner, LeaseDuration: 2 * time.Minute},
 		})

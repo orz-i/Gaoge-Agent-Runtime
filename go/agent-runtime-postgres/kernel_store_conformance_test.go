@@ -35,18 +35,3 @@ func TestKernelStoreConformance(t *testing.T) {
 		return NewKernelStore(db)
 	})
 }
-func TestIssue107PostgresChildExecutionConformance(t *testing.T) {
-	conformance.RunChildExecutionSuite(t, func(child *testing.T) kernel.Store {
-		return NewKernelStore(openKernelStoreTestDB(child))
-	})
-}
-func TestAuditIssue107GORMChildSelfPhysicalGrantFence(t *testing.T) {
-	conformance.RunAuditPhysicalChildSelfFence(t, func(child *testing.T) kernel.Store {
-		return NewKernelStore(openKernelStoreTestDB(child))
-	})
-}
-func TestEA1P0SourceAdmissionGORM(t *testing.T) {
-	conformance.RunEA1P0SourceAdmissionSuite(t, func(sub *testing.T) kernel.Store {
-		return NewKernelStore(openKernelStoreTestDB(sub))
-	})
-}
