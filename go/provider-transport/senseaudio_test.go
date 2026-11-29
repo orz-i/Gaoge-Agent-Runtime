@@ -1,8 +1,10 @@
 package transport
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -274,10 +276,28 @@ func TestSenseAudioAsyncFailuresAreNotReplayed(t *testing.T) {
 			}
 		}))
 		defer server.Close()
-		ctx, cancel := context.WithTimeout(t.Context(), 40*time.Millisecond)
+		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
-		_, err := newTestProviderClient().Generate(ctx, senseAudioFixtureRoute(server, AdapterSenseAudioMusic), senseAudioFixtureInput())
-		require.ErrorIs(t, err, context.DeadlineExceeded)
+		transport := http.DefaultTransport.(*http.Transport).Clone()
+		defer transport.CloseIdleConnections()
+		client := NewClient(func(time.Duration) *http.Client {
+			return &http.Client{Transport: mediaFixtureRoundTripFunc(func(request *http.Request) (*http.Response, error) {
+				response, err := transport.RoundTrip(request)
+				if err != nil || request.Method != http.MethodPost {
+					return response, err
+				}
+				body, readErr := io.ReadAll(response.Body)
+				if err := errors.Join(readErr, response.Body.Close()); err != nil {
+					return nil, err
+				}
+				// Deliver the actual task acknowledgement even as its caller stops polling.
+				response.Body = io.NopCloser(bytes.NewReader(body))
+				cancel()
+				return response, nil
+			})}
+		})
+		_, err := client.Generate(ctx, senseAudioFixtureRoute(server, AdapterSenseAudioMusic), senseAudioFixtureInput())
+		require.ErrorIs(t, err, context.Canceled)
 		assert.Contains(t, err.Error(), "music-cancel")
 		assert.Equal(t, int32(1), posts.Load())
 		assert.Equal(t, int32(0), gets.Load())
