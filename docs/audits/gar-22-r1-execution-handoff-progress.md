@@ -1,14 +1,108 @@
-# GAR-22/R1 execution handoff — incomplete working tree
+# GAR-22 local execution cutover handoff
 
-Date: 2026-11-29. Implementation collaborator, not independent acceptance.
+## 2026-11-29 Windows continuation
 
-Publication checkpoint (user-authorized): preserve the previous cancellation cut
-and the subsequent native authority cut as separate commits on Draft PR #164.
-The second checkpoint is explicitly non-buildable at the Harness/consumer
-boundary and is not an R1 or R5 acceptance candidate. The session-relative
-working-tree and HEAD statements below describe the implementation history.
+PR #164 remains open as a draft. The execution checkpoint for the eight staged
+code commits is `1ffdb7615ce51d81f4aa36926194d62d33355059`. Git and local
+verification track this continuation. The records below this section describe
+earlier checkpoints.
 
-## Current continuation checkpoint (2026-11-29; supersedes status below)
+### Production boundary
+
+- Root and local named children enter the same Agent loop. The Run Store commits
+  an admitted Effect, its original result, consumption, usage and journal
+  advances. Harness retains selected configuration, authorized commands and
+  product projections. A remote adapter supplies its own protocol evidence.
+- Removed whole-Run callback grants, transfer, retirement and custody, the
+  second Model lease, executable middleware, and Harness cancellation and
+  dispatch elections. Local Tool results live in the original Effect and the
+  shared budget transaction records their usage.
+- An unacknowledged admission stays uncertain. An acknowledged Tool admission
+  with proven no entry can close the original attempt and requeue its logical
+  Call. A genuinely unknown result retains its original Effect.
+- Runtime SQLite profile v15 and Harness SQLite profile v5 use the new contract.
+  The PostgreSQL initializers refuse retired execution layouts before writing.
+
+### Measured size
+
+The fixed Git tree scope includes production Go under `go/`, with
+`*_test.go`, `examples/` and `conformance/` excluded. It counts blank lines
+and comments.
+
+| Tree | Runtime | Harness | Core total | All production Go |
+| --- | ---: | ---: | ---: | ---: |
+| `7c7e498d3f6e0c29edec2c0be523ea5ba23d8214` | 36,774 | 22,456 | 59,230 | 102,581 |
+| `1ffdb7615ce51d81f4aa36926194d62d33355059` | 26,793 | 14,334 | 41,127 | 79,282 |
+
+Core reduction is 18,103 lines, or 30.56 percent, against the 41,461-line
+ceiling. All production Go declined by 23,299 lines, or 22.71 percent.
+The 12 old Kernel execution capability Store interfaces are gone. The
+mandatory Store has 13 direct methods plus the embedded journal and outbox
+contracts. The first-party execution path uses one Run write transaction and
+three Effect phases.
+
+### Local evidence
+
+- The workspace's 53 production packages and examples built with
+  `go build -mod=readonly`, excluding the test fixture `conformance` packages.
+- Kernel, state history, continuation, A2A, MCP, HTTP, budget and context
+  package checks passed with race detection. The ACP package passed in WSL.
+- The explicit native Effect race suite passed with Memory, native SQLite
+  close/reopen and isolated PostgreSQL. It exercised before-write and lost-ACK
+  faults, late original results, cancellation and child fences, Tool no-send
+  requeue, unknown outcomes and no-effect exhaustion.
+- The identified and anonymous rejected Hosted receipt assertions were run
+  against all three native backends with independent Memory product storage.
+  The original held quota, settled usage and accepted response evidence stayed
+  bound to their original operations.
+- The Session, named Agent, approval, shared budget, projection, cancellation,
+  Summary, input and application interaction checks passed as a 21-file
+  race fixture group. Summary cases cover record-before-write, lost ACK,
+  original source, process interruption and input before the next Model intent.
+  The offline task-agent suite passed its 40-case execution and recovery
+  oracle. TypeScript lint, type check, build and all 48 tests passed.
+- Gaoge-Agent-Server `512d3bf3b71c18bcd83052257dcd1da7d6dcc8b8` was verified
+  with Runtime `ec99c301908224c31ef9f01b97881afe60f34e95`. The detached
+  consumer fixture switched to `OpenAgentSession` and used a temporary modfile
+  pinned to that source cohort. The fixture uses a 32,768-token context and a
+  1,024-token output ceiling. Its Host and HTTP tests passed, including
+  real PostgreSQL process exits after an external effect and after completed
+  execution before projection. The consumer implementation currently exposes
+  the text slice. Tool, approval and budget behavior use the SDK fixtures.
+
+### Long-history measurement
+
+[The fixture](../../benchmarks/long_history_postgres_test.go) ran serially
+against the same isolated PostgreSQL 16 instance. Each case creates a fresh
+schema, checkpoints before the Run and reports the difference between WAL
+insert positions. Start and resume use the same deterministic Model fixture
+on both source trees. Both returned the same expected answer and made exactly
+one Model call per step.
+
+| Steps | Baseline WAL bytes | Checkpoint WAL bytes | Run revision before / after |
+| ---: | ---: | ---: | ---: |
+| 100 | 9,488,192 | 2,279,928 | 501 / 401 |
+| 200 | 35,112,728 | 5,847,096 | 1,001 / 801 |
+
+Baseline was `7c7e498d3f6e0c29edec2c0be523ea5ba23d8214`. The measured
+checkpoint was `7016e1d5563a18c127b96224262e941ede2ca3eb`. Run the same fixture
+from each checkout with `GAR22_NATIVE_POSTGRES_DSN` set to the disposable
+local PostgreSQL connection and
+`go test -mod=readonly <fixture-path> -run '^TestLongHistoryPostgresWrites$' -v -count=1 -timeout=9m`.
+
+### Remaining acceptance
+
+The ordinary Agent, Harness and backend suites still include historical
+conformance code that calls retired Grant, Callback and Managed operations.
+The standalone continuation E2E compile reproduces that failure. The compact
+fixtures above are stage evidence. Full fixed-candidate static, race,
+coverage, security, Redis/PostgreSQL integration and independent review
+remain open. GitHub CI stays disabled, and merging requires separate user
+authorization.
+
+## Historical checkpoint details
+
+### Previous continuation checkpoint from the original environment
 
 **R1 remains incomplete. This is an actively changing, uncommitted hard-cut
 worktree, not an integrated candidate. Do not restore the removed architecture

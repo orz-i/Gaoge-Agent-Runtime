@@ -1,82 +1,42 @@
 # Breaking changes (pre-stable Beta)
 
-## AC-08 R1: native execution and external effects
+## PR #164 Agent-centric runtime
 
-- The native Runtime owns first-party admission, approval, terminal projection
-  evidence, and retry accounting. Harness dispatch accepts only a frozen
-  external Handoff Start and its original rejected-before-send or returned
-  receipt. Root and native child dispatch grants and Host approval settlement
-  are retired. Product Invocation/Turn terminal projection requires the
-  original Runtime observation or an exact original external effect result.
-- The only SQL budget ledger is `agent_runtime_budgets`, owned by Kernel
-  transactions. Earlier profiles used `agent_harness_budgets` for the
-  shared table; both initializers now reject that retired table without
-  rewriting it. Resolve or retain the original obligations using the
-  stopped previous writer, then initialize a fresh profile. No parallel
-  ledger, dual write, or migration of live data is provided.
+- Use `harness.OpenAgentSession` and `harness.AgentSessionOptions` for text,
+  tools and named Agents. Put the model, instructions, output ceiling and
+  limits in `ConfigSnapshot.AgentSpec`. Supply the selected model's context
+  window through `Context.ResolveWindow`. The text-only constructor is retired.
+- Compose Agent with the fixed `BoundedContext`, `ContextSummary`,
+  `BoundedBudget`, approval and Tool timeline stages as needed. The executable
+  Run, Model and Tool middleware registrations and alternate Managed execution
+  configuration are retired. Observer and request preparation ports remain.
+- `harness.NewContextSummaryAdapter` takes a Context manager and a model
+  window resolver. It constructs Context and Summary over the same Host
+  Store. The Agent reads queued input before freezing its next Model request.
+- Custom `kernel.Store` implementations use the original `Commit`
+  transaction and support `LoadEffect`, child Run lookups and the native
+  execution lease. Replace callback grant, transfer, custody and retirement
+  operations with original Run and Effect observations. The Store commits
+  operation admission, receipt, consumption and usage with the Run.
+- Use `agent.Runner.Resume`, `agent.Runner.Cancel`, and the original model and Tool
+  outcome verifiers for execution and recovery. A product Item projects the
+  Session and cannot qualify dispatch or cancellation. The old Harness
+  dispatch settlement, cancellation election and interaction claim ports
+  are retired.
+- Generic Interaction IDs bind the original Run. Retry keeps the historical
+  response and gives the replacement Run a fresh Interaction identity.
+- Local `handoff.Config.Local` accepts a native `*agent.Runner`.
+  `AgentSessionOptions.RemoteChildren` supplies explicitly selected remote
+  adapters. Remote start and cancellation require the original protocol
+  evidence. The opaque local execution path is retired.
+- Runtime SQLite uses profile v15 and Harness SQLite uses profile v5.
+  PostgreSQL initializers refuse retired execution layouts before writing the
+  current schema. Plan the cutover around a fresh profile and preserve
+  previous data with its original writer. The old execution authorities and
+  split Harness budget table have no live migration.
 
-## Agent-centric first-party execution (AC-01)
-
-- Replace `harness.NewToolTimelineMiddleware` with `harness.NewBoundedToolTimelineAdapter`.
-  The old Tool execution wrapper and its duplicate timeline projection are removed.
-- Configure Context Summary through `ContextSummary`, with explicit matching
-  `BoundedContext` and `BoundedBudget` for budgeted operation, not a
-  `RunMiddleware` registration of its Context owner. The Runner selects
-  the original concrete Context stage directly.
-- Configure `BoundedContextAdapter` exclusively through `Dependencies.BoundedContext`
-  (or the matching Summary owner). Its executable `Run` middleware interface and
-  registration name are removed; a competing Run wrapper or request preparer is rejected.
-- Removed `NewContextRunMiddleware`, `HydrateContextRun`, `NewManagedContextPreparer`,
-  and the public `BoundedContextAdapter.Prepare` / `PrepareRequest` methods. The
-  single `NewBoundedContextAdapter` supplies hydration and preparation to the Runner;
-  no separate Host lifecycle or standalone compaction entry remains.
-- Configure Budget exclusively through `Dependencies.BoundedBudget`; partial and
-  triple middleware registrations no longer compile (`BoundedBudgetAdapter.Name`
-  is removed). One owner encloses the fixed Run/Model/Tool stages.
-- Removed public Run/Model/Tool middleware, Next and chain registration APIs.
-  Use explicit first-party stages, request preparation, model/Tool ports and
-  observers instead. Standalone Budget execution and public Model response
-  authority registration are removed. Use `harness.NewModelTimelineObserver`
-  for best-effort live events. The Harness snapshot synchronization projects
-  committed Model receipt facts idempotently, including on Refresh after restart.
-
-- Removed `agent.Dependencies.ManagedRecovery` and `AgentSessionContextOptions.ManagedRecovery`. Recovery capability is derived from the exact registered Host Store and first-party stage sources; the persisted original capability cannot be changed on reopen.
-
-- Root execution custody observations now use the single `kernel.ExecutionCustodyStore.VerifyExecutionCustody` port and shared `VerifyExecutionCustodyFacts` reducer. The five prior settlement verification methods and their separate Store interfaces are removed. The explicit read predicate does not grant dispatch or control authority; the later write must still arbitrate the original transaction.
-
-- Child and Root physical callback returns now use `RecordPhysicalCallbackReturn`, `LookupPhysicalCallbackReturn` and the common `PhysicalCallbackCompletion` fact. The separate `MarkChildExecutionSettled` command and Memory settled-revision field are removed. Child consumption validates the original complete return snapshot; new SQL writes use the same callback-return columns. Old SQL settled-revision-only rows fail closed pending the AC-03 schema cut; a legacy revision marker cannot fabricate a return receipt.
-
-- Physical execution admission now uses one `kernel.PhysicalExecutionStore` and `BeginPhysicalExecution` transaction with `PhysicalAdmission`. The old Child/Owned Store interfaces and admission methods are removed. Runtime binds the original committed result directly through `AdmitPhysicalExecution`; `WithPhysicalGrant` and standalone unleased Root admission are removed. Parent-bound operations still fence immutable physical ancestors; independently leased operations retain native lease/epoch and attempt-specific commit acknowledgement, and managed continuation consumes the original predecessor in that same admission transaction. A visible Grant cannot be converted into a new admission permit.
-
-- Physical retirement observation is part of `PhysicalExecutionStore`; the separate `OwnedRetirementStore` capability is removed. Managed retirement keeps a single source ID and closure digest in the receipt, not a nested copy of the complete Managed Transfer and terminal snapshot. SQL current Managed rows now index the sole history payload (legacy NOT NULL payload columns contain JSON null on new writes); the original history must resolve before a retirement can be observed. Empty ordinary retirement receipt wire remains unchanged; old nonempty managed closure objects are not interpreted as the new reference format. Schema and explicit legacy cutover remain AC-03 work.
-
-- Managed cancellation is now an ordinary `ApplyControl` transaction carrying the original authorized recovery selection through its `CancellationGuard`. Removed the standalone `CommitManagedCancellation` Runtime/Store API, `ManagedCancelRequest` and separate managed budget cancellation reducer. The Store qualifies the exact expired predecessor and descendant/ledger facts, consumes its Effect, commits the common native cancellation, revokes the owner and records the actual resulting selection in the same transaction. Exact ACK replay returns the committed snapshot; no second terminal snapshot is constructed before commit.
-
-- The Kernel Store now exposes one Run write transaction, `Commit(ctx, runID, revision, mutation, authority)`. Removed Store `Apply`, `ApplyExecution`, `ApplyControl`, `ApplyOwnedPhysicalRecovery` and `ControlStore`; existing Runtime feature methods submit that same command. Original lease, control or receipt proof are transient mutually exclusive authority inputs (zero is an unclaimed/ancestor-fenced write), not selectable execution modes. The same native transaction qualifies source, commits Run/accounting/journal and returns the actual committed snapshot and owner-revocation result. Store implementations and fault fixtures must use the new method; no fallback write port is retained.
-
-- Agent physical return recovery now exposes only `Runner.ReconcilePhysicalExecution(ctx, runID)`, replacing `ReconcileChildPhysicalGrant` and `ReconcileRootPhysicalExecution`. The persisted Run parent relation selects the original ownership constraint; an unreturned callback remains fenced. Original Tool ledger outcomes always require their original opaque evidence.
-
-## Mandatory Kernel Store contract (AC-08)
-
-All native execution, custody, physical admission/retirement, quarantine, and
-managed-recovery operations are mandatory methods on `kernel.Store`.
-The former `ExecutionStore`, `PhysicalExecutionStore`,
-`ExecutionCustodyStore`, `ExecutionQuarantineStore` and
-`ManagedRecoveryStore` interfaces and corresponding Runtime capability
-queries are removed. Custom Stores implement the complete contract; wrappers
-and fault fixtures may embed it and override individual methods. No optional
-port selection or legacy execution fallback remains. Existing transactional
-qualification, lease, receipt, and control invariants are unchanged. This
-interface cut requires no additional SQL profile change.
-
-## Native SQL Profile hard cut (AC-03)
-
-SQLite v14 and the matching PostgreSQL layout store one permanent Effect
-row and an active ancestor index. Separate Grant identity, retirement, and
-replicated ancestor Grant tables and earlier SQLite migration entry points
-are retired. Initialize a fresh Profile; the current adapters reject legacy
-layouts without modifying their data. Resolve original obligations with the
-previous writer and retain or export the original Profile before cutover.
+The remaining entries record earlier beta changes. The PR #164 contract above
+supersedes the retired execution and profile descriptions.
 
 ## Agent hot state and immutable history (AC-04)
 

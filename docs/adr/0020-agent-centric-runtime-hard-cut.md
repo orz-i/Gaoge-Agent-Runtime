@@ -4,6 +4,10 @@
 - Initiative: GAR-I-1 (GAR-14–25)
 - Source baseline: `7c7e498d3f6e0c29edec2c0be523ea5ba23d8214`
 
+The Windows continuation uses Git and local verification. PR #164 remains a
+draft and GitHub CI stays disabled. The checkpoint and current acceptance
+status are recorded in the [local execution handoff](../audits/gar-22-r1-execution-handoff-progress.md).
+
 ## Decision
 
 Host selects and authorizes; Runtime executes and recovers. One Agent definition
