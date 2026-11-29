@@ -86,7 +86,7 @@ func assertRetryChildExecutionFenceScenarios(t *testing.T, store harness.Store, 
 			}
 			external := scenario.remote
 			if external {
-				child = conformance.ExternalHandoffInvocation(t, store, root, turnID)
+				conformance.ExternalHandoffInvocation(t, store, root, turnID)
 			} else if _, _, err := store.CreateInvocation(ctx, child); err != nil {
 				t.Fatal(err)
 			}

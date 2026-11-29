@@ -198,7 +198,7 @@ func decodeSnapshot(ctx context.Context, q schemaQuery, row queryRow, selected *
 	}
 	hot, manifest, e := statehistory.OpenPhysical(state)
 	if e != nil {
-		return kernel.Snapshot{}, fmt.Errorf("%w: %v", ErrInvalidRecord, e)
+		return kernel.Snapshot{}, fmt.Errorf("%w: %s", ErrInvalidRecord, e.Error())
 	}
 	if selected != nil {
 		*selected = manifest
@@ -208,7 +208,7 @@ func decodeSnapshot(ctx context.Context, q schemaQuery, row queryRow, selected *
 			return sqliteReadHistory(ctx, q, run.ID, stream, gen, count)
 		})
 		if e != nil {
-			return kernel.Snapshot{}, fmt.Errorf("%w: %v", ErrInvalidRecord, e)
+			return kernel.Snapshot{}, fmt.Errorf("%w: %s", ErrInvalidRecord, e.Error())
 		}
 	}
 

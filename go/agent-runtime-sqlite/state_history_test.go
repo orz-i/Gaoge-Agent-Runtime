@@ -15,7 +15,7 @@ func TestStateHistoryNativeSQLite(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	defer first.Close()
+	defer func() { _ = first.Close() }()
 	reopen := func() kernel.Store {
 		s, e := OpenExisting(t.Context(), path)
 		if e != nil {

@@ -39,7 +39,7 @@ func TestLegacyEffectProfilesRefusedWithoutWrites(t *testing.T) {
 			}
 			if opened, e := OpenExisting(t.Context(), path); !errors.Is(e, ErrUnsupportedSchema) {
 				if opened != nil {
-					opened.Close()
+					_ = opened.Close()
 				}
 				t.Fatalf("old profile admitted: %v", e)
 			}
@@ -83,7 +83,7 @@ func TestEarlyOperationEvidenceProfileRefusedWithoutWrites(t *testing.T) {
 	opened, err := OpenExisting(t.Context(), path)
 	if !errors.Is(err, ErrUnsupportedSchema) {
 		if opened != nil {
-			opened.Close()
+			_ = opened.Close()
 		}
 		t.Fatalf("early operation evidence was accepted: %v", err)
 	}
@@ -130,7 +130,7 @@ func TestRetiredManagedTerminalWireRefusedWithoutWrites(t *testing.T) {
 		opened, err := OpenExisting(t.Context(), path)
 		if !errors.Is(err, ErrUnsupportedSchema) {
 			if opened != nil {
-				opened.Close()
+				_ = opened.Close()
 			}
 			t.Fatalf("retired terminal wire accepted: %v", err)
 		}

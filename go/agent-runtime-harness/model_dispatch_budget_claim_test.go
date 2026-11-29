@@ -115,7 +115,7 @@ func testSharedBudgetUnsentClaim(t *testing.T, outputCeiling int64) {
 	select {
 	case finished := <-outcomes:
 		pending = finished.snapshot
-		if !(errors.Is(finished.err, agent.ErrModelInvocationBusy) || errors.Is(finished.err, kernel.ErrExecutionConflict)) || pending.Run.Status != kernel.RunStatusRunning {
+		if (!errors.Is(finished.err, agent.ErrModelInvocationBusy) && !errors.Is(finished.err, kernel.ErrExecutionConflict)) || pending.Run.Status != kernel.RunStatusRunning {
 			t.Fatalf("expired Claim was not rejected safely: %+v err=%v", pending.Run, finished.err)
 		}
 	case <-time.After(4 * time.Second):
@@ -244,13 +244,4 @@ func TestPreIntentFailureDoesNotReserveSharedModelBudget(t *testing.T) {
 	if view := ledger.View(""); view.Usage.LLMCalls != 1 || view.Usage.HostedToolCalls != 1 || view.UnknownUsage {
 		t.Fatalf("parent budget was not available after pre-intent error: %+v", view)
 	}
-}
-
-func agentInvocationID(t *testing.T, snapshot kernel.Snapshot) string {
-	t.Helper()
-	view, err := agent.ViewState(snapshot)
-	if err != nil || len(view.ModelInvocations) != 1 {
-		t.Fatalf("invalid persistent Model Invocation: %v", err)
-	}
-	return view.ModelInvocations[0].ID
 }

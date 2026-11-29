@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel/statehistory"
 )
 
@@ -22,7 +23,7 @@ func sqliteReadHistory(ctx context.Context, q schemaQuery, id string, stream int
 	if e != nil {
 		return nil, e
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	var items []json.RawMessage
 	for rows.Next() {
 		var ordinal int

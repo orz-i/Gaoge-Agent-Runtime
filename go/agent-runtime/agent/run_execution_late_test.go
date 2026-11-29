@@ -20,10 +20,10 @@ type lateModel struct {
 	invokeTool bool
 }
 
-func (m *lateModel) Generate(_ context.Context, req model.Request) (model.Response, error) {
+func (m *lateModel) Generate(ctx context.Context, req model.Request) (model.Response, error) {
 	m.calls++
 	if m.delayed {
-		time.Sleep(40 * time.Millisecond)
+		<-ctx.Done()
 	}
 	for _, msg := range req.Messages {
 		if msg.Role == model.RoleTool {
@@ -48,7 +48,7 @@ func TestNativeLateKnownModelResponseIsReceiptedNotRepeated(t *testing.T) {
 		RunExecution: &agent.RunExecution{OwnerID: "late-model", LeaseDuration: 2 * time.Minute},
 		Execution: agent.ExecutionPolicy{
 			Model: agent.CallPolicy{Timeout: 10 * time.Millisecond, MaxAttempts: 1},
-			Tool:  agent.CallPolicy{Timeout: 10 * time.Millisecond, MaxAttempts: 1},
+			Tool:  agent.CallPolicy{Timeout: 10 * time.Second, MaxAttempts: 1},
 		},
 	})
 	if err != nil {
@@ -76,9 +76,9 @@ func TestNativeLateKnownToolReceiptIsPersistedNotRepeated(t *testing.T) {
 	toolsCalled := 0
 	catalog, err := tools.NewRegistry([]tools.Registration{{
 		Definition: tools.Definition{Key: "slow", Name: "Slow", InputSchema: json.RawMessage(`{"type":"object"}`)},
-		Handler: tools.HandlerFunc(func(_ context.Context, r tools.ExecutionRequest) (tools.ExecutionResult, error) {
+		Handler: tools.HandlerFunc(func(ctx context.Context, r tools.ExecutionRequest) (tools.ExecutionResult, error) {
 			toolsCalled++
-			time.Sleep(40 * time.Millisecond) // ignores Context; effect already happened
+			<-ctx.Done() // The effect already happened. Return its known receipt after the deadline.
 			return tools.ExecutionResult{Content: json.RawMessage(`{"ok":true}`),
 				Receipt: tools.Receipt{ExecutionID: r.Call.ID, Disposition: "committed"}}, nil
 		}),
@@ -90,7 +90,7 @@ func TestNativeLateKnownToolReceiptIsPersistedNotRepeated(t *testing.T) {
 		Runtime: rt, Model: m, Catalog: catalog, Executor: catalog,
 		RunExecution: &agent.RunExecution{OwnerID: "late-tool", LeaseDuration: 2 * time.Minute},
 		Execution: agent.ExecutionPolicy{
-			Model: agent.CallPolicy{Timeout: 10 * time.Millisecond, MaxAttempts: 1},
+			Model: agent.CallPolicy{Timeout: 10 * time.Second, MaxAttempts: 1},
 			Tool:  agent.CallPolicy{Timeout: 10 * time.Millisecond, MaxAttempts: 1},
 		},
 	})

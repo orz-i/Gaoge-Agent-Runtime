@@ -58,7 +58,11 @@ func TestEncryptedProfilesPreserveRunAndSession(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer store.Close()
+		t.Cleanup(func() {
+			if err := store.Close(); err != nil {
+				t.Error(err)
+			}
+		})
 		after, err := store.Load(ctx, before.Run.ID)
 		if err != nil || !reflect.DeepEqual(after, before) {
 			t.Fatalf("reopen changed original Run: %+v %v", after.Run, err)
@@ -89,7 +93,11 @@ func TestEncryptedProfilesPreserveRunAndSession(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer store.Close()
+		t.Cleanup(func() {
+			if err := store.Close(); err != nil {
+				t.Error(err)
+			}
+		})
 		after, err := store.GetSession(ctx, id)
 		if err != nil || !reflect.DeepEqual(after, before) {
 			t.Fatalf("reopen changed original Session: %+v %v", after, err)

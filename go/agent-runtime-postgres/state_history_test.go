@@ -1,12 +1,13 @@
 package postgres
 
 import (
+	"os"
+	"testing"
+
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-postgres/models"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/conformance"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
 	"gorm.io/gorm"
-	"os"
-	"testing"
 )
 
 func verifyStateHistory(t *testing.T, db *gorm.DB, reopen func() kernel.Store) {

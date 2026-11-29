@@ -153,7 +153,7 @@ func TestAgentCrashSubprocess(t *testing.T) {
 			}
 		}
 		if phase == "resume_unknown" || phase == "resume_terminal" {
-			want := error(agent.ErrRunTerminal)
+			want := agent.ErrRunTerminal
 			if phase == "resume_unknown" {
 				want = agent.ErrModelOutcomeUnknown
 				if original.Phase != kernel.EffectPending || len(original.Outcome) != 0 {

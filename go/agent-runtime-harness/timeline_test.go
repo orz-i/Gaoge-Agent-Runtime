@@ -13,7 +13,6 @@ import (
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/memory"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/model"
-	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/observability"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/plugin"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/runfeed"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/tools"
@@ -64,13 +63,6 @@ func TestHarnessTimelinePersistsTerminalFactsWithoutStreamingOrBodies(t *testing
 		t.Fatalf("reloaded Harness timeline diverged: %#v", reloaded)
 	}
 }
-
-// A registered recovery Store can still serve ordinary execution and all
-// observational projections, without granting those callbacks recovery proof.
-type timelineRecorder struct{ calls int }
-
-func (*timelineRecorder) Name() string                                  { return "timeline-test" }
-func (r *timelineRecorder) Record(context.Context, observability.Event) { r.calls++ }
 
 var errTimelineProjection = errors.New("injected model timeline Item write failure")
 
@@ -165,7 +157,7 @@ func TestModelTimelineRepairsOriginalReceiptAfterProjectionFailure(t *testing.T)
 			}
 			req := testStartRequest()
 			first, err := makeRunner(firstStore).StartAgentTurn(ctx, req)
-			if !(faulty.fired || lostReceipt.fired) || !errors.Is(err, errTimelineProjection) || calls != 1 {
+			if (!faulty.fired && !lostReceipt.fired) || !errors.Is(err, errTimelineProjection) || calls != 1 {
 				t.Fatalf("projection/receipt failure not surfaced: item=%v receipt=%v calls=%d error=%v", faulty.fired, lostReceipt.fired, calls, err)
 			}
 			sid, e := harness.SessionID(req.HostThread)

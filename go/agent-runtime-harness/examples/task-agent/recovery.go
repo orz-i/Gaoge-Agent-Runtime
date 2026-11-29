@@ -7,7 +7,6 @@ import (
 	"reflect"
 	"slices"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"time"
 
@@ -24,20 +23,11 @@ var errInterrupted = errors.New("task-agent: simulated host interruption after c
 // This clock belongs only to the in-memory fault fixture. Performance metrics
 // use time.Since; production recovery must obey its Store-authoritative clock.
 type demoClock struct {
-	mu  sync.Mutex
 	now time.Time
 }
 
 func (clock *demoClock) Now() time.Time {
-	clock.mu.Lock()
-	defer clock.mu.Unlock()
 	return clock.now
-}
-
-func (clock *demoClock) advance(duration time.Duration) {
-	clock.mu.Lock()
-	clock.now = clock.now.Add(duration)
-	clock.mu.Unlock()
 }
 
 type interruptStore struct {

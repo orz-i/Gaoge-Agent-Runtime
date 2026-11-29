@@ -141,20 +141,6 @@ func admitBudgetFixtureRun(ctx context.Context, shared *BudgetAuthority, runID s
 	return err
 }
 
-func createBudgetChildFixture(ctx context.Context, shared *BudgetAuthority, id, parentID string, limits budget.Limits) (kernel.Snapshot, error) {
-	parent, err := shared.dependencies.Runtime.Load(ctx, parentID)
-	if err != nil {
-		return kernel.Snapshot{}, err
-	}
-	ledger, err := shared.loadLedger(ctx, parent.Run.BudgetScopeID)
-	if err != nil {
-		return kernel.Snapshot{}, err
-	}
-	return shared.dependencies.Runtime.Create(ctx, kernel.CreateRequest{ID: id, Kind: "test", Goal: "child fixture",
-		LogicalParentRunID: parentID, Actor: parent.Run.Actor, Thread: parent.Run.Thread, State: json.RawMessage(`{}`),
-		Budget: &budget.RunEnrollment{ScopeID: ledger.ID, Limits: ledger.Limits, Binding: budget.RunBudget{ParentRunID: parentID, Limits: limits}}})
-}
-
 func TestHostedBudgetExhaustionStillAllowsFinalModelResponse(t *testing.T) {
 	store, shared, request := hostedBudgetFixture(t, budget.Limits{MaxHostedToolCalls: 3, MaxToolCalls: 3, MaxLLMCalls: 8})
 	for index, want := range []int{3, 0, 0} {

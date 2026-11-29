@@ -518,23 +518,6 @@ func newDelegationHarnessWithRuntime(
 	return runner, relations, runtime
 }
 
-func activeDelegationRunID(t *testing.T, runtime *kernel.Runtime, items []harness.Item) string {
-	t.Helper()
-	seen := make(map[string]struct{})
-	for _, item := range itemsOfKind(items, harness.ItemDelegation) {
-		if _, ok := seen[item.RunID]; ok {
-			continue
-		}
-		seen[item.RunID] = struct{}{}
-		snapshot, err := runtime.Load(t.Context(), item.RunID)
-		if err == nil && snapshot.Run.Status == kernel.RunStatusRunning {
-			return item.RunID
-		}
-	}
-	t.Fatal("missing active delegated child Run")
-	return ""
-}
-
 func delegationAgentDependencies(
 	runtime *kernel.Runtime,
 	client model.Client,

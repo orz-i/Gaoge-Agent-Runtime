@@ -54,7 +54,7 @@ func (w *auditClaimAdvancesRevision) AcquireExecution(ctx context.Context, reque
 		return err
 	}
 	if err := mutate(); err != nil {
-		_ = w.Store.ReleaseExecution(ctx, lease)
+		_ = w.ReleaseExecution(ctx, lease)
 		return kernel.ExecutionLease{}, err
 	}
 	return lease, nil
