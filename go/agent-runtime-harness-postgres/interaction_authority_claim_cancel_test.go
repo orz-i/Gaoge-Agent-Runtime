@@ -36,7 +36,7 @@ func TestSQLContinuationClaimAndCancellationOriginalTurnSerializes(t *testing.T)
 	if _, fresh, err := store.AppendItem(t.Context(), done); err != nil || !fresh {
 		t.Fatalf("settle original cancellation: fresh=%t err=%v", fresh, err)
 	}
-	if _, fresh, err := store.AppendItem(t.Context(), chain[1]); err != nil || !fresh {
-		t.Fatalf("original physical claim still blocked after no-effect settlement: fresh=%t err=%v", fresh, err)
+	if _, fresh, err := store.AppendItem(t.Context(), chain[1]); !errors.Is(err, harness.ErrConflict) || fresh {
+		t.Fatalf("retired claim accepted after no-effect settlement: fresh=%t err=%v", fresh, err)
 	}
 }

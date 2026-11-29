@@ -1,6 +1,9 @@
 package harness
 
-import "context"
+import (
+	"context"
+	"strings"
+)
 
 // verifiedCancellationProjectionKey is never exported. Only the original
 // physical Kernel cancellation caller, AFTER validating all descendant and
@@ -54,9 +57,7 @@ func ValidTurnTerminalEffectProjection(
 func TerminalProjectionProofIDs(interactionID string) ([]string, []string) {
 	source := stableID("hinteractionitem", interactionID, string(InteractionResolved))
 	receipt := verifiedInteractionResponseItemID(interactionID)
-	claim := stableID("hcontclaim", interactionID)
-	done := interactionContinuationCompletedItemID(interactionID)
-	return []string{source, receipt, claim, done}, []string{source, receipt, claim}
+	return []string{source, receipt, stableID("hcontclaim", interactionID), stableID("hcontdone", interactionID)}, []string{source, receipt, stableID("hcontclaim", interactionID)}
 }
 
 // ValidTerminalProjectionProof is the shared in-transaction predicate for
@@ -92,11 +93,11 @@ func (store *MemoryStore) validTerminalProjectionLocked(
 		owners = append(owners, owner)
 	}
 	return ValidTerminalProjectionProof(ctx, turnID, invocationID,
-		interactions, owners, store.items[turnID])
+		interactions, owners, store.interactionProofFactsLocked(interactions))
 }
 
 func ValidTerminalProjectionProof(
-	ctx context.Context, turnID, invocationID string,
+	_ context.Context, turnID, invocationID string,
 	interactions []Interaction, owners []Invocation, items []Item,
 ) bool {
 	ownersByID := make(map[string]Invocation, len(owners))
@@ -110,6 +111,9 @@ func ValidTerminalProjectionProof(
 		if interaction.TurnID != turnID {
 			return false
 		}
+		if invocationID != "" && interaction.InvocationID != invocationID {
+			continue
+		}
 		if interaction.Status == InteractionWaiting {
 			// No terminal Kernel snapshot can answer an unresolved
 			// original Host request. Waiting is a live physical
@@ -119,41 +123,47 @@ func ValidTerminalProjectionProof(
 		if interaction.Status != InteractionResolved {
 			return false
 		}
-		if invocationID != "" && interaction.InvocationID != invocationID {
-			continue
-		}
 		owner, exists := ownersByID[interaction.InvocationID]
 		if !exists || owner.ExecutionRefID == "" {
 			return false
 		}
-		switch classifyContinuationEvidence(items, interaction, owner) {
-		case continuationCompleted:
-			continue
-		case continuationHostReturnedUnclaimed:
-			// Application has no Kernel continuation. Its Completed
-			// Invocation passed the original Store CAS with the elected
-			// callback witness, and the exact Host success chain remains
-			// immutable. Recovery may project that committed result after
-			// losing the ephemeral callback context. Neither Running nor
-			// a missing/contradictory receipt can take this path.
-			if interactionCallbackConfirmed(ctx, turnID, owner.ID, interaction.ID) {
-				continue
-			}
-			return false
-		case continuationClaimedPending:
-			// A claimed physical Runtime continuation is not settled by
-			// the mere presence of a Host callback or a terminal Status.
-			// Only its original elected caller holds this private proof.
-			if interactionCallbackConfirmed(ctx, turnID, owner.ID, interaction.ID) {
-				continue
-			}
-			return false
-		case continuationAbsent, continuationContradictory:
-			// Resolved but no verified success is NOT proof that the
-			// Host callback or any subsequently claimed physical work
-			// had no effect. Likewise malformed evidence is UNKNOWN.
+		if !hasVerifiedInteractionResponse(items, interaction, owner) {
 			return false
 		}
 	}
 	return true
+}
+
+// Read original business receipt and siblings under the same Store lock.
+func (store *MemoryStore) interactionProofFactsLocked(interactions []Interaction) []Item {
+	var facts []Item
+	seen := map[string]bool{}
+	appendFact := func(i Item) {
+		if !seen[i.ID] {
+			seen[i.ID] = true
+			facts = append(facts, i)
+		}
+	}
+	for _, i := range interactions {
+		ids, parents := TerminalProjectionProofIDs(i.ID)
+		for _, id := range ids {
+			if v, ok := store.itemIDs[id]; ok {
+				appendFact(v)
+			}
+		}
+		for idx, parent := range parents {
+			count := 0
+			for _, v := range store.itemChildren[parent] {
+				if idx == 0 && v.Kind != ItemDiagnostic && !strings.HasPrefix(v.ID, "hbizverified_") {
+					continue
+				}
+				appendFact(v)
+				count++
+				if count == 2 {
+					break
+				}
+			}
+		}
+	}
+	return facts
 }

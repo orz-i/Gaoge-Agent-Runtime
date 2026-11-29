@@ -23,8 +23,8 @@ type InteractionResponseReconciler interface {
 // through the host's read-only reconciler, then commits/replays its Harness
 // projection. It never calls HandleInteractionResponse again. The caller must
 // authorize the owning Turn; this is an explicit operator/host recovery action.
-// The host may explicitly call ResumeTurn; this read-only recovery
-// never dispatches the parent continuation automatically.
+// A newly verified response forwards the ordinary native continuation once;
+// subsequent reconciliation is read-only, and explicit Resume remains available.
 func (runner *Runner) ReconcileInteraction(
 	ctx context.Context, turnID, interactionID string,
 ) (Snapshot, error) {
@@ -58,6 +58,13 @@ func (runner *Runner) ReconcileInteraction(
 	}
 	if invocation.Status != InvocationRunning || (turn.Status != TurnWaitingInput && turn.Status != TurnRunning) {
 		return Snapshot{}, ErrConflict
+	}
+	verified, err := runner.readInteractionResponse(ctx, interaction, invocation)
+	if err != nil {
+		return Snapshot{}, err
+	}
+	if verified {
+		return runner.Refresh(ctx, turn.ID)
 	}
 	reconciler, ok := runner.interactions.(InteractionResponseReconciler)
 	if !ok {

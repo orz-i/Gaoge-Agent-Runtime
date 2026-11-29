@@ -127,7 +127,7 @@ func FuzzDispatchReceiptOriginalOwner(f *testing.F) {
 	})
 }
 
-func FuzzContinuationProofChainAndSource(f *testing.F) {
+func FuzzInteractionReceiptAndSource(f *testing.F) {
 	for _, mask := range []uint16{0, 1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 2047} {
 		f.Add(mask)
 	}
@@ -152,26 +152,26 @@ func FuzzContinuationProofChainAndSource(f *testing.F) {
 			response.Payload = json.RawMessage(`{"interactionID":"foreign","boundary":"host_response_verified"}`)
 		}
 		if mask&32 != 0 {
-			claim.RunID = "foreign"
+			response.InvocationID = "foreign"
 		}
 		if mask&64 != 0 {
-			claim.ParentItemID = "foreign"
+			response.ParentItemID = "foreign"
 		}
 		if mask&128 != 0 {
-			claim.Payload = json.RawMessage(`{"interactionID":"foreign","boundary":"runtime_continuation_claimed"}`)
+			response.Seq = source.Seq
 		}
+		facts := []Item{source, response}
 		if mask&256 != 0 {
-			done.RunID = "foreign"
+			facts = append(facts, claim)
 		}
 		if mask&512 != 0 {
-			done.Payload = json.RawMessage(`{"interactionID":"foreign","boundary":"runtime_continuation_completed"}`)
+			facts = append(facts, done)
 		}
 		if mask&1024 != 0 {
-			done.Seq = claim.Seq
+			facts = append(facts, response)
 		}
-		items := []Item{source, response, claim, done}
-		if want := mask == 0; hasCompletedInteractionContinuation(items, i, owner) != want {
-			t.Fatalf("continuation mask=%#x hadAuthority=%t want=%t", mask, !want, want)
+		if want := mask == 0; hasVerifiedInteractionResponse(facts, i, owner) != want {
+			t.Fatalf("receipt mask=%#x want=%t", mask, want)
 		}
 	})
 }

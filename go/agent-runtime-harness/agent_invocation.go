@@ -422,7 +422,7 @@ func (runner *Runner) originalNativeCommand(ctx context.Context, inv Invocation)
 	if terminalTurnStatus(turn.Status) {
 		return ErrConflict
 	}
-	if e = runner.requireUnclaimedInteractionContinuation(ctx, inv.TurnID, ""); e != nil {
+	if e = runner.requireVerifiedInteractionResponses(ctx, inv.TurnID, ""); e != nil {
 		return e
 	}
 	current, e := verifyProtectiveInvocation(ctx, runner.store, inv)
@@ -470,7 +470,7 @@ func (runner *Runner) resumeInvocationExecution(
 		return kernel.Snapshot{}, err
 	}
 	// Root continuation also respects pending child continuations.
-	if err = runner.requireUnclaimedInteractionContinuation(ctx, turn.ID, ""); err != nil {
+	if err = runner.requireVerifiedInteractionResponses(ctx, turn.ID, ""); err != nil {
 		return kernel.Snapshot{}, err
 	}
 	if snapshot, managed, managedErr := runner.recoverManagedInvocation(ctx, invocation); managed {
@@ -493,7 +493,6 @@ func (runner *Runner) syncChildInvocationSnapshot(
 	turn Turn,
 	invocation Invocation,
 	runtimeSnapshot kernel.Snapshot,
-	verifiedCancellation ...bool,
 ) (Snapshot, error) {
 	// Handoff observations can also synchronize an independently advancing
 	// Kernel Run. Do not overwrite a claimed, unverified business response
@@ -505,19 +504,8 @@ func (runner *Runner) syncChildInvocationSnapshot(
 	if pending {
 		return runner.loadSnapshot(ctx, turn, &runtimeSnapshot)
 	}
-	// Handoff Refresh must not commit a terminal child
-	// projection while its original Host callback continuation is unknown.
-	// A Cancel path has its original elected cancellation proof.
-	verifiedCancel := len(verifiedCancellation) == 1 && verifiedCancellation[0]
-	if !verifiedCancel {
-		continuationPending, continuationErr := runner.pendingInteractionContinuation(ctx, turn.ID, invocation.ID)
-		if continuationErr != nil {
-			return Snapshot{}, continuationErr
-		}
-		if continuationPending {
-			return runner.loadSnapshot(ctx, turn, &runtimeSnapshot)
-		}
-	}
+	// Cancellation and terminal projection still require the real external
+	// effect receipts. No Host continuation claim is consumed.
 	if runtimeSnapshotConflicts(invocation, runtimeSnapshot) {
 		return Snapshot{}, ErrConflict
 	}

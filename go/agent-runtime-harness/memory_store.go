@@ -978,10 +978,7 @@ func (store *MemoryStore) AppendItem(ctx context.Context, value Item) (Item, boo
 	if interactionID, reserved := InteractionAuthorityFactID(value); reserved {
 		interaction, interactionFound := store.interactions[interactionID]
 		owner, ownerFound := store.invocations[interaction.InvocationID]
-		physicalFacts, proofErr := store.globalPhysicalEvidenceLocked(value.TurnID)
-		if proofErr != nil {
-			return Item{}, false, proofErr
-		}
+		physicalFacts := store.interactionProofFactsLocked([]Interaction{interaction})
 		if interactionID == "" || !interactionFound || !ownerFound ||
 			!VerifiedInteractionAuthorityAppend(value, interaction, owner, physicalFacts) {
 			return Item{}, false, ErrConflict

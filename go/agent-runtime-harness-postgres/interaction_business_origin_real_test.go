@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	harness "github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-harness"
+	harnesspostgres "github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-harness-postgres"
 )
 
 // Privileged corruption bypasses Store CAS, but a previously committed
@@ -13,7 +14,7 @@ import (
 // resolved business input after a restart or on a second SQL connection.
 func TestSQLHistoricallyModifiedResolvedBusinessResponseCannotBorrowReceipt(t *testing.T) {
 	store, db := newStoreWithDB(t)
-	original, _, chain := seedSQLInteractionAuthorityFixture(t, store, "mutated_original")
+	original, owner, chain := seedSQLInteractionAuthorityFixture(t, store, "mutated_original")
 	if _, fresh, err := store.AppendItem(t.Context(), chain[0]); err != nil || !fresh {
 		t.Fatalf("persist original Host receipt: fresh=%v err=%v", fresh, err)
 	}
@@ -25,15 +26,15 @@ func TestSQLHistoricallyModifiedResolvedBusinessResponseCannotBorrowReceipt(t *t
 	if err != nil || string(corrupt.Response) != `{"modified":true}` {
 		t.Fatalf("failed to verify exact historical corruption: %v %+v", err, corrupt)
 	}
-	if _, fresh, err := store.AppendItem(t.Context(), chain[1]); !errors.Is(err, harness.ErrConflict) || fresh {
-		t.Fatalf("changed business response borrowed original Host receipt: fresh=%v err=%v", fresh, err)
+	if err := harnesspostgres.CheckTerminalProjectionForTest(t.Context(), store, original.TurnID, owner.ID); !errors.Is(err, harness.ErrConflict) {
+		t.Fatalf("changed business response borrowed original receipt: %v", err)
 	}
 	if err := db.Exec("UPDATE agent_harness_interactions SET response_json = ? WHERE id = ?",
 		string(original.Response), original.ID).Error; err != nil {
 		t.Fatal(err)
 	}
-	if _, fresh, err := store.AppendItem(t.Context(), chain[1]); err != nil || !fresh {
-		t.Fatalf("restored original business meaning was not accepted: fresh=%v err=%v", fresh, err)
+	if err := harnesspostgres.CheckTerminalProjectionForTest(t.Context(), store, original.TurnID, owner.ID); err != nil {
+		t.Fatalf("restored original receipt rejected: %v", err)
 	}
 }
 

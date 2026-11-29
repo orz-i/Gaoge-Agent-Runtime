@@ -67,6 +67,12 @@ func TestRealPostgresInteractionAuthorityAcrossConnections(t *testing.T) {
 		if _, _, err := second.AppendItem(t.Context(), bad); !errors.Is(err, harness.ErrConflict) {
 			t.Fatalf("second SQL process accepted forged stage %d: %v", index, err)
 		}
+		if index != 0 {
+			if _, fresh, err := first.AppendItem(t.Context(), original); !errors.Is(err, harness.ErrConflict) || fresh {
+				t.Fatalf("retired fact accepted: stage=%d err=%v", index, err)
+			}
+			continue
+		}
 		if _, fresh, err := first.AppendItem(t.Context(), original); err != nil || !fresh {
 			t.Fatalf("first SQL process failed canonical stage %d: fresh=%t err=%v", index, fresh, err)
 		}
@@ -154,8 +160,8 @@ func TestRealPostgresIndependentHostSourceSiblingCannotAuthorizeContinuation(t *
 	if err != nil || !fresh {
 		t.Fatalf("original Host receipt rejected after foreign receipt denial: fresh=%t err=%v", fresh, err)
 	}
-	if _, fresh, err := second.AppendItem(t.Context(), chain[1]); err != nil || !fresh {
-		t.Fatalf("original continuation claim rejected on other SQL connection: fresh=%t err=%v", fresh, err)
+	if err := harnesspostgres.CheckTerminalProjectionForTest(t.Context(), second, interaction.TurnID, owner.ID); err != nil {
+		t.Fatalf("original receipt rejected: %v", err)
 	}
 	// Privileged historical corruption is outside the AppendItem contract.
 	// Restarted readers must not silently turn the old conflicting row into
@@ -169,8 +175,8 @@ func TestRealPostgresIndependentHostSourceSiblingCannotAuthorizeContinuation(t *
 		sourceID, `{"interactionID":"`+interaction.ID+`","boundary":"host_response_verified"}`, now, now).Error; err != nil {
 		t.Fatal(err)
 	}
-	if _, fresh, err := second.AppendItem(t.Context(), chain[2]); !errors.Is(err, harness.ErrConflict) || fresh {
-		t.Fatalf("other SQL connection allowed a completion over a malformed original Host sibling: fresh=%t err=%v", fresh, err)
+	if err := harnesspostgres.CheckTerminalProjectionForTest(t.Context(), second, interaction.TurnID, owner.ID); !errors.Is(err, harness.ErrConflict) {
+		t.Fatalf("malformed Host sibling admitted: %v", err)
 	}
 }
 
@@ -194,8 +200,8 @@ func TestRealPostgresIndependentCrossTurnHostSiblingBlocksContinuation(t *testin
 		now, now).Error; err != nil {
 		t.Fatal(err)
 	}
-	if _, fresh, err := second.AppendItem(t.Context(), chain[1]); !errors.Is(err, harness.ErrConflict) || fresh {
-		t.Fatalf("remote SQL connection ignored wrong-Turn historical Host sibling: fresh=%t err=%v", fresh, err)
+	if err := harnesspostgres.CheckTerminalProjectionForTest(t.Context(), second, interaction.TurnID, owner.ID); !errors.Is(err, harness.ErrConflict) {
+		t.Fatalf("wrong-Turn historical sibling admitted: %v", err)
 	}
 }
 

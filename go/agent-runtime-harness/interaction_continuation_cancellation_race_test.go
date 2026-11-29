@@ -34,8 +34,8 @@ func TestMemoryContinuationClaimAndCancellationShareOneOriginalAdmission(t *test
 	if _, fresh, err := store.AppendItem(t.Context(), receipt); err != nil || !fresh {
 		t.Fatalf("settled cancellation must not remain pending: fresh=%t err=%v", fresh, err)
 	}
-	if _, fresh, err := store.AppendItem(t.Context(), claim); err != nil || !fresh {
-		t.Fatalf("legitimate original claim after proven no-effect settlement: fresh=%t err=%v", fresh, err)
+	if _, fresh, err := store.AppendItem(t.Context(), claim); !errors.Is(err, ErrConflict) || fresh {
+		t.Fatalf("retired claim reentered after proven no-effect settlement: fresh=%t err=%v", fresh, err)
 	}
 }
 

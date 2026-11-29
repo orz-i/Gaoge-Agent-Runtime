@@ -52,6 +52,32 @@ func (store *proofReadOnlyStore) ListItems(ctx context.Context, _ string, afterS
 	return store.items, nil
 }
 
+func (s *proofReadOnlyStore) GetItem(ctx context.Context, id string) (Item, error) {
+	s.itemReads++
+	if s.readErr != nil {
+		return Item{}, s.readErr
+	}
+	for _, v := range s.items {
+		if v.ID == id {
+			return v, nil
+		}
+	}
+	return Item{}, ErrNotFound
+}
+func (s *proofReadOnlyStore) ListItemChildren(ctx context.Context, id string, scope ItemChildProofScope) ([]Item, error) {
+	s.itemReads++
+	if s.readErr != nil {
+		return nil, s.readErr
+	}
+	var items []Item
+	for _, v := range s.items {
+		if v.ParentItemID == id && (scope != ItemChildProofHostAuthority || v.Kind == ItemDiagnostic) {
+			items = append(items, v)
+		}
+	}
+	return items[:min(len(items), 2)], nil
+}
+
 func auditResolvedInteractionSource(interaction Interaction, owner Invocation) Item {
 	payload, err := interactionItemPayload(interaction)
 	if err != nil {
@@ -155,19 +181,19 @@ func TestResolvedHostReceiptProofScopeStatusAndForgeryMatrix(t *testing.T) {
 					// owned by a Running Invocation without an exact verified
 					// business-response receipt is still effect-unknown.
 					expected := interactionStatus == InteractionResolved &&
-						ownerStatus == InvocationRunning && proofCase != "verified"
+						!terminalInvocationStatus(ownerStatus) && proofCase != "verified"
 					actual, err := runner.resolvedInteractionClaimPending(t.Context(), "turn-1", "")
-					if err != nil || actual != expected {
+					if (err != nil && !errors.Is(err, ErrConflict)) || (actual || errors.Is(err, ErrConflict)) != expected {
 						t.Fatalf("all-scope proof: got=%t err=%v want=%t", actual, err, expected)
 					}
 					exact, err := runner.resolvedInteractionClaimPending(t.Context(), "turn-1", "owner-A")
-					if err != nil || exact != expected {
+					if (err != nil && !errors.Is(err, ErrConflict)) || (exact || errors.Is(err, ErrConflict)) != expected {
 						t.Fatalf("exact-owner proof: got=%t err=%v want=%t", exact, err, expected)
 					}
 					matched, err := runner.unverifiedResolvedInteraction(t.Context(), "turn-1", func(id string) bool {
 						return id == "owner-A"
 					})
-					if err != nil || matched != expected {
+					if (err != nil && !errors.Is(err, ErrConflict)) || (matched || errors.Is(err, ErrConflict)) != expected {
 						t.Fatalf("cancel-like scoped proof: got=%t err=%v want=%t", matched, err, expected)
 					}
 					sibling, err := runner.unverifiedResolvedInteraction(t.Context(), "turn-1", func(id string) bool {
@@ -176,7 +202,7 @@ func TestResolvedHostReceiptProofScopeStatusAndForgeryMatrix(t *testing.T) {
 					if err != nil || sibling {
 						t.Fatalf("unrelated sibling counted as affected: got=%t err=%v", sibling, err)
 					}
-					if store.itemReads != 0 && (interactionStatus != InteractionResolved || ownerStatus != InvocationRunning) {
+					if store.itemReads != 0 && (interactionStatus != InteractionResolved || terminalInvocationStatus(ownerStatus)) {
 						t.Fatalf("read receipt items without a running resolved owner: %d", store.itemReads)
 					}
 					checked++
@@ -221,11 +247,11 @@ func TestResolvedHostReceiptProofPreservesSiblingScopeAndPagesOnce(t *testing.T)
 	affected, err := runner.unverifiedResolvedInteraction(t.Context(), "turn-1", func(id string) bool {
 		return id == "owner-A" || id == "owner-B"
 	})
-	if err != nil || !affected || store.itemReads != readsBefore+1 {
+	if err != nil || !affected || store.itemReads != readsBefore+7 {
 		t.Fatalf("cancellation scope did not reuse one verified evidence page: pending=%v err=%v itemReads=%d", affected, err, store.itemReads-readsBefore)
 	}
 	emptyScope, err := runner.unverifiedResolvedInteraction(t.Context(), "turn-1", func(string) bool { return false })
-	if err != nil || emptyScope || store.itemReads != readsBefore+1 {
+	if err != nil || emptyScope || store.itemReads != readsBefore+7 {
 		t.Fatalf("unrelated owner leaked into empty cancellation scope: pending=%v err=%v", emptyScope, err)
 	}
 	// With no selection this orphan belongs to the Turn. The conservative

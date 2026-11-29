@@ -63,7 +63,7 @@ func (runner *Runner) resumeTurn(ctx context.Context, turnID string, expected *s
 		return Snapshot{}, pendingErr
 	}
 	if pending {
-		return runner.loadSnapshot(ctx, turn, nil)
+		return runner.resumeTurnError(ctx, turn, nil, ErrInteractionOutcomeUnknown)
 	}
 	session, err := loadVerifiedSession(ctx, runner.store, turn.SessionID)
 	if err != nil {

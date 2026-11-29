@@ -43,7 +43,7 @@ func requireHostReceiptWithoutContinuationClaim(t *testing.T, store harness.Stor
 		t.Fatalf("expected precisely one committed Host business receipt, got %d", verified)
 	}
 }
-func TestHostReceiptCommittedACKLostCannotReenterRootBeforeClaim(t *testing.T) {
+func TestHostReceiptCommittedACKLostAllowsNativeResume(t *testing.T) {
 	runtime := newFeatureInvocationRuntime(t)
 	backing := harness.NewMemoryStore()
 	store := &auditLoseVerifiedHostReceiptACK{Store: backing}
@@ -96,7 +96,7 @@ func TestHostReceiptCommittedACKLostCannotReenterRootBeforeClaim(t *testing.T) {
 	}
 	requireHostReceiptWithoutContinuationClaim(t, backing, tid)
 	resumed, resumeErr := runner.ResumeTurn(t.Context(), tid)
-	if agentModel.calls != 0 || !errors.Is(resumeErr, harness.ErrInteractionOutcomeUnknown) {
-		t.Fatalf("REPRO: ResumeTurn drove Model after committed Host receipt without a continuation claim: calls=%d err=%v turn=%s", agentModel.calls, resumeErr, resumed.Turn.Status)
+	if agentModel.calls != 1 || resumeErr != nil {
+		t.Fatalf("native Resume failed after durable external receipt: calls=%d err=%v turn=%s", agentModel.calls, resumeErr, resumed.Turn.Status)
 	}
 }

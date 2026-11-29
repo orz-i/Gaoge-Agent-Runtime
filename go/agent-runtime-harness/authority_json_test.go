@@ -75,13 +75,7 @@ func TestFourAuthorityFamiliesRejectAmbiguousStoredProofPayload(t *testing.T) {
 		t.Fatal("Host callback reply with duplicate boundary was accepted")
 	}
 	response.Payload = json.RawMessage(`{"interactionID":"interaction-A","boundary":"host_response_verified"}`)
-	claim.Payload = json.RawMessage(`{"interactionID":"interaction-A","boundary":"other","boundary":"runtime_continuation_claimed"}`)
-	if _, found, ok := originalInteractionContinuationClaim([]Item{src, response, claim}, i, owner); !found || ok {
-		t.Fatal("duplicate continuation claim boundary was accepted")
-	}
-	claim.Payload = json.RawMessage(`{"interactionID":"interaction-A","boundary":"runtime_continuation_claimed"}`)
-	done.Payload = json.RawMessage(`{"interactionID":"interaction-A","boundary":"other","boundary":"runtime_continuation_completed"}`)
-	if hasCompletedInteractionContinuation([]Item{src, response, claim, done}, i, owner) {
-		t.Fatal("duplicate completed-continuation boundary was accepted")
+	if VerifiedInteractionAuthorityAppend(claim, i, owner, []Item{src, response}) || VerifiedInteractionAuthorityAppend(done, i, owner, []Item{src, response}) {
+		t.Fatal("retired continuation proof accepted")
 	}
 }

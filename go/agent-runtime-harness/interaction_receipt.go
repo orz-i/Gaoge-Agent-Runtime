@@ -3,6 +3,7 @@ package harness
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 )
 
@@ -15,88 +16,14 @@ func verifiedInteractionResponseItemID(interactionID string) string {
 	return stableID("hbizverified", interactionID)
 }
 
-// interactionContinuationClaimed consults only immutable, existing Timeline
-// facts; merely observing a claim never authorizes a second feature resume.
-func (runner *Runner) interactionContinuationClaimed(ctx context.Context, interaction Interaction) (bool, error) {
-	items, err := listAllItems(ctx, runner.store, interaction.TurnID)
-	if err != nil {
-		return false, err
-	}
-	owner, err := runner.store.GetInvocation(ctx, interaction.InvocationID)
-	if err != nil {
-		return false, err
-	}
-	if owner.TurnID != interaction.TurnID || owner.ID != interaction.InvocationID {
-		return false, ErrConflict
-	}
-	switch classifyContinuationEvidence(items, interaction, owner) {
-	case continuationAbsent, continuationHostReturnedUnclaimed:
-		return false, nil
-	case continuationClaimedPending, continuationCompleted:
-		return true, nil
-	case continuationContradictory:
-		return false, ErrConflict
-	default:
-		return false, ErrConflict
-	}
-}
-
-// The verified Host receipt and the permission to enter a Runtime continuation
-// are distinct physical boundaries. The existing Store's atomic, unique Item
-// insert elects exactly one continuation caller across processes. Once this
-// intent is committed, even an ambiguous return or process crash may not
-// dispatch a second continuation without independent Kernel reconciliation.
-func (runner *Runner) claimInteractionContinuation(
-	ctx context.Context, interaction Interaction, invocation Invocation,
-) error {
-	if interaction.Status != InteractionResolved ||
-		interaction.TurnID != invocation.TurnID ||
-		interaction.InvocationID != invocation.ID ||
-		invocation.Status != InvocationRunning {
-		return ErrConflict
-	}
-	raw, err := json.Marshal(struct {
-		InteractionID string `json:"interactionID"`
-		Boundary      string `json:"boundary"`
-	}{
-		InteractionID: interaction.ID,
-		Boundary:      "runtime_continuation_claimed",
-	})
-	if err != nil {
-		return err
-	}
-	now := runner.clock.Now().UTC()
-	_, created, err := runner.store.AppendItem(ctx, Item{
-		ID:           stableID("hcontclaim", interaction.ID),
-		TurnID:       interaction.TurnID,
-		Kind:         ItemDiagnostic,
-		Status:       ItemStarted,
-		RunID:        invocation.ExecutionRefID,
-		InvocationID: invocation.ID,
-		ParentItemID: verifiedInteractionResponseItemID(interaction.ID),
-		Payload:      raw,
-		CreatedAt:    now, UpdatedAt: now,
-	})
-	if err != nil {
-		return err
-	}
-	if !created {
-		// The previous owner may still be executing or may have crashed
-		// after entering the feature; never infer a safe replay from this
-		// Item alone.
-		return ErrInteractionOutcomeUnknown
-	}
-	return nil
-}
-
 func (runner *Runner) recordVerifiedInteractionResponse(
 	ctx context.Context, interaction Interaction, invocation Invocation,
-) error {
+) (bool, error) {
 	if interaction.Status != InteractionResolved ||
 		interaction.TurnID != invocation.TurnID ||
 		interaction.InvocationID != invocation.ID ||
 		invocation.Status != InvocationRunning {
-		return ErrConflict
+		return false, ErrConflict
 	}
 	payload, err := json.Marshal(struct {
 		InteractionID string `json:"interactionID"`
@@ -105,10 +32,10 @@ func (runner *Runner) recordVerifiedInteractionResponse(
 		InteractionID: interaction.ID, Boundary: "host_response_verified",
 	})
 	if err != nil {
-		return err
+		return false, err
 	}
 	now := runner.clock.Now().UTC()
-	_, err = appendItemFact(ctx, runner.store, runner.turnFeed, Item{
+	_, fresh, err := appendItemFactWithAdmission(ctx, runner.store, runner.turnFeed, Item{
 		ID:           verifiedInteractionResponseItemID(interaction.ID),
 		TurnID:       interaction.TurnID,
 		Kind:         ItemDiagnostic,
@@ -119,7 +46,7 @@ func (runner *Runner) recordVerifiedInteractionResponse(
 		Payload:      payload,
 		CreatedAt:    now, UpdatedAt: now,
 	})
-	return err
+	return fresh, err
 }
 
 // The saved completion Item is an authoritative Host business callback receipt,
@@ -178,6 +105,11 @@ func hasVerifiedInteractionResponse(items []Item, interaction Interaction, invoc
 	receipts, sources, sourceChildren := 0, 0, 0
 	sourceID := stableID("hinteractionitem", interaction.ID, string(InteractionResolved))
 	for _, item := range items {
+		if item.ParentItemID == verifiedInteractionResponseItemID(interaction.ID) ||
+			item.ID == stableID("hcontclaim", interaction.ID) || item.ID == stableID("hcontdone", interaction.ID) ||
+			item.ParentItemID == stableID("hcontclaim", interaction.ID) {
+			return false
+		}
 		if item.ID == verifiedInteractionResponseItemID(interaction.ID) {
 			receipts++
 			receipt = item
@@ -198,4 +130,52 @@ func hasVerifiedInteractionResponse(items []Item, interaction Interaction, invoc
 		verifiedResolvedInteractionSource(source, interaction, invocation) &&
 		verifiedHostInteractionResponse(interaction, invocation, receipt) &&
 		receipt.Seq > source.Seq
+}
+
+// Read the original external response, including its globally indexed siblings.
+// A malformed or occupied receipt is a conflict, never permission to re-send.
+func (runner *Runner) readInteractionResponse(ctx context.Context, i Interaction, owner Invocation) (bool, error) {
+	sourceID := stableID("hinteractionitem", i.ID, string(InteractionResolved))
+	receiptID := verifiedInteractionResponseItemID(i.ID)
+	source, sourceErr := runner.store.GetItem(ctx, sourceID)
+	if sourceErr != nil && !errors.Is(sourceErr, ErrNotFound) {
+		return false, sourceErr
+	}
+	children, err := runner.store.ListItemChildren(ctx, sourceID, ItemChildProofHostAuthority)
+	if err != nil {
+		return false, err
+	}
+	receipt, receiptErr := runner.store.GetItem(ctx, receiptID)
+	if receiptErr != nil && !errors.Is(receiptErr, ErrNotFound) {
+		return false, receiptErr
+	}
+	if errors.Is(receiptErr, ErrNotFound) {
+		if len(children) != 0 {
+			return false, ErrConflict
+		}
+		return false, nil
+	}
+	if sourceErr != nil || len(children) != 1 || !sameItemIdentity(receipt, children[0]) ||
+		receipt.Seq != children[0].Seq || !hasVerifiedInteractionResponse([]Item{source, receipt}, i, owner) {
+		return false, ErrConflict
+	}
+	extra, err := runner.store.ListItemChildren(ctx, receiptID, ItemChildProofAll)
+	if err != nil {
+		return false, err
+	}
+	if len(extra) != 0 {
+		return false, ErrConflict
+	}
+	return true, nil
+}
+
+func (runner *Runner) requireVerifiedInteractionResponses(ctx context.Context, turnID, invocationID string) error {
+	pending, err := runner.resolvedInteractionClaimPending(ctx, turnID, invocationID)
+	if err != nil {
+		return err
+	}
+	if pending {
+		return ErrInteractionOutcomeUnknown
+	}
+	return nil
 }

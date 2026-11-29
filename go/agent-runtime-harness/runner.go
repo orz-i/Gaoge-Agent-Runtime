@@ -1264,19 +1264,6 @@ func (runner *Runner) syncRuntimeSnapshotWithCancellationProof(
 		// independently claimed, still-unverified sibling effect.
 		return runner.loadSnapshot(ctx, turn, &runtimeSnapshot)
 	}
-	// Refresh, public Resume and synchronization must use the same
-	// authoritative callback-to-continuation proof as physical dispatch.
-	// A verified Host response or one committed continuation claim alone
-	// cannot authorize a terminal Kernel snapshot to finalize the Turn.
-	if !verifiedCancellation {
-		pendingContinuation, continuationErr := runner.pendingInteractionContinuation(ctx, turn.ID, "")
-		if continuationErr != nil {
-			return Snapshot{}, continuationErr
-		}
-		if pendingContinuation {
-			return runner.loadSnapshot(ctx, turn, &runtimeSnapshot)
-		}
-	}
 	// Every physical root observation can drive status or lifecycle facts,
 	// even with no Result (failed, cancelled, waiting, etc.). Validate its
 	// original frozen owner before allowing any Invocation/Turn CAS or Item.

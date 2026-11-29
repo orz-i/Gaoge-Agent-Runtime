@@ -766,7 +766,7 @@ func (runner *Runner) syncChildInvocationWithRetry(
 		if terminalInvocationStatus(invocation.Status) {
 			return nil
 		}
-		_, err = runner.syncChildInvocationSnapshot(ctx, turn, invocation, runtimeSnapshot, true)
+		_, err = runner.syncChildInvocationSnapshot(ctx, turn, invocation, runtimeSnapshot)
 		if errors.Is(err, ErrCancellationOutcomeUnknown) {
 			return err
 		}

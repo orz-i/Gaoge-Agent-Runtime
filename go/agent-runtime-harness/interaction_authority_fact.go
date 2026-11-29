@@ -5,18 +5,19 @@ import (
 	"strings"
 )
 
-// InteractionAuthorityFactID identifies only the three reserved Host
-// callback/continuation proof identities. A recognized but malformed Item
+// InteractionAuthorityFactID identifies only the original Host
+// Interaction and business-response receipt identities. A recognized but malformed Item
 // returns an empty ID with recognized=true so Store admission must reject it.
 // Merely using a reserved prefix or parent is never authorization.
 func InteractionAuthorityFactID(value Item) (interactionID string, recognized bool) {
+	// Retired native continuation claims are not legal new Items.
+	if strings.HasPrefix(value.ID, "hcontclaim_") || strings.HasPrefix(value.ID, "hcontdone_") ||
+		strings.HasPrefix(value.ParentItemID, "hbizverified_") || strings.HasPrefix(value.ParentItemID, "hcontclaim_") {
+		return "", true
+	}
 	if !strings.HasPrefix(value.ID, "hinteractionitem_") &&
 		!strings.HasPrefix(value.ID, "hbizverified_") &&
-		!strings.HasPrefix(value.ID, "hcontclaim_") &&
-		!strings.HasPrefix(value.ID, "hcontdone_") &&
-		(value.Kind != ItemDiagnostic || !strings.HasPrefix(value.ParentItemID, "hinteractionitem_")) &&
-		!strings.HasPrefix(value.ParentItemID, "hbizverified_") &&
-		!strings.HasPrefix(value.ParentItemID, "hcontclaim_") {
+		(value.Kind != ItemDiagnostic || !strings.HasPrefix(value.ParentItemID, "hinteractionitem_")) {
 		return "", false
 	}
 	var payload struct {
@@ -52,17 +53,6 @@ func VerifiedInteractionAuthorityAppend(
 	case strings.HasPrefix(value.ID, "hbizverified_"):
 		return interaction.Status == InteractionResolved &&
 			hasVerifiedInteractionResponse(candidate, interaction, invocation)
-	case strings.HasPrefix(value.ID, "hcontclaim_"):
-		// This is a new physical Runtime continuation intent, not a
-		// passive observation. It competes with an already committed
-		// cancellation fence before any Store transaction can grant it.
-		if invocation.Status != InvocationRunning || ActiveCancellationFence(prior) {
-			return false
-		}
-		_, found, valid := originalInteractionContinuationClaim(candidate, interaction, invocation)
-		return found && valid
-	case strings.HasPrefix(value.ID, "hcontdone_"):
-		return hasCompletedInteractionContinuation(candidate, interaction, invocation)
 	default:
 		// A competing Item with a reserved parent but foreign ID is an
 		// ambiguous receipt, never a legitimate new authority fact.

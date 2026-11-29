@@ -137,7 +137,7 @@ func TestSQLInteractionAuthorityRejectsForgedFactsBeforeCommit(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			store, _, _, chain := newSQLInteractionAuthorityFixture(t, tc.name)
-			for index := 0; index < tc.stage; index++ {
+			for index := 0; index < tc.stage && index < 1; index++ {
 				if _, fresh, err := store.AppendItem(t.Context(), chain[index]); err != nil || !fresh {
 					t.Fatalf("valid stage %d rejected: fresh=%t err=%v", index, fresh, err)
 				}
@@ -155,8 +155,8 @@ func TestSQLInteractionAuthorityRejectsForgedFactsBeforeCommit(t *testing.T) {
 				t.Fatalf("forged %s admitted: %v", tc.name, err)
 			}
 			// Reject-before-commit must not reserve the canonical receipt ID.
-			if _, fresh, err := store.AppendItem(t.Context(), good); err != nil || !fresh {
-				t.Fatalf("canonical receipt blocked after rejecting forgery: fresh=%t err=%v", fresh, err)
+			if _, fresh, err := store.AppendItem(t.Context(), good); tc.stage == 0 && (err != nil || !fresh) || tc.stage != 0 && (!errors.Is(err, harness.ErrConflict) || fresh) {
+				t.Fatalf("canonical receipt or retired claim admission: stage=%d fresh=%t err=%v", tc.stage, fresh, err)
 			}
 		})
 	}
@@ -164,7 +164,7 @@ func TestSQLInteractionAuthorityRejectsForgedFactsBeforeCommit(t *testing.T) {
 
 func TestSQLInteractionAuthorityValidChainAndReplay(t *testing.T) {
 	store, i, owner, chain := newSQLInteractionAuthorityFixture(t, "verified_all")
-	for _, fact := range chain {
+	for _, fact := range chain[:1] {
 		saved, fresh, err := store.AppendItem(t.Context(), fact)
 		if err != nil || !fresh {
 			t.Fatalf("valid SQL authority receipt rejected: fresh=%t err=%v", fresh, err)
@@ -182,7 +182,7 @@ func TestSQLInteractionAuthorityValidChainAndReplay(t *testing.T) {
 	}
 	verified := false
 	for _, item := range items {
-		if item.ID == chain[2].ID {
+		if item.ID == chain[0].ID {
 			// A real Store must return the same durable proof used by
 			// the Harness read-side validator on restart.
 			verified = harness.VerifiedInteractionAuthorityAppend(item, i, owner, items[:len(items)-1])
@@ -191,8 +191,13 @@ func TestSQLInteractionAuthorityValidChainAndReplay(t *testing.T) {
 	if !verified {
 		t.Fatal("saved SQL completion was not a valid authoritative continuation fact")
 	}
-	other := chain[2]
-	other.ID = "contradictory-second-completion"
+	for _, retired := range chain[1:] {
+		if _, fresh, err := store.AppendItem(t.Context(), retired); !errors.Is(err, harness.ErrConflict) || fresh {
+			t.Fatalf("retired native claim accepted: %v", err)
+		}
+	}
+	other := chain[0]
+	other.ID = "contradictory-second-receipt"
 	if _, _, err := store.AppendItem(t.Context(), other); !errors.Is(err, harness.ErrConflict) {
 		t.Fatalf("second different completion committed: %v", err)
 	}
@@ -215,12 +220,12 @@ func TestSQLInteractionAuthorityLongTurnOriginalChain(t *testing.T) {
 			t.Fatalf("seed history %d: fresh=%v err=%v", n, fresh, err)
 		}
 	}
-	for index, fact := range chain {
+	for index, fact := range chain[:1] {
 		if _, fresh, err := store.AppendItem(t.Context(), fact); err != nil || !fresh {
 			t.Fatalf("canonical chain %d lost after long history: fresh=%v err=%v", index, fresh, err)
 		}
 	}
-	if _, repeated, err := store.AppendItem(t.Context(), chain[2]); err != nil || repeated {
+	if _, repeated, err := store.AppendItem(t.Context(), chain[0]); err != nil || repeated {
 		t.Fatalf("long-history continuation receipt did not replay idempotently: repeat=%v err=%v", repeated, err)
 	}
 }
@@ -266,8 +271,8 @@ func TestSQLIndependentFinalHistoricalHostSiblingFencesClaim(t *testing.T) {
 		`{"interactionID":"`+interaction.ID+`","boundary":"host_response_verified"}`, now, now).Error; err != nil {
 		t.Fatal(err)
 	}
-	if _, fresh, err := store.AppendItem(t.Context(), chain[1]); !errors.Is(err, harness.ErrConflict) || fresh {
-		t.Fatalf("historical competing Host response silently granted continuation: fresh=%t err=%v", fresh, err)
+	if err := harnesspostgres.CheckTerminalProjectionForTest(t.Context(), store, interaction.TurnID, owner.ID); !errors.Is(err, harness.ErrConflict) {
+		t.Fatalf("historical competing Host response admitted: %v", err)
 	}
 }
 
@@ -291,8 +296,8 @@ func TestSQLIndependentCrossTurnHostSiblingFailClosed(t *testing.T) {
 		now, now).Error; err != nil {
 		t.Fatal(err)
 	}
-	if _, fresh, err := store.AppendItem(t.Context(), chain[1]); !errors.Is(err, harness.ErrConflict) || fresh {
-		t.Fatalf("foreign-turn historical Diagnostic sibling silently allowed Runtime continuation: fresh=%t err=%v; canonical receipt Seq=%d", fresh, err, receipt.Seq)
+	if err := harnesspostgres.CheckTerminalProjectionForTest(t.Context(), store, interaction.TurnID, owner.ID); !errors.Is(err, harness.ErrConflict) {
+		t.Fatalf("foreign-turn sibling admitted: %v; original seq=%d", err, receipt.Seq)
 	}
 }
 
@@ -302,7 +307,7 @@ func TestSQLIndependentCrossTurnHostSiblingFailClosed(t *testing.T) {
 func TestSQLIndependentTerminalProjectionRejectsCrossTurnHostSibling(t *testing.T) {
 	store, db := newStoreWithDB(t)
 	interaction, owner, chain := seedSQLInteractionAuthorityFixture(t, store, "cross-turn-terminal-projection")
-	for _, fact := range chain {
+	for _, fact := range chain[:1] {
 		if _, fresh, err := store.AppendItem(t.Context(), fact); err != nil || !fresh {
 			t.Fatalf("valid prerequisite proof rejected: fresh=%t err=%v", fresh, err)
 		}
@@ -340,12 +345,38 @@ func TestSQLIndependentTerminalProjectionPreservesLongArtifactHistory(t *testing
 			t.Fatalf("legitimate Host artifact %d rejected: fresh=%t err=%v", index, fresh, err)
 		}
 	}
-	for index, fact := range chain {
+	for index, fact := range chain[:1] {
 		if _, fresh, err := store.AppendItem(t.Context(), fact); err != nil || !fresh {
 			t.Fatalf("canonical Host proof after large artifact history %d: fresh=%t err=%v", index, fresh, err)
 		}
 	}
 	if err := harnesspostgres.CheckTerminalProjectionForTest(t.Context(), store, interaction.TurnID, owner.ID); err != nil {
 		t.Fatalf("bounded terminal proof rejected legitimate Host artifact history: %v", err)
+	}
+}
+
+// Retired continuation authority is never reinterpreted on reopen or migration.
+func TestRetiredHostContinuationFactsRefuseProfile(t *testing.T) {
+	store, db := newGenerationSQLStore(t)
+	_, _, facts := seedSQLInteractionAuthorityFixture(t, store, "retired_continuation")
+	receipt, fresh, err := store.AppendItem(t.Context(), facts[0])
+	if err != nil || !fresh {
+		t.Fatalf("original response receipt: %v", err)
+	}
+	for j, old := range facts[1:] {
+		if err := db.Exec("INSERT INTO agent_harness_items (id,turn_id,seq,kind,status,run_id,invocation_id,parent_item_id,payload_json,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+			old.ID, old.TurnID, receipt.Seq+uint64(j)+1, old.Kind, old.Status, old.RunID, old.InvocationID, old.ParentItemID, string(old.Payload), old.CreatedAt, old.UpdatedAt).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := harnesspostgres.New(db); !errors.Is(err, harness.ErrConflict) {
+		t.Fatalf("retired profile reopened: %v", err)
+	}
+	if err := harnesspostgres.Migrate(db); !errors.Is(err, harness.ErrConflict) {
+		t.Fatalf("retired profile migrated: %v", err)
+	}
+	var count int64
+	if err := db.Table("agent_harness_items").Where("id IN ?", []string{facts[1].ID, facts[2].ID}).Count(&count).Error; err != nil || count != 2 {
+		t.Fatalf("old records changed: count=%d err=%v", count, err)
 	}
 }

@@ -1,10 +1,10 @@
 package harness_test
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -74,8 +74,8 @@ func TestReauditVerifiedInteractionReconcileIdempotency(t *testing.T) {
 		t.Fatalf("first verified continuation failed: err=%v turn=%s modelCalls=%d", firstErr, first.Turn.Status, agentModel.calls)
 	}
 	_, secondErr := runner.ReconcileInteraction(t.Context(), tid, i.ID)
-	if !errors.Is(secondErr, harness.ErrInteractionOutcomeUnknown) || agentModel.calls != 1 {
-		t.Fatalf("duplicate verified continuation was not fail-closed: err=%v modelCalls=%d", secondErr, agentModel.calls)
+	if secondErr != nil || agentModel.calls != 1 {
+		t.Fatalf("duplicate verified callback was not read-only: err=%v modelCalls=%d", secondErr, agentModel.calls)
 	}
 }
 
@@ -144,7 +144,15 @@ func TestReauditConcurrentVerifiedReconcileDoubleResumesRootAgent(t *testing.T) 
 		_, e := runner.ReconcileInteraction(context.Background(), tid, i.ID)
 		done <- e
 	}()
-	<-feature.entered
+	select {
+	case <-feature.entered:
+	case err := <-done:
+		close(feature.release)
+		t.Fatalf("first native resume failed: %v", err)
+	case <-time.After(5 * time.Second):
+		close(feature.release)
+		t.Fatal("native resume did not start")
+	}
 	go func() {
 		_, e := runner.ReconcileInteraction(context.Background(), tid, i.ID)
 		done <- e
@@ -160,30 +168,26 @@ func TestReauditConcurrentVerifiedReconcileDoubleResumesRootAgent(t *testing.T) 
 	if twice || feature.calls.Load() != 1 {
 		t.Fatalf("multiple concurrent reconciliations dispatched Agent.Resume: calls=%d errors=%v,%v", feature.calls.Load(), e1, e2)
 	}
-	if e1 == nil && e2 == nil {
-		t.Fatal("duplicate verified continuation was acknowledged as successfully dispatched")
-	}
-	if e1 != nil && !errors.Is(e1, harness.ErrInteractionOutcomeUnknown) || e2 != nil && !errors.Is(e2, harness.ErrInteractionOutcomeUnknown) {
+	if e1 != nil || e2 != nil {
 		t.Fatalf("unexpected concurrent continuation errors: first=%v second=%v", e1, e2)
 	}
 }
 
-type auditLostContinuationClaimACK struct {
+type auditLoseBeforeVerifiedHostReceipt struct {
 	harness.Store
 	failed atomic.Bool
 }
 
-func (s *auditLostContinuationClaimACK) AppendItem(ctx context.Context, item harness.Item) (harness.Item, bool, error) {
-	result, created, err := s.Store.AppendItem(ctx, item)
-	if err == nil && created && item.Kind == harness.ItemDiagnostic && bytes.Contains(item.Payload, []byte("runtime_continuation_claimed")) && s.failed.CompareAndSwap(false, true) {
-		return harness.Item{}, false, errors.New("injected lost continuation-claim commit ACK")
+func (s *auditLoseBeforeVerifiedHostReceipt) AppendItem(ctx context.Context, item harness.Item) (harness.Item, bool, error) {
+	if item.Kind == harness.ItemDiagnostic && strings.Contains(string(item.Payload), "host_response_verified") && s.failed.CompareAndSwap(false, true) {
+		return harness.Item{}, false, errors.New("injected failure before Host receipt commit")
 	}
-	return result, created, err
+	return s.Store.AppendItem(ctx, item)
 }
-func TestReauditLostContinuationClaimACKCannotReenterAgent(t *testing.T) {
+func TestReauditLostExternalReceiptACKExplicitNativeResume(t *testing.T) {
 	runtime := newFeatureInvocationRuntime(t)
 	backing := harness.NewMemoryStore()
-	store := &auditLostContinuationClaimACK{Store: backing}
+	store := &auditLoseVerifiedHostReceiptACK{Store: backing}
 	agentModel := &recordingInteractionModel{}
 	agentFeature := newFeatureInvocationAgent(t, runtime, agentModel)
 	handler := &auditReadOnlyInteractionReconciler{}
@@ -238,7 +242,11 @@ func TestReauditLostContinuationClaimACKCannotReenterAgent(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err = restarted.ReconcileInteraction(t.Context(), tid, interaction.ID)
-	if !errors.Is(err, harness.ErrInteractionOutcomeUnknown) || agentModel.calls != 0 {
-		t.Fatalf("ambiguous claim ACK triggered unsafe replay: err=%v calls=%d", err, agentModel.calls)
+	if err != nil || agentModel.calls != 0 {
+		t.Fatalf("receipt replay entered native execution: err=%v calls=%d", err, agentModel.calls)
 	}
+	if _, err = restarted.ResumeTurn(t.Context(), tid); err != nil || agentModel.calls != 1 {
+		t.Fatalf("native recovery: err=%v calls=%d", err, agentModel.calls)
+	}
+	requireHostReceiptWithoutContinuationClaim(t, backing, tid)
 }

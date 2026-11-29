@@ -45,16 +45,6 @@ func checkInteractionAuthorityAppendTx(tx *gorm.DB, value harness.Item) error {
 	if interactionID == "" {
 		return harness.ErrConflict
 	}
-	// A new original Continuation claim must not slip in after an
-	// already-admitted cancellation intent. Both append paths own the
-	// same original Turn row lock and use the shared typed fence proof.
-	// Passive callback/completion observations may still be persisted
-	// for read-only reconciliation while cancellation is outstanding.
-	if strings.HasPrefix(value.ID, "hcontclaim_") {
-		if err := checkCancellationFenceTx(tx, value.TurnID); err != nil {
-			return err
-		}
-	}
 	var interactionRecordValue interactionRecord
 	if err := tx.Where("id = ?", interactionID).Take(&interactionRecordValue).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -87,63 +77,31 @@ func checkInteractionAuthorityAppendTx(tx *gorm.DB, value harness.Item) error {
 		}
 		return nil
 	}
-	// The three immutable Host proofs form a bounded source chain:
-	// Resolved Interaction -> Host response -> Continuation claim -> Done.
-	// Read those exact indexed IDs (at most three ancestors), not all
-	// historical Items under the Turn lock. A long Turn must not turn one
-	// legitimate callback into an unbounded JSON materialization.
-	prior := make([]harness.Item, 0, 7)
-	seen := make(map[string]struct{}, 7)
-	var sourceID, responseID, claimID string
-	parentID := value.ParentItemID
-	for depth := 0; depth < 3 && parentID != ""; depth++ {
-		if _, cycle := seen[parentID]; cycle {
-			return harness.ErrConflict
-		}
-		parent, found, loadErr := findItem(tx, parentID)
-		if loadErr != nil {
-			return loadErr
-		}
-		if !found || parent.TurnID != value.TurnID || parent.Seq >= value.Seq {
-			return harness.ErrConflict
-		}
-		seen[parent.ID] = struct{}{}
-		prior = append(prior, parent)
-		if strings.HasPrefix(parent.ID, "hbizverified_") {
-			responseID = parent.ID
-		}
-		if strings.HasPrefix(parent.ID, "hcontclaim_") {
-			claimID = parent.ID
-		}
-		if parent.Kind == harness.ItemInteraction {
-			sourceID = parent.ID
-			break
-		}
-		parentID = parent.ParentItemID
+	source, found, err := findItem(tx, value.ParentItemID)
+	if err != nil {
+		return err
 	}
-	// Original non-canonical or additional children must fail closed on
-	// restart. Read up to two children of each exact existing authority
-	// fact: >1 already proves ambiguity. The Turn-lock transaction keeps
-	// those sibling observations stable with competing AppendItem calls.
-	for _, authorityID := range []string{sourceID, responseID, claimID} {
-		if authorityID == "" {
-			continue
+	if !found || source.TurnID != value.TurnID || source.Seq >= value.Seq {
+		return harness.ErrConflict
+	}
+	children, err := boundedInteractionAuthorityChildrenTx(tx, source.ID, true)
+	if err != nil {
+		return err
+	}
+	prior := []harness.Item{source}
+	extra, err := boundedInteractionAuthorityChildrenTx(tx, value.ID, false)
+	if err != nil {
+		return err
+	}
+	if len(extra) != 0 {
+		return harness.ErrConflict
+	}
+	for _, row := range children {
+		item, err := itemFromRecord(row)
+		if err != nil {
+			return err
 		}
-		children, readErr := boundedInteractionAuthorityChildrenTx(tx, authorityID, authorityID == sourceID)
-		if readErr != nil {
-			return readErr
-		}
-		for _, record := range children {
-			if _, already := seen[record.ID]; already {
-				continue
-			}
-			child, convertErr := itemFromRecord(record)
-			if convertErr != nil {
-				return convertErr
-			}
-			prior = append(prior, child)
-			seen[child.ID] = struct{}{}
-		}
+		prior = append(prior, item)
 	}
 	if !harness.VerifiedInteractionAuthorityAppend(value, interaction, owner, prior) {
 		return harness.ErrConflict

@@ -9,16 +9,15 @@ import (
 // not merely an Interaction ID and Resolved status. Both read-only recovery
 // and the Store's continuation admission consume this same identity.
 func TestHostBusinessReceiptBindsCompleteOriginalResolvedSource(t *testing.T) {
-	i, owner, response, claim, done := continuationReceiptFixture()
+	i, owner, response, _, _ := continuationReceiptFixture()
 	i.Key = "original-approval"
 	i.Kind = InteractionChoice
 	i.Schema = json.RawMessage(`{"type":"object","properties":{"allowed":{"type":"boolean"}}}`)
 	i.Response = json.RawMessage(`{"allowed":true}`)
 	source := auditResolvedInteractionSource(i, owner)
 	source.Seq = response.Seq - 1
-	original := []Item{source, response, claim, done}
-	if !hasVerifiedInteractionResponse(original, i, owner) ||
-		!hasCompletedInteractionContinuation(original, i, owner) {
+	original := []Item{source, response}
+	if !hasVerifiedInteractionResponse(original, i, owner) {
 		t.Fatal("complete original Host business receipt should be valid")
 	}
 	for _, tc := range []struct {
@@ -35,13 +34,10 @@ func TestHostBusinessReceiptBindsCompleteOriginalResolvedSource(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			altered := i
 			tc.mutate(&altered)
-			if hasVerifiedInteractionResponse(original, altered, owner) ||
-				hasCompletedInteractionContinuation(original, altered, owner) {
+			if hasVerifiedInteractionResponse(original, altered, owner) {
 				t.Fatalf("Host business response from a different original Interaction was accepted after mutation: %s", tc.name)
 			}
-			if evidence := classifyContinuationEvidence(original, altered, owner); evidence != continuationContradictory {
-				t.Fatalf("corrupted historical proof was not fenced: %s evidence=%d", tc.name, evidence)
-			}
+
 		})
 	}
 }

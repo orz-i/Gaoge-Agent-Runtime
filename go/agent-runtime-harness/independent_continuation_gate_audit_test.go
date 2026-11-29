@@ -2,17 +2,16 @@ package harness_test
 
 import (
 	"encoding/json"
-	"errors"
 	"testing"
 
 	harness "github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-harness"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
 )
 
-func TestNewIndependentCommittedContinuationClaimDoesNotReportSuccessWithoutRuntimeProgress(t *testing.T) {
+func TestNewIndependentCommittedResponseReplayDoesNotAdvanceRuntime(t *testing.T) {
 	runtime := newFeatureInvocationRuntime(t)
 	backing := harness.NewMemoryStore()
-	store := &auditLostContinuationClaimACK{Store: backing}
+	store := &auditLoseVerifiedHostReceiptACK{Store: backing}
 	agentModel := &recordingInteractionModel{}
 	agentFeature := newFeatureInvocationAgent(t, runtime, agentModel)
 	handler := &auditReadOnlyInteractionReconciler{}
@@ -69,14 +68,14 @@ func TestNewIndependentCommittedContinuationClaimDoesNotReportSuccessWithoutRunt
 	if loadErr != nil {
 		t.Fatal(loadErr)
 	}
-	if !errors.Is(replayErr, harness.ErrInteractionOutcomeUnknown) || runAfter.Run.Revision != runBefore.Run.Revision || agentModel.calls != 0 {
+	if replayErr != nil || replayed.Turn.Status == harness.TurnCompleted || runAfter.Run.Revision != runBefore.Run.Revision || agentModel.calls != 0 {
 		t.Fatalf("REPRO: replay returned success while committed claim never entered Agent.Resume: turn=%s invocation=%s runtimeRevision=%d", replayed.Turn.Status, replayed.Invocations[0].Status, runAfter.Run.Revision)
 	}
 }
-func TestNewIndependentVerifiedClaimBypassedByResumeTurn(t *testing.T) {
+func TestNewIndependentVerifiedResponseAllowsNativeResume(t *testing.T) {
 	runtime := newFeatureInvocationRuntime(t)
 	backing := harness.NewMemoryStore()
-	store := &auditLostContinuationClaimACK{Store: backing}
+	store := &auditLoseVerifiedHostReceiptACK{Store: backing}
 	agentModel := &recordingInteractionModel{}
 	agentFeature := newFeatureInvocationAgent(t, runtime, agentModel)
 	handler := &auditReadOnlyInteractionReconciler{}
@@ -125,7 +124,7 @@ func TestNewIndependentVerifiedClaimBypassedByResumeTurn(t *testing.T) {
 		t.Fatalf("must lose claim ACK after committing it: err=%v faulted=%v", err, store.failed.Load())
 	}
 	resumed, resumeErr := runner.ResumeTurn(t.Context(), tid)
-	if agentModel.calls != 0 || !errors.Is(resumeErr, harness.ErrInteractionOutcomeUnknown) {
-		t.Fatalf("REPRO: ResumeTurn dispatched Model after committed continuation claim, bypassing single-dispatch guard: calls=%d err=%v turn=%s", agentModel.calls, resumeErr, resumed.Turn.Status)
+	if agentModel.calls != 1 || resumeErr != nil {
+		t.Fatalf("native Resume failed after original response receipt: calls=%d err=%v turn=%s", agentModel.calls, resumeErr, resumed.Turn.Status)
 	}
 }

@@ -48,7 +48,7 @@ func TestMemoryAuthorityStoreRejectsForgedHostAndContinuationFacts(t *testing.T)
 			store, _, _, response, claim, done := newAuthorityMemoryStore()
 			input := map[string]Item{"response": response, "claim": claim, "done": done}
 			for _, stage := range []string{"response", "claim", "done"} {
-				if stage == tc.stage {
+				if stage == tc.stage || stage != "response" {
 					break
 				}
 				if _, fresh, err := store.AppendItem(context.Background(), input[stage]); err != nil || !fresh {
@@ -65,7 +65,7 @@ func TestMemoryAuthorityStoreRejectsForgedHostAndContinuationFacts(t *testing.T)
 			if err != nil {
 				t.Fatal(err)
 			}
-			wantCount := map[string]int{"response": 1, "claim": 2, "done": 3}[tc.stage]
+			wantCount := map[string]int{"response": 1, "claim": 2, "done": 2}[tc.stage]
 			if len(items) != wantCount {
 				t.Fatalf("forged fact was persisted: got %d items want %d", len(items), wantCount)
 			}
@@ -73,32 +73,27 @@ func TestMemoryAuthorityStoreRejectsForgedHostAndContinuationFacts(t *testing.T)
 	}
 }
 
-func TestMemoryAuthorityStoreValidChainAndIdempotentReplays(t *testing.T) {
-	store, interaction, owner, response, claim, done := newAuthorityMemoryStore()
-	for _, fact := range []Item{response, claim, done} {
-		saved, fresh, err := store.AppendItem(context.Background(), fact)
-		if err != nil || !fresh {
-			t.Fatalf("canonical fact %s rejected: fresh=%t err=%v", fact.ID, fresh, err)
-		}
-		if saved.ID != fact.ID {
-			t.Fatalf("canonical ID changed: %s", saved.ID)
-		}
-		if _, repeat, err := store.AppendItem(context.Background(), fact); err != nil || repeat {
-			t.Fatalf("idempotent exact fact replay: fresh=%t err=%v", repeat, err)
+func TestMemoryAuthorityStoreOriginalReceiptAndIdempotentReplays(t *testing.T) {
+	store, i, owner, response, claim, done := newAuthorityMemoryStore()
+	if _, fresh, err := store.AppendItem(t.Context(), response); err != nil || !fresh {
+		t.Fatalf("receipt: %t %v", fresh, err)
+	}
+	if _, fresh, err := store.AppendItem(t.Context(), response); err != nil || fresh {
+		t.Fatalf("replay: %t %v", fresh, err)
+	}
+	for _, v := range []Item{claim, done} {
+		if _, fresh, err := store.AppendItem(t.Context(), v); !errors.Is(err, ErrConflict) || fresh {
+			t.Fatalf("retired fact: %t %v", fresh, err)
 		}
 	}
-	items, err := store.ListItems(context.Background(), interaction.TurnID, 0, 20)
-	if err != nil {
-		t.Fatal(err)
+	facts, err := store.ListItems(t.Context(), i.TurnID, 0, 20)
+	if err != nil || len(facts) != 2 || !hasVerifiedInteractionResponse(facts, i, owner) {
+		t.Fatalf("original receipt changed: %v", err)
 	}
-	if !hasVerifiedInteractionResponse(items, interaction, owner) ||
-		!hasCompletedInteractionContinuation(items, interaction, owner) {
-		t.Fatal("original linked verified Host and continuation facts not accepted")
-	}
-	// A second completion with an alternate Item ID is not a second vote.
-	other := done
-	other.ID = "another-completion"
-	if _, _, err := store.AppendItem(context.Background(), other); !errors.Is(err, ErrConflict) {
-		t.Fatalf("duplicate completion admitted: %v", err)
+	extra := done
+	extra.ID = "another-completion"
+	extra.ParentItemID = response.ID
+	if _, _, err := store.AppendItem(t.Context(), extra); !errors.Is(err, ErrConflict) {
+		t.Fatalf("extra receipt child: %v", err)
 	}
 }

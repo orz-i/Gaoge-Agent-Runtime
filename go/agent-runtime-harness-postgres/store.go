@@ -34,7 +34,7 @@ func New(db *gorm.DB) (*Store, error) {
 	if err := rejectManagedReservations(db); err != nil {
 		return nil, err
 	}
-	if err := rejectHostBudgetTable(db); err != nil {
+	if err := rejectRetiredHostExecutionFacts(db); err != nil {
 		return nil, err
 	}
 	return &Store{db: db}, nil
@@ -780,7 +780,7 @@ func Migrate(db *gorm.DB) error {
 	if err := rejectManagedReservations(db); err != nil {
 		return err
 	}
-	if err := rejectHostBudgetTable(db); err != nil {
+	if err := rejectRetiredHostExecutionFacts(db); err != nil {
 		return err
 	}
 	return db.Transaction(func(tx *gorm.DB) error {
@@ -793,9 +793,18 @@ func Migrate(db *gorm.DB) error {
 
 // Native budget enrollment is the sole writer. Old Host-ledger profiles must
 // be drained or retained with the old writer, never silently reopened.
-func rejectHostBudgetTable(db *gorm.DB) error {
+func rejectRetiredHostExecutionFacts(db *gorm.DB) error {
 	if db.Migrator().HasTable("agent_harness_budgets") {
 		return fmt.Errorf("%w: obsolete Host budget table; initialize a fresh profile", harness.ErrConflict)
+	}
+	if db.Migrator().HasTable(&itemRecord{}) {
+		var n int64
+		if err := db.Model(&itemRecord{}).Where("substr(id,1,11) = ? OR substr(id,1,10) = ?", "hcontclaim_", "hcontdone_").Count(&n).Error; err != nil {
+			return err
+		}
+		if n != 0 {
+			return fmt.Errorf("%w: retired Host continuation facts", harness.ErrConflict)
+		}
 	}
 	return nil
 }

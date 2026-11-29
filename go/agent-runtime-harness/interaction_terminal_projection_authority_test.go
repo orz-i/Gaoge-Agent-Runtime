@@ -10,15 +10,13 @@ import (
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
 )
 
-// The original callback elected one unique continuation but its AppendItem
-// acknowledgment was lost before physical Agent.Resume. An unrelated Kernel
-// terminal snapshot may not certify that abandoned continuation and commit a
-// terminal Harness Turn. This is deliberately a real Runner.Refresh call,
-// not a direct invocation of the proof predicate.
-func TestIndependentTerminalRefreshWaitsForConfirmedContinuation(t *testing.T) {
+// A real native terminal snapshot cannot certify an unresolved external
+// business effect. Only after its original receipt commits may Refresh
+// project the completed Run, without a second native execution.
+func TestIndependentTerminalRefreshRequiresOriginalExternalReceipt(t *testing.T) {
 	runtime := newFeatureInvocationRuntime(t)
 	backing := harness.NewMemoryStore()
-	store := &auditLostContinuationClaimACK{Store: backing}
+	store := &auditLoseBeforeVerifiedHostReceipt{Store: backing}
 	agentModel := &recordingInteractionModel{}
 	agentFeature := newFeatureInvocationAgent(t, runtime, agentModel)
 	handler := &auditReadOnlyInteractionReconciler{}
@@ -69,10 +67,9 @@ func TestIndependentTerminalRefreshWaitsForConfirmedContinuation(t *testing.T) {
 	}
 	_, err = runner.ReconcileInteraction(t.Context(), tid, i.ID)
 	if err == nil || !store.failed.Load() {
-		t.Fatalf("must lose claim ACK after committing it: err=%v faulted=%v", err, store.failed.Load())
+		t.Fatalf("must fail before receipt commit: err=%v faulted=%v", err, store.failed.Load())
 	}
-	// Advance the independent Kernel after the durable Claim but before
-	// the elected continuation has ever entered physical Agent.Resume.
+	// Advance the independent Kernel while the original external receipt is missing.
 	baseline, loadErr := runtime.Load(t.Context(), inv.ExecutionRefID)
 	if loadErr != nil {
 		t.Fatal(loadErr)
@@ -93,9 +90,13 @@ func TestIndependentTerminalRefreshWaitsForConfirmedContinuation(t *testing.T) {
 		t.Fatal(persistErr)
 	}
 	if persisted.Status == harness.TurnCompleted {
-		t.Fatal("in-flight physical continuation was terminalized by read-only Refresh")
+		t.Fatal("unverified external response was terminalized by read-only Refresh")
 	}
 	if agentModel.calls != 0 {
 		t.Fatalf("independent Refresh reentered physical Model %d times", agentModel.calls)
+	}
+	recovered, err := runner.ReconcileInteraction(t.Context(), tid, i.ID)
+	if err != nil || recovered.Turn.Status != harness.TurnCompleted || agentModel.calls != 0 {
+		t.Fatalf("verified response must project actual terminal Run without replay: status=%v err=%v calls=%d", recovered.Turn.Status, err, agentModel.calls)
 	}
 }
