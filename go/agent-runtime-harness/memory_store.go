@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"reflect"
 	"slices"
 	"sort"
@@ -12,7 +11,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/budget"
 	runtimecontext "github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/context"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
 )
@@ -21,8 +19,7 @@ const maxListItems = 500
 
 // MemoryStore is the reference Store implementation used by conformance and small embedded hosts.
 type MemoryStore struct {
-	managedAuthority kernel.ManagedAuthority
-	*budget.MemoryLedgerStore
+	managedAuthority        kernel.ManagedAuthority
 	mu                      sync.RWMutex
 	sessions                map[string]Session
 	turns                   map[string]Turn
@@ -222,19 +219,6 @@ func (store *MemoryStore) RetryInvocation(
 			children = append(children, child)
 		}
 	}
-	var retryLedger *budget.Ledger
-	if store.MemoryLedgerStore != nil {
-		loaded, loadErr := store.LoadBudget(ctx, current.TurnID)
-		if loadErr != nil && !errors.Is(loadErr, budget.ErrLedgerNotFound) {
-			return Invocation{}, loadErr
-		}
-		if loadErr == nil {
-			retryLedger = &loaded
-		}
-	}
-	if err := RetryChildEffectFenceWithBudget(children, physicalItems, current, retryLedger); err != nil {
-		return Invocation{}, err
-	}
 	var rootTurn Turn
 	if strings.TrimSpace(current.ParentItemID) == "" {
 		var found bool
@@ -253,10 +237,8 @@ func (store *MemoryStore) RetryInvocation(
 	if _, collision := store.itemIDs[transition.ID]; collision {
 		return Invocation{}, ErrConflict
 	}
-	// The frozen Turn configuration and existing ledger are authoritative
-	// even when a privileged Store caller bypasses the Harness Runner.
-	// A direct Retry cannot rotate a budgeted Invocation without the
-	// original private admission and accounting in this same Store CAS.
+	// The frozen selection requires the Runner's original native observation,
+	// never an accounting write through this Host Store.
 	budgetRequired := false
 	if config, exists := store.configs[rootTurn.ConfigSnapshotID]; exists {
 		var configErr error
@@ -269,33 +251,15 @@ func (store *MemoryStore) RetryInvocation(
 		// unbudgeted legacy Turn after durable data loss.
 		return Invocation{}, ErrConflict
 	}
-	if retryLedger != nil {
-		budgetRequired = true
-	}
-	// This is the last fallible step under the original Turn lock. Budget
-	// admission and Attempt rotation must commit as one Memory operation;
-	// no external physical effect is authorized between the two writes.
-	atomicBudget, budgetErr := AtomicRetryBudgetForStore(ctx, current, nextExecutionRefID, budgetRequired)
+	retryLedger, budgetErr := RetryBudgetForStore(ctx, current, nextExecutionRefID, budgetRequired)
 	if budgetErr != nil {
 		return Invocation{}, budgetErr
 	}
-	if atomicBudget {
-		previous, loadErr := store.LoadBudget(ctx, current.TurnID)
-		if loadErr != nil {
-			return Invocation{}, loadErr
-		}
-		planned, planErr := budget.PlanRootRetry(previous, current.ID, current.ExecutionRefID, nextExecutionRefID, current.Attempt+1)
-		if planErr != nil {
-			return Invocation{}, planErr
-		}
-		if planned.Revision != previous.Revision {
-			if saveErr := store.SaveBudget(ctx, planned, previous.Revision); saveErr != nil {
-				return Invocation{}, saveErr
-			}
-		}
+	if err := RetryChildEffectFenceWithBudget(children, physicalItems, current, retryLedger); err != nil {
+		return Invocation{}, err
 	}
 	delete(store.invocationExecutionRefs, current.ExecutionRefID)
-	// All fallible checks, including budget CAS, have completed. Persist the
+	// All fallible selection checks have completed. Persist the
 	// immutable transition and both mutable records under this same mutex.
 	transition.Seq = uint64(len(store.items[current.TurnID]) + 1)
 	store.items[current.TurnID] = append(store.items[current.TurnID], transition)
@@ -545,9 +509,8 @@ func NewMemoryStore() *MemoryStore {
 		panic(err)
 	}
 	return &MemoryStore{
-		managedAuthority:  authority,
-		MemoryLedgerStore: budget.NewMemoryLedgerStore(),
-		sessions:          map[string]Session{}, turns: map[string]Turn{}, configs: map[string]ConfigSnapshot{},
+		managedAuthority: authority,
+		sessions:         map[string]Session{}, turns: map[string]Turn{}, configs: map[string]ConfigSnapshot{},
 		invocations: map[string]Invocation{}, invocationExecutionRefs: map[string]string{},
 		interactions: map[string]Interaction{}, contextCheckpoints: map[string]runtimecontext.Checkpoint{},
 		contextHeads: map[string]string{}, contextArtifacts: map[string]runtimecontext.Artifact{},
@@ -852,17 +815,7 @@ func (store *MemoryStore) UpdateTurn(ctx context.Context, value Turn, expectedRe
 				owners = append(owners, candidate)
 			}
 		}
-		var ledger *budget.Ledger
-		if store.MemoryLedgerStore != nil {
-			loaded, loadErr := store.LoadBudget(ctx, value.ID)
-			if loadErr != nil && !errors.Is(loadErr, budget.ErrLedgerNotFound) {
-				return Turn{}, loadErr
-			}
-			if loadErr == nil {
-				ledger = &loaded
-			}
-		}
-		if roots != 1 || !ValidTurnTerminalDescendantsWithBudget(root, owners, physicalItems, ledger) ||
+		if roots != 1 || !ValidTurnTerminalDescendants(root, owners, physicalItems) ||
 			!ValidTurnTerminalTransitionWithEvidence(
 				ctx, current, value, root, VerifiedOriginalStartNoEffect(physicalItems, root),
 			) {

@@ -10,7 +10,6 @@ import (
 	"time"
 
 	harness "github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-harness"
-	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/budget"
 	runtimecontext "github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/context"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
 	"gorm.io/gorm"
@@ -33,6 +32,9 @@ func New(db *gorm.DB) (*Store, error) {
 		return nil, err
 	}
 	if err := rejectManagedReservations(db); err != nil {
+		return nil, err
+	}
+	if err := rejectHostBudgetTable(db); err != nil {
 		return nil, err
 	}
 	return &Store{db: db}, nil
@@ -298,37 +300,17 @@ func (store *Store) RetryInvocation(
 		// Accepted->Running claims and grant admission on every SQL connection.
 		// Accepted children without grants remain crash-recoverable, while an
 		// Accepted Handoff/native child with an effectful grant still fences retry.
-		if err := retryChildEffectFenceTx(tx, current.TurnID, current); err != nil {
-			return err
-		}
-		// Check BOTH the immutable frozen shared-budget request and the
-		// durable ledger under this original Turn lock. A Store caller with
-		// no Runner-bound budget witness cannot skip the accounting CAS.
+		// Check the immutable Host selection under the original Turn lock.
 		budgetRequired, budgetErr := retryBudgetRequiredTx(ctx, tx, current.TurnID)
 		if budgetErr != nil {
 			return budgetErr
 		}
-		// Use the SAME original Turn transaction for shared budget admission
-		// and Attempt rotation. Any later failure rolls both writes back.
-		atomicBudget, budgetErr := harness.AtomicRetryBudgetForStore(ctx, current, nextExecutionRefID, budgetRequired)
+		ledger, budgetErr := harness.RetryBudgetForStore(ctx, current, nextExecutionRefID, budgetRequired)
 		if budgetErr != nil {
 			return budgetErr
 		}
-		if atomicBudget {
-			local := &Store{db: tx}
-			previous, loadErr := local.LoadBudget(ctx, current.TurnID)
-			if loadErr != nil {
-				return loadErr
-			}
-			planned, planErr := budget.PlanRootRetry(previous, current.ID, current.ExecutionRefID, nextExecutionRefID, current.Attempt+1)
-			if planErr != nil {
-				return planErr
-			}
-			if planned.Revision != previous.Revision {
-				if saveErr := local.SaveBudget(ctx, planned, previous.Revision); saveErr != nil {
-					return saveErr
-				}
-			}
+		if err := retryChildEffectFenceTx(tx, current.TurnID, current, ledger); err != nil {
+			return err
 		}
 		if strings.TrimSpace(current.ParentItemID) == "" {
 			result := tx.Model(&turnRecord{}).
@@ -361,7 +343,7 @@ func (store *Store) RetryInvocation(
 			return err
 		}
 		// No public Append admission: this fact is minted ONLY with the
-		// original Attempt rotation and budget transition in this transaction.
+		// original Attempt rotation in this transaction, not budget settlement.
 		return mapError(tx.Create(&record).Error)
 	})
 	if err != nil {
@@ -779,7 +761,7 @@ func createOrReplay[T any](
 func Models() []any {
 	return []any{
 		&sessionRecord{}, &turnRecord{}, &invocationRecord{}, &interactionRecord{}, &configRecord{},
-		&contextCheckpointRecord{}, &contextHeadRecord{}, &contextArtifactRecord{}, &itemRecord{}, &budgetRecord{},
+		&contextCheckpointRecord{}, &contextHeadRecord{}, &contextArtifactRecord{}, &itemRecord{},
 		&managedAuthorityRecord{},
 	}
 }
@@ -798,12 +780,24 @@ func Migrate(db *gorm.DB) error {
 	if err := rejectManagedReservations(db); err != nil {
 		return err
 	}
+	if err := rejectHostBudgetTable(db); err != nil {
+		return err
+	}
 	return db.Transaction(func(tx *gorm.DB) error {
 		if err := tx.AutoMigrate(Models()...); err != nil {
 			return err
 		}
 		return initializeManagedAuthority(tx)
 	})
+}
+
+// Native budget enrollment is the sole writer. Old Host-ledger profiles must
+// be drained or retained with the old writer, never silently reopened.
+func rejectHostBudgetTable(db *gorm.DB) error {
+	if db.Migrator().HasTable("agent_harness_budgets") {
+		return fmt.Errorf("%w: obsolete Host budget table; initialize a fresh profile", harness.ErrConflict)
+	}
+	return nil
 }
 
 // The old Capability/Version columns can no longer certify an executable
@@ -960,15 +954,7 @@ func (store *Store) UpdateTurn(ctx context.Context, value harness.Turn, expected
 				if handoffErr != nil {
 					return handoffErr
 				}
-				var ledger *budget.Ledger
-				loaded, ledgerErr := (&Store{db: tx}).LoadBudget(ctx, value.ID)
-				if ledgerErr != nil && !errors.Is(ledgerErr, budget.ErrLedgerNotFound) {
-					return ledgerErr
-				}
-				if ledgerErr == nil {
-					ledger = &loaded
-				}
-				if !harness.ValidTurnTerminalDescendantsWithBudget(root, owners, handoffFacts, ledger) {
+				if !harness.ValidTurnTerminalDescendants(root, owners, handoffFacts) {
 					return harness.ErrConflict
 				}
 				noEffect, proofErr := originalNoEffectTerminalTx(tx, root)

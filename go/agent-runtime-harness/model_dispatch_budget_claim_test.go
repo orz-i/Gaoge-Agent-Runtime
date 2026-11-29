@@ -171,6 +171,7 @@ func TestPreIntentFailureDoesNotReserveSharedModelBudget(t *testing.T) {
 		t.Fatal(err)
 	}
 	nativeShared := bindHostedBudgetAuthority(t, rt, shared)
+	shared = nativeShared
 	provider := &countedBudgetModel{}
 	runner, err := agent.NewRunner(agent.Dependencies{
 		Runtime: rt, Model: provider, BoundedBudget: mustBudgetAdapter(t, nativeShared),

@@ -8,8 +8,6 @@ import (
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/agent"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/budget"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/handoff"
-	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
-	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/memory"
 )
 
 func TestUnconfiguredHostDelegationCannotDispatchDirectOrManual(t *testing.T) {
@@ -60,8 +58,8 @@ func TestHostSelectedSubtreeCeilingsAreFrozenSeparatelyFromAgentLimits(t *testin
 
 func TestHostSelectedSubtreeCeilingsSurviveAdmissionAndReplay(t *testing.T) {
 	store, shared, request := hostedBudgetFixture(t, budget.Limits{MaxChildRuns: 8, MaxConcurrentDescendants: 8})
-	runtime, err := kernel.New(kernel.Dependencies{Store: memory.NewStore()})
-	if err != nil {
+	runtime := shared.dependencies.Runtime
+	if err := admitBudgetFixtureRun(t.Context(), shared, request.RunID); err != nil {
 		t.Fatal(err)
 	}
 	runner := &Runner{store: store, runtime: runtime, budgets: shared, clock: hostedBudgetClock{}}
@@ -71,12 +69,19 @@ func TestHostSelectedSubtreeCeilingsSurviveAdmissionAndReplay(t *testing.T) {
 	}
 	policy := budget.Limits{MaxLLMCalls: 2, MaxChildRuns: 1, MaxConcurrentDescendants: 1, MaxConcurrentRuns: 1}
 	delegation := handoff.Delegation{ID: "approved-child", ChildRunID: "child-of-root", Status: handoff.StatusQueued,
-		Limits: budget.Limits{MaxLLMCalls: 2}, SubtreeLimits: &policy}
+		NativeLocal: true, Limits: budget.Limits{MaxLLMCalls: 2}, SubtreeLimits: &policy}
 	parent := Invocation{ExecutionRefID: request.RunID}
 	for range 2 {
 		if err = runner.admitDelegationChild(t.Context(), turn, parent, delegation); err != nil {
 			t.Fatalf("admission/replay: %v", err)
 		}
+	}
+	before, err := runtime.BudgetStore().LoadBudget(t.Context(), turn.ID)
+	if err != nil || len(before.Runs) != 1 || before.View("").Usage.ChildRuns != 0 {
+		t.Fatalf("Host preview enrolled child: %+v %v", before, err)
+	}
+	if _, err = createBudgetChildFixture(t.Context(), shared, delegation.ChildRunID, parent.ExecutionRefID, policy); err != nil {
+		t.Fatal(err)
 	}
 	ledger, err := store.LoadBudget(t.Context(), turn.ID)
 	if err != nil {
@@ -88,11 +93,10 @@ func TestHostSelectedSubtreeCeilingsSurviveAdmissionAndReplay(t *testing.T) {
 	if ledger.View("").Usage.ChildRuns != 1 {
 		t.Fatalf("idempotent replay charged twice: %+v", ledger.View(""))
 	}
-	coordinator := shared.coordinator()
-	if _, err = coordinator.RegisterRun(t.Context(), turn.ID, "grandchild-1", budget.RunBudget{ParentRunID: delegation.ChildRunID}); err != nil {
+	if _, err = createBudgetChildFixture(t.Context(), shared, "grandchild-1", delegation.ChildRunID, budget.Limits{}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = coordinator.RegisterRun(t.Context(), turn.ID, "grandchild-2", budget.RunBudget{ParentRunID: delegation.ChildRunID}); !errors.Is(err, budget.ErrWaiting) {
+	if _, err = createBudgetChildFixture(t.Context(), shared, "grandchild-2", delegation.ChildRunID, budget.Limits{}); !errors.Is(err, budget.ErrWaiting) {
 		t.Fatalf("Host descendant concurrency ceiling not enforced: %v", err)
 	}
 	changed := delegation

@@ -289,12 +289,33 @@ func testNativeAllowanceLostReply(t *testing.T, mode string) {
 	if mode == "unrelated-interaction-handler" || mode == "both-on-reopen" {
 		deps.Interactions = handler
 	}
-	shared, err := harness.NewBudgetAuthority(harness.BudgetAuthorityDependencies{Store: harnessStore, Clock: fixedClock{}})
+	shared, err := harness.NewBudgetAuthority(harness.BudgetAuthorityDependencies{Runtime: runtime, Store: harnessStore, Clock: fixedClock{}})
 	if err != nil {
 		t.Fatal(err)
 	}
+	// An unused budget authority is not an execution adapter. Reopening with
+	// it but without the original native adapter must fail composition.
 	if mode == "missing-authority" {
-		deps.Budget = shared
+		if _, err := harness.NewRunner(harness.Dependencies{Runtime: runtime, Store: harnessStore, Agent: direct, Budget: shared}); !errors.Is(err, harness.ErrInvalidRequest) {
+			t.Fatalf("unbound native budget accepted: %v", err)
+		}
+		sessionID, err := harness.SessionID(testStartRequest().HostThread)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := harnessStore.GetSession(t.Context(), sessionID); !errors.Is(err, harness.ErrNotFound) {
+			t.Fatalf("rejected budget composition created Host identity: %v", err)
+		}
+		return
+	}
+	if mode == "unused-budget-on-reopen" || mode == "both-on-reopen" || mode == "unexpected-ledger" {
+		direct, err = agent.NewRunner(agent.Dependencies{Runtime: runtime, Model: directModel{},
+			CompletionPolicies: []agent.CompletionPolicy{&allowanceCompletionPolicy{}}, Limits: agent.Limits{MaxLLMCalls: 4, MaxToolCalls: 6},
+			BoundedBudget: mustBudgetAdapter(t, shared)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		deps.Agent = direct
 	}
 	runner, err := harness.NewRunner(deps)
 	if err != nil {
@@ -303,19 +324,6 @@ func testNativeAllowanceLostReply(t *testing.T, mode string) {
 	request := testStartRequest()
 	request.CallAllowance = &agent.CallAllowance{LLMCalls: 1}
 	paused, err := runner.StartAgentTurn(t.Context(), request)
-	if mode == "missing-authority" {
-		if !errors.Is(err, harness.ErrInvalidRequest) || paused.Turn.ID != "" {
-			t.Fatalf("native admission accepted an independent budget authority: %+v %v", paused.Turn, err)
-		}
-		sessionID, e := harness.SessionID(request.HostThread)
-		if e != nil {
-			t.Fatal(e)
-		}
-		if _, e = harnessStore.GetSession(t.Context(), sessionID); !errors.Is(e, harness.ErrNotFound) {
-			t.Fatalf("rejected budget composition created Host identity: %v", e)
-		}
-		return
-	}
 	if err != nil || paused.Turn.Status != harness.TurnPausedBudget {
 		t.Fatalf("failed to create paused Agent: %v", err)
 	}
@@ -330,7 +338,7 @@ func testNativeAllowanceLostReply(t *testing.T, mode string) {
 		deps.Budget = nil
 	}
 	if mode == "unexpected-ledger" {
-		if _, err = (budget.Coordinator{Store: harnessStore}).Ensure(t.Context(), paused.Turn.ID, budget.Limits{MaxChildRuns: 1}); err != nil {
+		if _, err = (budget.Coordinator{Store: runtime.BudgetStore()}).Ensure(t.Context(), paused.Turn.ID, budget.Limits{MaxChildRuns: 1}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -411,7 +419,7 @@ func testNativeAllowanceLostReply(t *testing.T, mode string) {
 	if e != nil || handler.calls != 0 || handler.validationCalls != 0 {
 		t.Fatalf("unrelated interaction was invoked: %v %+v", e, handler)
 	}
-	if _, e = harnessStore.LoadBudget(t.Context(), paused.Turn.ID); !errors.Is(e, budget.ErrLedgerNotFound) {
+	if _, e = runtime.BudgetStore().LoadBudget(t.Context(), paused.Turn.ID); !errors.Is(e, budget.ErrLedgerNotFound) {
 		t.Fatalf("unbudgeted execution acquired a ledger: %v", e)
 	}
 	for _, item := range items {

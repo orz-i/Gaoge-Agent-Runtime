@@ -1,8 +1,6 @@
 package harnesspostgres
 
 import (
-	"errors"
-
 	harness "github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-harness"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/budget"
 	"gorm.io/gorm"
@@ -12,7 +10,7 @@ import (
 // physical grant admission, cancellation and Accepted->Running Host claims.
 // Do not read children before that lock: a completed Start grant is not an
 // authoritative terminal receipt for its underlying Native/remote child.
-func retryChildEffectFenceTx(tx *gorm.DB, turnID string, rotating harness.Invocation) error {
+func retryChildEffectFenceTx(tx *gorm.DB, turnID string, rotating harness.Invocation, ledger *budget.Ledger) error {
 	var rows []invocationRecord
 	if err := tx.Where("turn_id = ? AND id <> ? AND parent_item_id <> ?",
 		turnID, rotating.ID, "").Find(&rows).Error; err != nil {
@@ -33,14 +31,6 @@ func retryChildEffectFenceTx(tx *gorm.DB, turnID string, rotating harness.Invoca
 	items, err := terminalHandoffChildEvidenceTx(tx, turnID, children)
 	if err != nil {
 		return err
-	}
-	var ledger *budget.Ledger
-	loaded, err := (&Store{db: tx}).LoadBudget(tx.Statement.Context, turnID)
-	if err != nil && !errors.Is(err, budget.ErrLedgerNotFound) {
-		return err
-	}
-	if err == nil {
-		ledger = &loaded
 	}
 	return harness.RetryChildEffectFenceWithBudget(children, items, rotating, ledger)
 }

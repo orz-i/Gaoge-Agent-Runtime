@@ -9,26 +9,30 @@ import (
 
 	harness "github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-harness"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/budget"
+	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
+	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/memory"
 )
 
-// A privileged Store.RetryInvocation is still a durable execution-authority
-// boundary. No caller may rotate an Attempt and reopen its Turn while leaving
-// a previously cancelled shared accounting ledger on the old generation.
-// Check the same two sources on both Memory and SQL: the live ledger and the
-// immutable frozen budget requirement, including missing-ledger recovery.
+// A direct Store retry cannot bypass the original native observation required
+// by its frozen selection. Neither Memory nor SQL persists accounting facts,
+// whether the original Runtime ledger exists or has not been created yet.
 func TestRootRetryDirectStoreCannotBypassOriginalBudgetCAS(t *testing.T) {
 	for name, create := range rootInvocationStores() {
 		for _, mode := range []string{"persisted-ledger", "frozen-budget-without-ledger"} {
 			t.Run(name+"/"+mode, func(t *testing.T) {
 				store := create(t)
-				ledgers, ok := store.(budget.LedgerStore)
-				if !ok {
-					t.Fatal("Harness Store did not expose its authoritative ledger")
+				if _, ok := store.(budget.LedgerStore); ok {
+					t.Fatal("Host Store still exposes accounting persistence")
+				}
+				ledgers := memory.NewStore()
+				rt, err := kernel.New(kernel.Dependencies{Store: ledgers})
+				if err != nil {
+					t.Fatal(err)
 				}
 				now := time.Date(2026, 11, 19, 2, 0, 0, 0, time.UTC)
 				scope := "budgeted-retry-" + name + "-" + mode
-				configID := "legacy-unbudgeted-fixture"
-				if mode == "frozen-budget-without-ledger" {
+				configID := ""
+				{
 					sealed, err := harness.SealConfigSnapshot(scope, harness.ConfigSnapshot{
 						SharedBudget: &budget.Limits{MaxLLMCalls: 2, MaxTotalTokens: 300}, AgentSpec: harness.AgentSpec{Model: "test"},
 					}, now)
@@ -61,20 +65,19 @@ func TestRootRetryDirectStoreCannotBypassOriginalBudgetCAS(t *testing.T) {
 				}
 				var originalRevision uint64
 				if mode == "persisted-ledger" {
+					if _, err := rt.Create(t.Context(), kernel.CreateRequest{ID: root.ExecutionRefID, Kind: "test", Goal: "original",
+						Actor: kernel.ActorRef{TenantID: "test", ActorID: "owner"}, Thread: kernel.ThreadRef{Kind: "test", ID: scope}, State: []byte(`{}`),
+						Budget: &budget.RunEnrollment{ScopeID: scope, Limits: budget.Limits{MaxLLMCalls: 2, MaxTotalTokens: 300}}}); err != nil {
+						t.Fatal(err)
+					}
 					c := budget.Coordinator{Store: ledgers}
-					if _, err := c.Ensure(t.Context(), scope, budget.Limits{MaxLLMCalls: 2}); err != nil {
-						t.Fatal(err)
-					}
-					if _, err := c.RegisterRun(t.Context(), scope, root.ExecutionRefID, budget.RunBudget{}); err != nil {
-						t.Fatal(err)
-					}
 					l, err := c.CancelRoot(t.Context(), scope, root.ExecutionRefID)
 					if err != nil {
 						t.Fatal(err)
 					}
 					originalRevision = l.Revision
 				}
-				_, err := store.RetryInvocation(t.Context(), root.ID, root.Revision, "forbidden-new-"+scope, now.Add(time.Second))
+				_, err = store.RetryInvocation(t.Context(), root.ID, root.Revision, "forbidden-new-"+scope, now.Add(time.Second))
 				if !errors.Is(err, harness.ErrConflict) {
 					t.Fatalf("direct Store Retry bypassed budget authorization: %v", err)
 				}

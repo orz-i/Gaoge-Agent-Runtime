@@ -2,8 +2,8 @@ package harness
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
+	"reflect"
 	"testing"
 
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/agent"
@@ -47,8 +47,8 @@ func TestRunBudgetLifetimeEndsOnlyOnCommittedTerminalSnapshot(t *testing.T) {
 
 func TestDescendantAdmissionReconcilesCommittedFailureAndFreezesCapacityWait(t *testing.T) {
 	store, shared, request := hostedBudgetFixture(t, budget.Limits{MaxConcurrentDescendants: 1})
-	runtime, err := kernel.New(kernel.Dependencies{Store: memory.NewStore()})
-	if err != nil {
+	runtime := shared.dependencies.Runtime
+	if err := admitBudgetFixtureRun(t.Context(), shared, request.RunID); err != nil {
 		t.Fatal(err)
 	}
 	runner := &Runner{store: store, runtime: runtime, budgets: shared, clock: hostedBudgetClock{}}
@@ -57,11 +57,15 @@ func TestDescendantAdmissionReconcilesCommittedFailureAndFreezesCapacityWait(t *
 		t.Fatal(err)
 	}
 	parent := Invocation{ExecutionRefID: request.RunID}
-	a := handoff.Delegation{ID: "delegation-a", ChildRunID: "child-a", Status: handoff.StatusQueued}
+	a := handoff.Delegation{ID: "delegation-a", ChildRunID: "child-a", NativeLocal: true, Status: handoff.StatusQueued}
 	if err = runner.admitDelegationChild(t.Context(), turn, parent, a); err != nil {
 		t.Fatal(err)
 	}
-	b := handoff.Delegation{ID: "delegation-b", ChildRunID: "child-b", Status: handoff.StatusQueued, Instructions: "frozen input"}
+	child, err := createBudgetChildFixture(t.Context(), shared, a.ChildRunID, request.RunID, budget.Limits{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := handoff.Delegation{ID: "delegation-b", ChildRunID: "child-b", NativeLocal: true, Status: handoff.StatusQueued, Instructions: "frozen input"}
 	if err = runner.admitDelegationChild(t.Context(), turn, parent, b); !errors.Is(err, budget.ErrWaiting) {
 		t.Fatal(err)
 	}
@@ -78,17 +82,16 @@ func TestDescendantAdmissionReconcilesCommittedFailureAndFreezesCapacityWait(t *
 	if err != nil || ledger.View("").Usage.ChildRuns != 1 || len(ledger.Runs) != 2 {
 		t.Fatalf("queued charged a child: %+v %v", ledger, err)
 	}
-	child, err := runtime.Create(t.Context(), kernel.CreateRequest{ID: a.ChildRunID, Kind: "test", Actor: kernel.ActorRef{TenantID: "test", ActorID: "actor"}, Thread: kernel.ThreadRef{Kind: "test", ID: "thread"}, Goal: "child", State: json.RawMessage(`{}`)})
-	if err != nil {
-		t.Fatal(err)
-	}
 	_, err = runtime.Apply(t.Context(), child.Run.ID, child.Run.Revision, kernel.Mutation{Status: kernel.RunStatusFailed, State: child.State, ErrorCode: "test.failure", ErrorDetail: "committed failure"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Simulate process loss before Run middleware can release the lifetime slot.
+	// Terminal commit itself released capacity, even if Host projection was lost.
 	restarted := &Runner{store: store, runtime: runtime, budgets: shared, clock: hostedBudgetClock{}}
 	if err = restarted.admitDelegationChild(t.Context(), turn, parent, b); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = createBudgetChildFixture(t.Context(), shared, b.ChildRunID, request.RunID, budget.Limits{}); err != nil {
 		t.Fatal(err)
 	}
 	ledger, err = store.LoadBudget(t.Context(), turn.ID)
@@ -97,9 +100,8 @@ func TestDescendantAdmissionReconcilesCommittedFailureAndFreezesCapacityWait(t *
 	}
 }
 
-// This mimics a process failing between the ledger CAS and the Harness item
-// projection (before the child Kernel Run exists). The same logical child
-// registration must replay without a second charge.
+// Projection can fail only after real Kernel admission. Host retries cannot
+// fabricate an enrollment or charge the same original child twice.
 type budgetProjectionCrashStore struct{ *MemoryStore }
 
 func (store budgetProjectionCrashStore) AppendItem(ctx context.Context, item Item) (Item, bool, error) {
@@ -111,8 +113,8 @@ func (store budgetProjectionCrashStore) AppendItem(ctx context.Context, item Ite
 
 func TestChildRegistrationProjectionCrashCanReplayOriginalRunID(t *testing.T) {
 	store, shared, request := hostedBudgetFixture(t, budget.Limits{MaxChildRuns: 1, MaxConcurrentDescendants: 1})
-	runtime, err := kernel.New(kernel.Dependencies{Store: memory.NewStore()})
-	if err != nil {
+	runtime := shared.dependencies.Runtime
+	if err := admitBudgetFixtureRun(t.Context(), shared, request.RunID); err != nil {
 		t.Fatal(err)
 	}
 	turn, err := store.GetTurn(t.Context(), "hosted-budget-turn")
@@ -120,13 +122,23 @@ func TestChildRegistrationProjectionCrashCanReplayOriginalRunID(t *testing.T) {
 		t.Fatal(err)
 	}
 	parent := Invocation{ExecutionRefID: request.RunID}
-	delegation := handoff.Delegation{ID: "crashed", ChildRunID: "child-crashed", Status: handoff.StatusQueued}
-	failed := &Runner{store: budgetProjectionCrashStore{store}, runtime: runtime, budgets: shared, clock: hostedBudgetClock{}}
-	if err = failed.admitDelegationChild(t.Context(), turn, parent, delegation); err == nil {
-		t.Fatal("fault not injected after budget registration")
+	delegation := handoff.Delegation{ID: "crashed", ChildRunID: "child-crashed", NativeLocal: true, Status: handoff.StatusQueued}
+	failed := &Runner{store: budgetProjectionCrashStore{store.MemoryStore}, runtime: runtime, budgets: shared, clock: hostedBudgetClock{}}
+	if err = failed.admitDelegationChild(t.Context(), turn, parent, delegation); err != nil {
+		t.Fatalf("read-only preview projected a budget: %v", err)
 	}
 	if _, e := runtime.Load(t.Context(), delegation.ChildRunID); !errors.Is(e, kernel.ErrNotFound) {
 		t.Fatalf("child unexpectedly exists: %v", e)
+	}
+	if _, err = createBudgetChildFixture(t.Context(), shared, delegation.ChildRunID, request.RunID, budget.Limits{}); err != nil {
+		t.Fatal(err)
+	}
+	admitted, err := runtime.BudgetStore().LoadBudget(t.Context(), turn.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = projectBudgetItem(t.Context(), failed.store, nil, failed.clock, admitted); err == nil {
+		t.Fatal("fault not injected after native budget registration")
 	}
 	resumed := &Runner{store: store, runtime: runtime, budgets: shared, clock: hostedBudgetClock{}}
 	if err = resumed.admitDelegationChild(t.Context(), turn, parent, delegation); err != nil {
@@ -139,15 +151,18 @@ func TestChildRegistrationProjectionCrashCanReplayOriginalRunID(t *testing.T) {
 	if ledger.View("").Usage.ChildRuns != 1 || ledger.View("").UnfinishedDescendants != 1 {
 		t.Fatalf("replay charged twice or lost admission: %+v", ledger.View(""))
 	}
-	if _, err = runtime.Create(t.Context(), kernel.CreateRequest{ID: delegation.ChildRunID, Kind: "test", Actor: kernel.ActorRef{TenantID: "test", ActorID: "actor"}, Thread: kernel.ThreadRef{Kind: "test", ID: "thread"}, Goal: "replayed", State: json.RawMessage(`{}`)}); err != nil {
+	if !reflect.DeepEqual(admitted, ledger) {
+		t.Fatal("Host replay rewrote the original Kernel admission")
+	}
+	if err = shared.project(t.Context(), ledger); err != nil {
 		t.Fatal(err)
 	}
 }
 
-func TestRegisteredButNeverCreatedChildIsFencedAfterTerminalParent(t *testing.T) {
+func TestRegisteredButNeverCreatedChildIsNotReleasedByHostAfterTerminalParent(t *testing.T) {
 	store, shared, request := hostedBudgetFixture(t, budget.Limits{MaxConcurrentDescendants: 2})
-	runtime, err := kernel.New(kernel.Dependencies{Store: memory.NewStore()})
-	if err != nil {
+	runtime := shared.dependencies.Runtime
+	if err := admitBudgetFixtureRun(t.Context(), shared, request.RunID); err != nil {
 		t.Fatal(err)
 	}
 	runner := &Runner{store: store, runtime: runtime, budgets: shared, clock: hostedBudgetClock{}}
@@ -156,16 +171,26 @@ func TestRegisteredButNeverCreatedChildIsFencedAfterTerminalParent(t *testing.T)
 		t.Fatal(err)
 	}
 	parent := Invocation{ExecutionRefID: request.RunID}
-	a := handoff.Delegation{ID: "owner", ChildRunID: "owner-run", Status: handoff.StatusQueued}
+	a := handoff.Delegation{ID: "owner", ChildRunID: "owner-run", NativeLocal: true, Status: handoff.StatusQueued}
 	if err = runner.admitDelegationChild(t.Context(), turn, parent, a); err != nil {
 		t.Fatal(err)
 	}
-	owner, err := runtime.Create(t.Context(), kernel.CreateRequest{ID: a.ChildRunID, Kind: "test", Actor: kernel.ActorRef{TenantID: "test", ActorID: "actor"}, Thread: kernel.ThreadRef{Kind: "test", ID: "thread"}, Goal: "owner", State: json.RawMessage(`{}`)})
+	owner, err := createBudgetChildFixture(t.Context(), shared, a.ChildRunID, request.RunID, budget.Limits{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	orphan := handoff.Delegation{ID: "lost", ChildRunID: "never-created", Status: handoff.StatusQueued}
-	if err = runner.admitDelegationChild(t.Context(), turn, Invocation{ExecutionRefID: a.ChildRunID}, orphan); err != nil {
+	orphan := handoff.Delegation{ID: "lost", ChildRunID: "never-created", Remote: true, Status: handoff.StatusQueued}
+	// A historical opaque registration has no authoritative physical outcome.
+	// It is intentionally not created as a local Run.
+	coord := budget.Coordinator{Store: runtime.BudgetStore()}
+	if _, err = coord.RegisterRun(t.Context(), turn.ID, orphan.ChildRunID, budget.RunBudget{ParentRunID: a.ChildRunID}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = coord.Reserve(t.Context(), turn.ID, budget.Reservation{ID: "unknown-remote-model", RunID: orphan.ChildRunID,
+		RequestHash: "original-opaque-request", Requested: budget.Usage{LLMCalls: 1}}, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = coord.Dispatch(t.Context(), turn.ID, "unknown-remote-model"); err != nil {
 		t.Fatal(err)
 	}
 	ledger, err := store.LoadBudget(t.Context(), turn.ID)
@@ -175,22 +200,24 @@ func TestRegisteredButNeverCreatedChildIsFencedAfterTerminalParent(t *testing.T)
 	if _, err = runtime.Apply(t.Context(), owner.Run.ID, owner.Run.Revision, kernel.Mutation{Status: kernel.RunStatusFailed, State: owner.State, ErrorCode: "lost.parent"}); err != nil {
 		t.Fatal(err)
 	}
-	b := handoff.Delegation{ID: "replacement", ChildRunID: "replacement-run", Status: handoff.StatusQueued}
-	if err = runner.admitDelegationChild(t.Context(), turn, parent, b); err != nil {
+	before, err := runtime.BudgetStore().LoadBudget(t.Context(), turn.ID)
+	if err != nil {
 		t.Fatal(err)
+	}
+	b := handoff.Delegation{ID: "replacement", ChildRunID: "replacement-run", Remote: true, Status: handoff.StatusQueued}
+	if err = runner.admitDelegationChild(t.Context(), turn, parent, b); !errors.Is(err, budget.ErrUnmetered) {
+		t.Fatalf("opaque execution obtained native accounting: %v", err)
 	}
 	ledger, err = store.LoadBudget(t.Context(), turn.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !ledger.FinishedRuns[orphan.ChildRunID] || !ledger.CancelledRuns[orphan.ChildRunID] ||
-		ledger.View("").UnfinishedDescendants != 1 || ledger.View("").Usage.ChildRuns != 3 {
-		t.Fatalf("recovery must fence orphan and release only capacity: %+v", ledger)
+	if !reflect.DeepEqual(before, ledger) || ledger.FinishedRuns[orphan.ChildRunID] || ledger.CancelledRuns[orphan.ChildRunID] ||
+		ledger.View("").UnfinishedDescendants != 1 || ledger.View("").Usage.ChildRuns != 2 ||
+		!ledger.View("").UnknownUsage || ledger.View("").Reserved.LLMCalls != 1 || ledger.View("").Usage.LLMCalls != 0 {
+		t.Fatalf("Host invented an outcome for unknown external execution: %+v", ledger)
 	}
-	coord := budget.Coordinator{Store: store}
-	_, err = coord.Reserve(t.Context(), turn.ID, budget.Reservation{ID: "late-model", RunID: orphan.ChildRunID,
-		RequestHash: "fenced", Requested: budget.Usage{LLMCalls: 1}}, true)
-	if !errors.Is(err, budget.ErrExhausted) {
-		t.Fatalf("late child could execute after abandoned-owner reconciliation: %v", err)
+	if _, err = runtime.Load(t.Context(), orphan.ChildRunID); !errors.Is(err, kernel.ErrNotFound) {
+		t.Fatalf("opaque history manufactured a local Run: %v", err)
 	}
 }

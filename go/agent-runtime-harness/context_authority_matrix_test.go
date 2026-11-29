@@ -385,15 +385,7 @@ func TestAuditMatrixBudgetCannotBillAnotherSessionOnForgedInvocationTurn(t *test
 		t.Fatal(err)
 	}
 	swapped := matrixBudgetOwnerSwapStore{Store: store, target: request.RunID, forgedTurn: foreignConf.TurnID}
-	shared, err := NewBudgetAuthority(BudgetAuthorityDependencies{Store: swapped, Ledgers: store, Clock: hostedBudgetClock{}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	ledger, err := shared.bindRun(t.Context(), request.RunID)
-	if err == nil && ledger.ID == foreignConf.TurnID {
-		t.Errorf("BILLING OWNERSHIP MISBOUND: physical Run=%s is charged to foreign Turn=%s", request.RunID, ledger.ID)
-	}
-	if err == nil {
-		t.Errorf("a forged Invocation TurnID must be rejected before charging: resulting ledger=%s", ledger.ID)
+	if _, err := NewBudgetAuthority(BudgetAuthorityDependencies{Store: swapped, Ledgers: store, Clock: hostedBudgetClock{}}); !errors.Is(err, ErrInvalidRequest) {
+		t.Fatalf("Host ledger without original Runtime accepted: %v", err)
 	}
 }

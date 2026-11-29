@@ -272,7 +272,7 @@ func TestRealPostgresManagedOriginalFrontierMatrix(t *testing.T) {
 				}
 			}
 			if tool {
-				ledger, e := host.LoadBudget(ctx, turnID)
+				ledger, e := ks.LoadBudget(ctx, turnID)
 				if e != nil || ledger.View("").Usage.ToolCalls != 1 || len(readManagedRecoveryRecords[tools.ExecutionRequest](t, filepath.Join(files, "tool.jsonl"))) != 1 {
 					t.Fatalf("original Tool not settled: %v", e)
 				}
@@ -346,7 +346,7 @@ func TestRealPostgresManagedOriginalFrontierMatrix(t *testing.T) {
 			if err != nil {
 				t.Fatalf("recover: %v", err)
 			}
-			ledger, err := host.LoadBudget(ctx, turnID)
+			ledger, err := ks.LoadBudget(ctx, turnID)
 			if err != nil {
 				t.Fatal(err)
 			}

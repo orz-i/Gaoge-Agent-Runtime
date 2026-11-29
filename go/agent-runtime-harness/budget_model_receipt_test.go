@@ -70,7 +70,7 @@ func TestBudgetProjectionFailureCannotEraseSettledModelReceipt(t *testing.T) {
 	for _, replay := range []bool{false, true} {
 		t.Run(map[bool]string{false: "initial_return", true: "receipt_replay"}[replay], func(t *testing.T) {
 			store, fixtureAuthority, request := hostedBudgetFixture(t, budget.Limits{MaxLLMCalls: 1})
-			projection := &receiptProjectionFaultStore{MemoryStore: store}
+			projection := &receiptProjectionFaultStore{MemoryStore: store.MemoryStore}
 			fixtureAuthority.dependencies.Store = projection
 			client := &rejectedReceiptModel{accepted: true, onGenerate: func() { projection.fail = !replay }}
 			base := memory.NewStore()
@@ -277,7 +277,7 @@ func TestRejectedCompletedResponseSettlesUsageAndReplaysFailureAfterRestart(t *t
 	if strings.Contains(string(ledger.Reservations["model:"+request.InvocationID].Receipt), cause.Error()) {
 		t.Fatal("private rejection detail leaked into accounting receipt")
 	}
-	restarted, err := NewBudgetAuthority(BudgetAuthorityDependencies{Store: store, Clock: hostedBudgetClock{}})
+	restarted, err := NewBudgetAuthority(BudgetAuthorityDependencies{Runtime: shared.dependencies.Runtime, Store: store, Clock: hostedBudgetClock{}})
 	if err != nil {
 		t.Fatal(err)
 	}

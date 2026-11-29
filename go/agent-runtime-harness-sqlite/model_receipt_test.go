@@ -14,15 +14,9 @@ import (
 func TestOriginalModelQualificationAndOpaqueReceiptAcrossSQLiteReopen(t *testing.T) {
 	for _, reject := range []bool{false, true} {
 		t.Run(map[bool]string{false: "accepted", true: "rejected"}[reject], func(t *testing.T) {
-			path, host := newHost(t)
+			path, host := newBudgetKernel(t, budget.Limits{MaxLLMCalls: 1, MaxTotalTokens: 100})
 			ctx := t.Context()
 			c := budget.Coordinator{Store: host}
-			if _, err := c.Ensure(ctx, "turn", budget.Limits{MaxLLMCalls: 1, MaxTotalTokens: 100}); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := c.RegisterRun(ctx, "turn", "run", budget.RunBudget{}); err != nil {
-				t.Fatal(err)
-			}
 			request := model.Request{RunID: "run", InvocationID: "original", MaxOutputTokens: 10}
 			hash, err := model.PhysicalRequestHash(request)
 			if err != nil {
@@ -52,7 +46,7 @@ func TestOriginalModelQualificationAndOpaqueReceiptAcrossSQLiteReopen(t *testing
 			if err = host.Close(); err != nil {
 				t.Fatal(err)
 			}
-			host = reopenHost(t, path)
+			host = reopenBudgetKernel(t, path)
 			reopened, err := host.LoadBudget(ctx, "turn")
 			if err != nil || reopened.Revision != settled.Revision || reopened.View("").Usage.OutputTokens != response.Usage.OutputTokens {
 				t.Fatalf("original charge lost: %+v %v", reopened, err)

@@ -14,7 +14,6 @@ import (
 
 var (
 	_ harness.Store                   = (*harnesssqlite.Store)(nil)
-	_ budget.LedgerStore              = (*harnesssqlite.Store)(nil)
 	_ kernel.ManagedRecoveryHostStore = (*harnesssqlite.Store)(nil)
 )
 
@@ -24,6 +23,9 @@ func TestStandaloneHarnessSQLiteConsumerReopensSession(t *testing.T) {
 	store, err := harnesssqlite.CreateNew(ctx, path)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if _, ok := any(store).(budget.LedgerStore); ok {
+		t.Fatal("Host Store still exposes a budget writer")
 	}
 	now := time.Now().UTC()
 	session := harness.Session{ID: "session", HostThread: harness.HostRef{Kind: "local", ID: "thread"}, Actor: kernel.ActorRef{TenantID: "tenant", ActorID: "actor"}, Revision: 1, CreatedAt: now, UpdatedAt: now}

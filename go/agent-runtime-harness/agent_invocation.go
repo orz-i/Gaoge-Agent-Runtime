@@ -176,8 +176,8 @@ func (runner *Runner) startNextInvocationAttempt(
 	nextAttempt := invocation.Attempt + 1
 	nextRef := invocationExecutionRefID(invocation.ID, nextAttempt)
 	// The Host CAS chooses one immutable Attempt. Native execution admission
-	// follows that choice; legacy external ledgers retain their original CAS.
-	ctx, err := runner.withAtomicRetryBudget(ctx, turn, invocation, nextRef)
+	// follows that choice and alone admits the native accounting generation.
+	ctx, err := runner.withNativeRetryBudget(ctx, turn, invocation, nextRef)
 	if err != nil {
 		return Snapshot{}, err
 	}

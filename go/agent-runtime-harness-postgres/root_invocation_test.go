@@ -198,3 +198,26 @@ func TestStoreRootMigrationHandlesMissingTableOrParentColumn(t *testing.T) {
 		})
 	}
 }
+
+func TestRetiredHostBudgetTableRefusesProfile(t *testing.T) {
+	_, db := newGenerationSQLStore(t)
+	if db.Migrator().HasTable("agent_harness_budgets") {
+		t.Fatal("fresh Host profile creates duplicate accounting table")
+	}
+	if err := db.Exec("CREATE TABLE agent_harness_budgets (id text PRIMARY KEY, revision integer, payload_json text)").Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Exec("INSERT INTO agent_harness_budgets VALUES ('original', 1, '{}')").Error; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := harnesspostgres.New(db); !errors.Is(err, harness.ErrConflict) {
+		t.Fatalf("old profile reopened: %v", err)
+	}
+	if err := harnesspostgres.Migrate(db); !errors.Is(err, harness.ErrConflict) {
+		t.Fatalf("old profile migrated: %v", err)
+	}
+	var n int64
+	if err := db.Table("agent_harness_budgets").Count(&n).Error; err != nil || n != 1 {
+		t.Fatalf("old ledger changed: count=%d err=%v", n, err)
+	}
+}

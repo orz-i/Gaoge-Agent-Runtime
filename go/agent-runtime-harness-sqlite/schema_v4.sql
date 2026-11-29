@@ -24,7 +24,6 @@ CREATE UNIQUE INDEX `uk_harness_invocation_root` ON `agent_harness_invocations`(
 CREATE UNIQUE INDEX `uk_harness_item_seq` ON `agent_harness_items`(`turn_id`,`seq`);
 CREATE UNIQUE INDEX `uk_harness_session_host` ON `agent_harness_sessions`(`host_thread_kind`,`host_thread_id`);
 CREATE UNIQUE INDEX `uk_harness_turn_host` ON `agent_harness_turns`(`session_id`,`host_turn_kind`,`host_turn_id`);
-CREATE TABLE `agent_harness_budgets` (`id` text,`revision` integer NOT NULL,`payload_json` text NOT NULL,PRIMARY KEY (`id`));
 CREATE TABLE `agent_harness_config_snapshots` (`id` text,`turn_id` text NOT NULL,`content_hash` text NOT NULL,`payload_json` text NOT NULL,`created_at` datetime NOT NULL,PRIMARY KEY (`id`));
 CREATE TABLE `agent_harness_context_artifacts` (`id` text,`scope_id` text NOT NULL,`generation` integer NOT NULL,`payload_json` text NOT NULL,PRIMARY KEY (`id`));
 CREATE TABLE `agent_harness_context_checkpoints` (`id` text,`scope_id` text NOT NULL,`generation` integer NOT NULL,`revision` integer NOT NULL,`static_fingerprint` text NOT NULL,`covered_through_source_id` text NOT NULL,`covered_path_hash` text NOT NULL,`source_aligned` numeric NOT NULL,`payload_json` text NOT NULL,PRIMARY KEY (`id`));

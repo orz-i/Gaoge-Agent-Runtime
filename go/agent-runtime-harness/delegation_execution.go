@@ -159,76 +159,27 @@ func (runner *Runner) admitDelegationChild(ctx context.Context, turn Turn, paren
 	if runner.budgets == nil {
 		return ErrInvalidRequest
 	}
-	coordinator := runner.budgets.coordinator()
+	if delegation.Remote || !delegation.NativeLocal && runner.nativeLocalDelegation(delegation) == nil {
+		// Opaque children have no native accounting contract. Neither a
+		// same-ID local snapshot nor a returned remote result can meter them.
+		if *config.SharedBudget != (budget.Limits{}) || childLimits != (budget.Limits{}) {
+			return budget.ErrUnmetered
+		}
+		return nil
+	}
 	ledger, err := runner.budgets.bindRun(ctx, parent.ExecutionRefID)
 	if err != nil {
 		return err
 	}
 	binding := budget.RunBudget{ParentRunID: parent.ExecutionRefID, Limits: childLimits}
-	if delegation.NativeLocal || runner.nativeLocalDelegation(delegation) != nil {
-		// Capacity preview only. Do not consume a child count, lifetime
-		// slot, or project a phantom registration before native Create.
-		if ledger.ID != turn.ID {
-			return budget.ErrLedgerConflict
-		}
-		draft := budget.LedgerMap{ledger.ID: ledger}
-		_, err = (budget.Coordinator{Store: draft}).RegisterRun(ctx, ledger.ID, delegation.ChildRunID, binding)
-		return err
+	// Capacity preview only. Kernel Create owns admission and terminal commit
+	// owns lifetime settlement; Host never repairs or releases reservations.
+	if ledger.ID != turn.ID {
+		return budget.ErrLedgerConflict
 	}
-	// Reconcile legacy/remote lifetime releases and uncreated reservations.
-	// A native local terminal Run must already have settled its own ledger.
-	// Waiting or merely cancelled requests retain lifetime capacity.
-	var finished []string
-	for id, binding := range ledger.Runs {
-		if ledger.FinishedRuns[id] {
-			continue
-		}
-		snapshot, loadErr := runner.runtime.Load(ctx, id)
-		if errors.Is(loadErr, kernel.ErrNotFound) {
-			// A registered child that was never created must not consume
-			// descendant capacity forever after its owner has terminated.
-			// Do not reclaim under a live/unknown parent: it may still be
-			// preparing the child in another process.
-			if binding.ParentRunID != "" {
-				owner, ownerErr := runner.runtime.Load(ctx, binding.ParentRunID)
-				if ownerErr == nil && terminalRuntimeStatus(owner.Run.Status) {
-					// Cancellation prevents a late StartRun from spending budget;
-					// reconciliation frees only lifetime capacity, not usage.
-					if _, cancelErr := coordinator.CancelRun(ctx, turn.ID, id); cancelErr != nil {
-						return cancelErr
-					}
-					finished = append(finished, id)
-				} else if ownerErr != nil && !errors.Is(ownerErr, kernel.ErrNotFound) {
-					return ownerErr
-				}
-			}
-			continue
-		}
-		if loadErr != nil {
-			return loadErr
-		}
-		if terminalRuntimeStatus(snapshot.Run.Status) {
-			// Native terminal commits already settle the lifetime in the
-			// same transaction. Missing accounting is not a repairable
-			// Host projection, nor permission to admit another descendant.
-			if runner.budgets.dependencies.Runtime != nil && snapshot.Run.Kind == "agent" {
-				return ErrExecutionOutcomeUnknown
-			}
-			finished = append(finished, id)
-		}
-	}
-	if len(finished) > 0 {
-		if _, err = coordinator.FinishRuns(ctx, turn.ID, finished...); err != nil {
-			return err
-		}
-	}
-	// Admission happens before child topology facts are appended so a hard
-	// descendant ceiling cannot leave a phantom relation or child Invocation.
-	ledger, err = coordinator.RegisterRun(ctx, turn.ID, delegation.ChildRunID, binding)
-	if err != nil {
-		return err
-	}
-	return projectBudgetItem(ctx, runner.store, runner.turnFeed, runner.clock, ledger)
+	draft := budget.LedgerMap{ledger.ID: budget.CloneLedger(ledger)}
+	_, err = (budget.Coordinator{Store: draft}).RegisterRun(ctx, ledger.ID, delegation.ChildRunID, binding)
+	return err
 }
 
 // prepareHandoffChild persists one exact Host-selected Child Attempt before

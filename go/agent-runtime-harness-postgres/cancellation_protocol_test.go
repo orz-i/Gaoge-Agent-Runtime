@@ -617,7 +617,7 @@ func TestCancellationProtocolFrozenStartedBeforeInvocationIsNoDispatch(t *testin
 	for _, backend := range generationBackends {
 		for _, entry := range []string{"subtask", "root"} {
 			t.Run(backend+"/"+entry, func(t *testing.T) {
-				cut := &protocolCut{phase: "intent-ack-loss"}
+				cut := &protocolCut{phase: "creation-ack-loss"}
 				f := newProtocolFixture(t, backend, cut)
 				cut.stopInvocation = true
 				if _, err := f.r.Delegate(t.Context(), f.started.Turn.ID, harness.DelegateRequest{MemberID: "researcher", Goal: "frozen before Invocation"}); !errors.Is(err, errCancellationPhaseCut) || !cut.invocationHit {
@@ -645,6 +645,9 @@ func TestCancellationProtocolFrozenStartedBeforeInvocationIsNoDispatch(t *testin
 					}
 					_, err := f.r.CancelSubtask(t.Context(), f.started.Turn.ID, taskID, "stop pre-Invocation target")
 					return err
+				}
+				if _, err := f.runtime.Load(t.Context(), cut.runID); !errors.Is(err, kernel.ErrNotFound) {
+					t.Fatalf("pre-Invocation cut created native Run: %v", err)
 				}
 				cut.armed = true
 				if err := operate(); !errors.Is(err, errCancellationPhaseCut) {
@@ -958,7 +961,7 @@ func TestCancellationProtocolTerminalProjectionCompetesWithLateEffectClaim(t *te
 					t.Fatalf("terminal CAS ignored late Host claim: %v", err)
 				}
 				retained, err := store.GetInvocation(t.Context(), child.ID)
-				if err != nil || retained.Status != harness.InvocationAccepted || c.calls.Load() != 1 || !harness.ActiveCancellationFence(protocolItems(t, store, started.Turn.ID)) {
+				if err != nil || retained.Status != child.Status || retained.Revision != child.Revision || retained.ExecutionRefID != child.ExecutionRefID || c.calls.Load() != 1 || !harness.ActiveCancellationFence(protocolItems(t, store, started.Turn.ID)) {
 					t.Fatalf("terminal observation signed unknown Host cleanup: %+v %v", retained, err)
 				}
 			})

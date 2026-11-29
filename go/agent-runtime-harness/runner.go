@@ -670,7 +670,7 @@ func NewRunner(dependencies Dependencies) (*Runner, error) {
 			return nil, ErrInvalidRequest
 		}
 	}
-	if dependencies.Budget != nil && dependencies.Budget.dependencies.Runtime != nil {
+	if dependencies.Budget != nil {
 		if dependencies.Budget.dependencies.Runtime != dependencies.Runtime ||
 			(dependencies.Cancellation != nil && dependencies.Cancellation != dependencies.Runtime) {
 			return nil, ErrInvalidRequest
@@ -819,14 +819,7 @@ func (runner *Runner) persistStartEnvelope(
 		(fresh && (created.Status != TurnAccepted || created.Revision != turn.Revision)) {
 		return Turn{}, false, ErrConflict
 	}
-	if config.SharedBudget == nil {
-		return created, fresh, nil
-	}
-	ledger, err := runner.budgets.coordinator().Ensure(ctx, turn.ID, *config.SharedBudget)
-	if err != nil {
-		return created, fresh, err
-	}
-	return created, fresh, runner.budgets.project(ctx, ledger)
+	return created, fresh, nil
 }
 
 func (runner *Runner) attachContextCheckpoint(
@@ -1106,11 +1099,6 @@ func (runner *Runner) Cancel(ctx context.Context, turnID string, reason string) 
 	if cancelled, recognized, cancelErr := runner.cancelUndispatchedRoot(ctx, turn, invocation, reason); recognized {
 		settled = cancelErr == nil
 		return cancelled, cancelErr
-	}
-	if !runner.nativeBudget() {
-		if err = runner.cancelTurnBudget(ctx, turn, invocation.ExecutionRefID); err != nil {
-			return Snapshot{}, err
-		}
 	}
 	runtimeSnapshot, found, err := runner.cancelRuntimeRun(ctx, turn, invocation.ExecutionRefID, reason, &invocation)
 	if err != nil {

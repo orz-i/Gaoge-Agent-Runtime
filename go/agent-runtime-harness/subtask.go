@@ -324,15 +324,6 @@ func (runner *Runner) CancelSubtask(ctx context.Context, turnID, taskID, reason 
 	if err = runner.recordSubtaskItem(ctx, turn.ID, task); err != nil {
 		return Snapshot{}, err
 	}
-	if !runner.nativeBudget() {
-		if ledger, loadErr := runner.loadTurnBudget(ctx, turn); loadErr != nil {
-			return Snapshot{}, loadErr
-		} else if ledger != nil {
-			if _, err = runner.budgets.coordinator().CancelRun(ctx, turn.ID, task.RunID); err != nil {
-				return Snapshot{}, err
-			}
-		}
-	}
 	target, found, cancelErr := runner.cancelRuntimeRun(ctx, turn, task.RunID, reason, nil)
 	// Only conflicts from the TARGET cancellation itself can prove that no
 	// physical cancellation began. A later descendant-cleanup conflict may

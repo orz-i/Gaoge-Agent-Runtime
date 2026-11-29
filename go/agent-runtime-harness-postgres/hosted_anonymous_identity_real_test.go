@@ -9,6 +9,7 @@ import (
 
 	harness "github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-harness"
 	harnesspostgres "github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-harness-postgres"
+	postgresstore "github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-postgres"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/budget"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/model"
@@ -41,7 +42,7 @@ func TestRealPostgresAnonymousHostedTerminalStaysHeldAfterRestart(t *testing.T) 
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = sqlDB.Close() })
-	second, err := harnesspostgres.New(secondDB)
+	_, err = harnesspostgres.New(secondDB)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -87,11 +88,13 @@ func TestRealPostgresAnonymousHostedTerminalStaysHeldAfterRestart(t *testing.T) 
 	// execution adapter. The native Agent dispatch boundary is separately
 	// covered by RejectedHostedReceiptPreservesOriginalQuota.
 	ctx := t.Context()
-	coordinator := budget.Coordinator{Store: first}
-	if _, err = coordinator.Ensure(ctx, turnID, *config.SharedBudget); err != nil {
+	if err := postgresstore.Migrate(db); err != nil {
 		t.Fatal(err)
 	}
-	ledger, err := coordinator.RegisterRun(ctx, turnID, runID, budget.RunBudget{})
+	firstLedger, secondLedger := postgresstore.NewKernelStore(db), postgresstore.NewKernelStore(secondDB)
+	coordinator := budget.Coordinator{Store: firstLedger}
+	admitSQLBudgetFixture(t, firstLedger, turnID, runID, *config.SharedBudget)
+	ledger, err := firstLedger.LoadBudget(ctx, turnID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -117,7 +120,7 @@ func TestRealPostgresAnonymousHostedTerminalStaysHeldAfterRestart(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = first.SaveBudget(ctx, mutation.Next(), ledger.Revision); err != nil {
+	if err = firstLedger.SaveBudget(ctx, mutation.Next(), ledger.Revision); err != nil {
 		t.Fatal(err)
 	}
 	_, err = coordinator.SettleModel(ctx, turnID, request, model.Response{
@@ -134,7 +137,7 @@ func TestRealPostgresAnonymousHostedTerminalStaysHeldAfterRestart(t *testing.T) 
 		t.Fatal(err)
 	}
 
-	prior, err := second.LoadBudget(t.Context(), turnID)
+	prior, err := secondLedger.LoadBudget(t.Context(), turnID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -156,7 +159,7 @@ func TestRealPostgresAnonymousHostedTerminalStaysHeldAfterRestart(t *testing.T) 
 		t.Fatalf("restart admitted unknown provider effects: %v", err)
 	}
 
-	after, err := first.LoadBudget(t.Context(), turnID)
+	after, err := firstLedger.LoadBudget(t.Context(), turnID)
 	if err != nil || after.View("").Usage.HostedToolCalls != 0 ||
 		after.View("").Reserved.HostedToolCalls != 2 || !after.View("").UnknownUsage {
 		t.Fatalf("restart did not preserve unknown native budget: view=%+v err=%v", after.View(""), err)

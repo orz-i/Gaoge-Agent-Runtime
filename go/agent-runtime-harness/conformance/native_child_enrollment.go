@@ -141,7 +141,7 @@ func nativeChildEnrollment(t *testing.T, factory func(*testing.T) NativeAuthorit
 				return model.Response{ToolCalls: []tools.Call{{ID: "delegate", ToolKey: harness.DelegationToolKey, Arguments: json.RawMessage(`{"memberID":"child","goal":"finish"}`)}}}, nil
 			}}
 			host := f.Host
-			cut := &childReturnCut{Store: f.Host, LedgerStore: f.Host.(budget.LedgerStore), cut: mode == "host-return-cut", beforeInvocation: mode == "pre-invocation-cut"}
+			cut := &childReturnCut{Store: f.Host, LedgerStore: f.Kernel.(budget.LedgerStore), cut: mode == "host-return-cut", beforeInvocation: mode == "pre-invocation-cut"}
 			if cut.cut || cut.beforeInvocation {
 				host = cut
 			}

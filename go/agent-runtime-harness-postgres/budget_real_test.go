@@ -8,8 +8,9 @@ import (
 	"sync"
 	"testing"
 
-	harnesspostgres "github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-harness-postgres"
+	postgresstore "github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-postgres"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/budget"
+	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 )
@@ -20,13 +21,10 @@ func TestRealPostgresSharedBudgetRaceAndRestart(t *testing.T) {
 		t.Skip("TEST_POSTGRES_DSN is not configured")
 	}
 	db, isolatedDSN := openIsolatedHarnessPostgres(t, dsn)
-	if err := harnesspostgres.Migrate(db); err != nil {
+	if err := postgresstore.Migrate(db); err != nil {
 		t.Fatal(err)
 	}
-	first, err := harnesspostgres.New(db)
-	if err != nil {
-		t.Fatal(err)
-	}
+	first := postgresstore.NewKernelStore(db)
 	secondDB, err := gorm.Open(postgres.Open(isolatedDSN), realHarnessPostgresTestConfig())
 	if err != nil {
 		t.Fatal(err)
@@ -36,17 +34,8 @@ func TestRealPostgresSharedBudgetRaceAndRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = sqlDB.Close() })
-	second, err := harnesspostgres.New(secondDB)
-	if err != nil {
-		t.Fatal(err)
-	}
-	c := budget.Coordinator{Store: first}
-	if _, err = c.Ensure(t.Context(), "turn-budget", budget.Limits{MaxTotalTokens: 400, MaxLLMCalls: 8}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err = c.RegisterRun(t.Context(), "turn-budget", "root", budget.RunBudget{}); err != nil {
-		t.Fatal(err)
-	}
+	second := postgresstore.NewKernelStore(secondDB)
+	admitSQLBudgetFixture(t, first, "turn-budget", "root", budget.Limits{MaxTotalTokens: 400, MaxLLMCalls: 8})
 	results := make(chan error, 32)
 	var group sync.WaitGroup
 	for index := range 32 {
@@ -105,12 +94,7 @@ func testRealDescendantLifetimeAdmission(t *testing.T, first, second budget.Ledg
 	t.Helper()
 	c := budget.Coordinator{Store: first}
 	const scope = "descendant-lifetimes"
-	if _, err := c.Ensure(t.Context(), scope, budget.Limits{MaxConcurrentDescendants: 3}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := c.RegisterRun(t.Context(), scope, "root", budget.RunBudget{}); err != nil {
-		t.Fatal(err)
-	}
+	admitSQLBudgetFixture(t, first, scope, "descendant-root", budget.Limits{MaxConcurrentDescendants: 3})
 	results := make(chan error, 32)
 	var group sync.WaitGroup
 	for i := range 32 {
@@ -119,7 +103,7 @@ func testRealDescendantLifetimeAdmission(t *testing.T, first, second budget.Ledg
 			if i%2 == 1 {
 				coordinator.Store = second
 			}
-			_, err := coordinator.RegisterRun(t.Context(), scope, fmt.Sprint("child-", i), budget.RunBudget{ParentRunID: "root"})
+			_, err := coordinator.RegisterRun(t.Context(), scope, fmt.Sprint("child-", i), budget.RunBudget{ParentRunID: "descendant-root"})
 			results <- err
 		})
 	}
@@ -139,7 +123,7 @@ func testRealDescendantLifetimeAdmission(t *testing.T, first, second budget.Ledg
 	}
 	restarted := budget.Coordinator{Store: second}
 	for id := range ledger.Runs {
-		if id == "root" {
+		if id == "descendant-root" {
 			continue
 		}
 		if _, err = restarted.FinishRuns(t.Context(), scope, id); err != nil {
@@ -147,7 +131,7 @@ func testRealDescendantLifetimeAdmission(t *testing.T, first, second budget.Ledg
 		}
 		break
 	}
-	ledger, err = c.RegisterRun(t.Context(), scope, "replacement", budget.RunBudget{ParentRunID: "root"})
+	ledger, err = c.RegisterRun(t.Context(), scope, "replacement", budget.RunBudget{ParentRunID: "descendant-root"})
 	if err != nil || ledger.View("").UnfinishedDescendants != 3 || ledger.View("").Usage.ChildRuns != 4 {
 		t.Fatalf("recovered=%+v err=%v", ledger.View(""), err)
 	}
@@ -162,13 +146,10 @@ func TestRealPostgresProvenUnsentModelDispatchRequeueAcrossWorkers(t *testing.T)
 		t.Skip("TEST_POSTGRES_DSN is not configured")
 	}
 	db, isolatedDSN := openIsolatedHarnessPostgres(t, dsn)
-	if err := harnesspostgres.Migrate(db); err != nil {
+	if err := postgresstore.Migrate(db); err != nil {
 		t.Fatal(err)
 	}
-	first, err := harnesspostgres.New(db)
-	if err != nil {
-		t.Fatal(err)
-	}
+	first := postgresstore.NewKernelStore(db)
 	secondDB, err := gorm.Open(postgres.Open(isolatedDSN), realHarnessPostgresTestConfig())
 	if err != nil {
 		t.Fatal(err)
@@ -178,22 +159,14 @@ func TestRealPostgresProvenUnsentModelDispatchRequeueAcrossWorkers(t *testing.T)
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = sqlDB.Close() })
-	second, err := harnesspostgres.New(secondDB)
-	if err != nil {
-		t.Fatal(err)
-	}
+	second := postgresstore.NewKernelStore(secondDB)
 
 	const scope = "turn-unsent-requeue"
 	const runID = "agent-unsent-requeue"
 	const invocationID = "model:invocation-unsent-requeue"
 	a := budget.Coordinator{Store: first}
 	b := budget.Coordinator{Store: second}
-	if _, err = a.Ensure(t.Context(), scope, budget.Limits{MaxLLMCalls: 1, MaxConcurrentRuns: 1}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err = a.RegisterRun(t.Context(), scope, runID, budget.RunBudget{}); err != nil {
-		t.Fatal(err)
-	}
+	admitSQLBudgetFixture(t, first, scope, runID, budget.Limits{MaxLLMCalls: 1, MaxConcurrentRuns: 1})
 	request := budget.Reservation{ID: invocationID, RunID: runID, RequestHash: "frozen-request-hash", Requested: budget.Usage{LLMCalls: 1}}
 	if _, err = a.Reserve(t.Context(), scope, request, true); err != nil {
 		t.Fatal(err)
@@ -228,5 +201,22 @@ func TestRealPostgresProvenUnsentModelDispatchRequeueAcrossWorkers(t *testing.T)
 	settled, err := b.Settle(t.Context(), scope, invocationID, budget.Usage{LLMCalls: 1}, []byte(`{"content":"ok"}`))
 	if err != nil || settled.View("").Usage.LLMCalls != 1 || settled.View("").Reserved.LLMCalls != 0 || settled.View("").UnknownUsage {
 		t.Fatalf("recovered invocation not charged exactly once: ledger=%+v err=%v", settled, err)
+	}
+}
+
+func admitSQLBudgetFixture(t *testing.T, ledgers budget.LedgerStore, scope, runID string, limits budget.Limits) {
+	t.Helper()
+	store, ok := ledgers.(kernel.Store)
+	if !ok {
+		t.Fatal("fixture must use the original native Kernel Store")
+	}
+	rt, err := kernel.New(kernel.Dependencies{Store: store})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = rt.Create(t.Context(), kernel.CreateRequest{ID: runID, Kind: "test", Goal: "native ledger fixture",
+		Actor: kernel.ActorRef{TenantID: "test", ActorID: "owner"}, Thread: kernel.ThreadRef{Kind: "test", ID: scope}, State: []byte(`{}`),
+		Budget: &budget.RunEnrollment{ScopeID: scope, Limits: limits}}); err != nil {
+		t.Fatal(err)
 	}
 }

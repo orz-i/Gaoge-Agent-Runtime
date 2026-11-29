@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"math"
-	"reflect"
 	"sync"
 
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/agent"
@@ -17,8 +16,10 @@ import (
 type BudgetAuthorityDependencies struct {
 	// Runtime selects its exact native ledger. Store remains the Host
 	// selection and product projection source, not the accounting writer.
-	Runtime   *kernel.Runtime
-	Store     Store
+	Runtime *kernel.Runtime
+	Store   Store
+	// Ledgers, when supplied, must be this Runtime's exact original store.
+	// It cannot select independent accounting for a native Agent.
 	Ledgers   budget.LedgerStore
 	Relations ContextRunRelationSource
 	Meter     model.TokenAdmissionPlanner
@@ -37,73 +38,36 @@ type BudgetAuthority struct {
 }
 
 func NewBudgetAuthority(dependencies BudgetAuthorityDependencies) (*BudgetAuthority, error) {
-	if dependencies.Runtime != nil {
-		if dependencies.Ledgers != nil && !dependencies.Runtime.UsesLedgerStore(dependencies.Ledgers) {
-			return nil, ErrInvalidRequest
-		}
-		dependencies.Ledgers = dependencies.Runtime.BudgetStore()
-	} else if dependencies.Ledgers == nil {
-		dependencies.Ledgers, _ = dependencies.Store.(budget.LedgerStore)
-	}
-	if dependencies.Store == nil || dependencies.Ledgers == nil || dependencies.Clock == nil {
+	if dependencies.Runtime == nil || dependencies.Store == nil || dependencies.Clock == nil ||
+		dependencies.Runtime.BudgetStore() == nil ||
+		dependencies.Ledgers != nil && !dependencies.Runtime.UsesLedgerStore(dependencies.Ledgers) {
 		return nil, ErrInvalidRequest
 	}
+	dependencies.Ledgers = dependencies.Runtime.BudgetStore()
 	return &BudgetAuthority{dependencies: dependencies}, nil
 }
 
-// loadLedger refuses to create a second accounting history when an existing
-// Turn was admitted by the other composition.
-// Same-table PostgreSQL installations may observe the identical record
-// through both connections; a concurrent revision change may be retried.
+// Host projections read only the exact Runtime ledger, never a Host copy.
 func (authority *BudgetAuthority) loadLedger(ctx context.Context, id string) (budget.Ledger, error) {
-	d := authority.dependencies
-	var other budget.LedgerStore
-	if d.Runtime != nil {
-		other, _ = d.Store.(budget.LedgerStore)
-		if d.Runtime.UsesLedgerStore(other) {
-			other = nil
-		}
-	}
-	if other == nil {
-		return d.Ledgers.LoadBudget(ctx, id)
-	}
-	for range 4 {
-		legacy, e := other.LoadBudget(ctx, id)
-		if errors.Is(e, budget.ErrLedgerNotFound) {
-			return d.Ledgers.LoadBudget(ctx, id)
-		}
-		if e != nil {
-			return budget.Ledger{}, e
-		}
-		current, e := d.Ledgers.LoadBudget(ctx, id)
-		if errors.Is(e, budget.ErrLedgerNotFound) {
-			return budget.Ledger{}, ErrExecutionOutcomeUnknown
-		}
-		if e != nil {
-			return budget.Ledger{}, e
-		}
-		if reflect.DeepEqual(legacy, current) {
-			return current, nil
-		}
-	}
-	return budget.Ledger{}, ErrExecutionOutcomeUnknown
+	return authority.dependencies.Ledgers.LoadBudget(ctx, id)
 }
 
-func (authority *BudgetAuthority) coordinator() budget.Coordinator {
-	return budget.Coordinator{Store: authority.dependencies.Ledgers}
-}
-
-// AdmitRemote admits the child count but forbids a remote execution from
-// bypassing token limits when the protocol has no enforceable usage contract.
+// AdmitRemote is a read-only check. An opaque execution cannot enforce shared
+// hard limits or establish authoritative usage, ancestry or lifetime release.
 func (authority *BudgetAuthority) AdmitRemote(ctx context.Context, runID string) error {
-	ledger, err := authority.bindRun(ctx, runID)
-	if err != nil || ledger.ID == "" {
+	scope, err := authority.resolveScope(ctx, runID)
+	if err != nil || scope.LedgerID == "" {
 		return err
 	}
-	if ledger.HasRunTokenLimits(runID) {
+	if scope.Limits != (budget.Limits{}) {
 		return budget.ErrUnmetered
 	}
-	return authority.project(ctx, ledger)
+	for _, run := range scope.Runs {
+		if run.Binding.Limits != (budget.Limits{}) {
+			return budget.ErrUnmetered
+		}
+	}
+	return nil
 }
 
 func (authority *BudgetAuthority) resolveScope(ctx context.Context, runID string) (agent.BoundedBudgetScope, error) {
@@ -124,37 +88,35 @@ func (authority *BudgetAuthority) resolveScope(ctx context.Context, runID string
 	if err != nil && !errors.Is(err, budget.ErrLedgerNotFound) {
 		return scope, err
 	}
-	if d.Runtime != nil {
-		inv, e := verifiedRunInvocation(ctx, d.Store, runID)
-		if e != nil && !errors.Is(e, ErrNotFound) {
-			return scope, e
+	inv, e := verifiedRunInvocation(ctx, d.Store, runID)
+	if e != nil && !errors.Is(e, ErrNotFound) {
+		return scope, e
+	}
+	if e == nil {
+		if inv.TurnID != turn.ID {
+			return scope, ErrConflict
 		}
-		if e == nil {
-			if inv.TurnID != turn.ID {
+		if inv.ParentItemID != "" && isHandoffDelegationInvocation(inv) {
+			frozen, parent, e := readOriginalHandoffParent(ctx, d.Store, d.Relations, inv, true)
+			if e != nil || d.Relations == nil {
+				return scope, errors.Join(ErrConflict, e)
+			}
+			binding := budget.RunBudget{ParentRunID: parent.ExecutionRefID, Limits: delegationBudgetLimits(frozen)}
+			if old, ok := existing.Runs[runID]; ok && old != binding {
+				return scope, budget.ErrLedgerConflict
+			}
+			scope.Runs = []agent.BoundedBudgetRunBinding{{RunID: runID, Binding: binding}}
+			return scope, nil
+		}
+		if inv.ParentItemID == "" && inv.Attempt > 1 {
+			if inv.Status != InvocationAccepted {
 				return scope, ErrConflict
 			}
-			if inv.ParentItemID != "" && isHandoffDelegationInvocation(inv) {
-				frozen, parent, e := readOriginalHandoffParent(ctx, d.Store, d.Relations, inv, true)
-				if e != nil || d.Relations == nil {
-					return scope, errors.Join(ErrConflict, e)
-				}
-				binding := budget.RunBudget{ParentRunID: parent.ExecutionRefID, Limits: delegationBudgetLimits(frozen)}
-				if old, ok := existing.Runs[runID]; ok && old != binding {
-					return scope, budget.ErrLedgerConflict
-				}
-				scope.Runs = []agent.BoundedBudgetRunBinding{{RunID: runID, Binding: binding}}
-				return scope, nil
+			selection, e := nativeRetrySelection(ctx, d.Store, inv)
+			if e != nil {
+				return scope, e
 			}
-			if inv.ParentItemID == "" && inv.Attempt > 1 {
-				if inv.Status != InvocationAccepted {
-					return scope, ErrConflict
-				}
-				selection, e := nativeRetrySelection(ctx, d.Store, inv)
-				if e != nil {
-					return scope, e
-				}
-				scope.Retry = budget.RootRetryGrant{InvocationID: inv.ID, OriginalRunID: selection.Previous.ExecutionRefID, Attempt: inv.Attempt, Active: true}
-			}
+			scope.Retry = budget.RootRetryGrant{InvocationID: inv.ID, OriginalRunID: selection.Previous.ExecutionRefID, Attempt: inv.Attempt, Active: true}
 		}
 	}
 	seen := map[string]bool{}
@@ -188,41 +150,11 @@ func (authority *BudgetAuthority) resolveScope(ctx context.Context, runID string
 }
 
 func (authority *BudgetAuthority) bindRun(ctx context.Context, runID string) (budget.Ledger, error) {
-	// Existing local native Runs cannot be registered or rebound by a Host.
-	if rt := authority.dependencies.Runtime; rt != nil {
-		snap, err := rt.Load(ctx, runID)
-		if err == nil && snap.Run.Kind == "agent" {
-			return kernel.LoadRunBudget(ctx, authority.dependencies.Ledgers, snap.Run)
-		}
-		if err != nil && !errors.Is(err, kernel.ErrNotFound) {
-			return budget.Ledger{}, err
-		}
-	}
-	scope, err := authority.resolveScope(ctx, runID)
-	if err != nil || scope.LedgerID == "" {
+	snap, err := authority.dependencies.Runtime.Load(ctx, runID)
+	if err != nil {
 		return budget.Ledger{}, err
 	}
-	coordinator := authority.coordinator()
-	ledger, err := coordinator.Ensure(ctx, scope.LedgerID, scope.Limits)
-	if err != nil {
-		return ledger, err
-	}
-	for _, run := range scope.Runs {
-		if original, exists := ledger.Runs[run.RunID]; exists {
-			if original != run.Binding {
-				return ledger, budget.ErrLedgerConflict
-			}
-			continue
-		}
-		ledger, err = coordinator.RegisterRun(ctx, ledger.ID, run.RunID, run.Binding)
-		if err != nil {
-			return ledger, err
-		}
-	}
-	if _, exists := ledger.Runs[runID]; !exists {
-		return ledger, ErrConflict
-	}
-	return ledger, nil
+	return kernel.LoadRunBudget(ctx, authority.dependencies.Ledgers, snap.Run)
 }
 
 // previewModelReservation computes all Tool visibility restrictions against the

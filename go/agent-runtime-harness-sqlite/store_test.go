@@ -97,15 +97,9 @@ func TestContextCheckpointAndArtifactsReopenAtomically(t *testing.T) {
 }
 
 func TestBudgetReplaysOriginalSettlementAfterReopen(t *testing.T) {
-	path, host := newHost(t)
+	path, host := newBudgetKernel(t, budget.Limits{MaxLLMCalls: 1, MaxTotalTokens: 10})
 	ctx := t.Context()
 	c := budget.Coordinator{Store: host}
-	if _, err := c.Ensure(ctx, "turn", budget.Limits{MaxLLMCalls: 1, MaxTotalTokens: 10}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := c.RegisterRun(ctx, "turn", "run", budget.RunBudget{}); err != nil {
-		t.Fatal(err)
-	}
 	usage := budget.Usage{LLMCalls: 1, InputTokens: 3, OutputTokens: 2, TotalTokens: 5}
 	r := budget.Reservation{ID: "charge", RunID: "run", RequestHash: "original", Requested: usage}
 	if _, err := c.Reserve(ctx, "turn", r, true); err != nil {
@@ -117,7 +111,7 @@ func TestBudgetReplaysOriginalSettlementAfterReopen(t *testing.T) {
 	if err := host.Close(); err != nil {
 		t.Fatal(err)
 	}
-	host = reopenHost(t, path)
+	host = reopenBudgetKernel(t, path)
 	c.Store = host
 	if _, err := c.Release(ctx, "turn", r.ID); !errors.Is(err, budget.ErrLedgerConflict) {
 		t.Fatalf("released dispatched call: %v", err)
@@ -129,7 +123,7 @@ func TestBudgetReplaysOriginalSettlementAfterReopen(t *testing.T) {
 	if err := host.Close(); err != nil {
 		t.Fatal(err)
 	}
-	host = reopenHost(t, path)
+	host = reopenBudgetKernel(t, path)
 	c.Store = host
 	if _, err := c.Settle(ctx, "turn", r.ID, usage, receipt); err != nil {
 		t.Fatalf("identical receipt: %v", err)

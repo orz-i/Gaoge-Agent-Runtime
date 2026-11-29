@@ -64,7 +64,6 @@ func (m *generationModel) Generate(_ context.Context, req model.Request) (model.
 
 type generationStore interface {
 	harness.Store
-	budget.LedgerStore
 }
 type generationClock struct{}
 

@@ -2,6 +2,7 @@ package harness
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"sync"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/budget"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
+	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/memory"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/model"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/tools"
 )
@@ -18,9 +20,19 @@ type hostedBudgetClock struct{}
 
 func (hostedBudgetClock) Now() time.Time { return time.Now() }
 
-func hostedBudgetFixture(t *testing.T, limits budget.Limits) (*MemoryStore, *BudgetAuthority, model.Request) {
+// Ledger reducer tests use the original Runtime store, never Host accounting.
+type hostedBudgetStore struct {
+	*MemoryStore
+	budget.LedgerStore
+}
+
+func hostedBudgetFixture(t *testing.T, limits budget.Limits) (*hostedBudgetStore, *BudgetAuthority, model.Request) {
 	t.Helper()
-	store := NewMemoryStore()
+	runtime, err := kernel.New(kernel.Dependencies{Store: memory.NewStore()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := &hostedBudgetStore{MemoryStore: NewMemoryStore(), LedgerStore: runtime.BudgetStore()}
 	now := time.Now().UTC()
 	config, err := SealConfigSnapshot("hosted-budget-turn", ConfigSnapshot{SharedBudget: &limits}, now)
 	if err != nil {
@@ -35,7 +47,7 @@ func hostedBudgetFixture(t *testing.T, limits budget.Limits) (*MemoryStore, *Bud
 	if _, _, err = store.CreateInvocation(t.Context(), Invocation{ID: "hosted-invocation", TurnID: config.TurnID, ExecutionRefID: "hosted-run", Status: InvocationRunning, Revision: 1, Attempt: 1, CreatedAt: now, UpdatedAt: now}); err != nil {
 		t.Fatal(err)
 	}
-	shared, err := NewBudgetAuthority(BudgetAuthorityDependencies{Store: store, Clock: hostedBudgetClock{}})
+	shared, err := NewBudgetAuthority(BudgetAuthorityDependencies{Runtime: runtime, Store: store, Clock: hostedBudgetClock{}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -49,6 +61,9 @@ func bindHostedBudgetAuthority(t testing.TB, runtime *kernel.Runtime, authority 
 	dependencies := authority.dependencies
 	dependencies.Runtime = runtime
 	dependencies.Ledgers = nil
+	if store, ok := dependencies.Store.(*hostedBudgetStore); ok {
+		store.LedgerStore = runtime.BudgetStore()
+	}
 	if len(meter) != 0 {
 		dependencies.Meter = meter[0]
 	}
@@ -62,6 +77,9 @@ func bindHostedBudgetAuthority(t testing.TB, runtime *kernel.Runtime, authority 
 // admitModelLedgerFixture creates only the original persisted dispatch fact.
 // It is a ledger-reducer fixture, not a Provider dispatch path.
 func admitModelLedgerFixture(ctx context.Context, shared *BudgetAuthority, original model.Request) (model.Request, error) {
+	if err := admitBudgetFixtureRun(ctx, shared, original.RunID); err != nil {
+		return model.Request{}, err
+	}
 	ledger, err := shared.bindRun(ctx, original.RunID)
 	if err != nil {
 		return model.Request{}, err
@@ -87,13 +105,54 @@ func settleModelLedgerFixture(ctx context.Context, shared *BudgetAuthority, phys
 	if err != nil {
 		return model.Response{}, err
 	}
-	saved, err := shared.coordinator().SettleModel(ctx, ledger.ID, physical, receipt, callErr)
+	coordinator := budget.Coordinator{Store: shared.dependencies.Runtime.BudgetStore()}
+	saved, err := coordinator.SettleModel(ctx, ledger.ID, physical, receipt, callErr)
 	if err != nil {
-		_, suspendErr := shared.coordinator().Suspend(ctx, ledger.ID, "model:"+physical.InvocationID)
+		_, suspendErr := coordinator.Suspend(ctx, ledger.ID, "model:"+physical.InvocationID)
 		return model.Response{}, errors.Join(callErr, err, suspendErr)
 	}
 	result, err := budget.DecodeModelReceipt(saved.Reservations["model:"+physical.InvocationID])
 	return result, errors.Join(callErr, err)
+}
+
+// Admission goes through real Kernel creation; only Model reducer facts are
+// constructed directly by the pure receipt tests above.
+func admitBudgetFixtureRun(ctx context.Context, shared *BudgetAuthority, runID string) error {
+	rt := shared.dependencies.Runtime
+	if _, err := rt.Load(ctx, runID); !errors.Is(err, kernel.ErrNotFound) {
+		return err
+	}
+	scope, err := shared.resolveScope(ctx, runID)
+	if err != nil {
+		return err
+	}
+	var binding budget.RunBudget
+	for _, run := range scope.Runs {
+		if run.RunID == runID {
+			binding = run.Binding
+		}
+	}
+	_, err = rt.Create(ctx, kernel.CreateRequest{ID: runID, Kind: "test", Goal: "ledger fixture",
+		Actor: kernel.ActorRef{TenantID: "test", ActorID: "actor"}, Thread: kernel.ThreadRef{Kind: "test", ID: "thread"},
+		State: json.RawMessage(`{}`), Budget: &budget.RunEnrollment{ScopeID: scope.LedgerID, Limits: scope.Limits, Binding: binding}})
+	if errors.Is(err, kernel.ErrAlreadyExists) {
+		_, err = shared.bindRun(ctx, runID)
+	}
+	return err
+}
+
+func createBudgetChildFixture(ctx context.Context, shared *BudgetAuthority, id, parentID string, limits budget.Limits) (kernel.Snapshot, error) {
+	parent, err := shared.dependencies.Runtime.Load(ctx, parentID)
+	if err != nil {
+		return kernel.Snapshot{}, err
+	}
+	ledger, err := shared.loadLedger(ctx, parent.Run.BudgetScopeID)
+	if err != nil {
+		return kernel.Snapshot{}, err
+	}
+	return shared.dependencies.Runtime.Create(ctx, kernel.CreateRequest{ID: id, Kind: "test", Goal: "child fixture",
+		LogicalParentRunID: parentID, Actor: parent.Run.Actor, Thread: parent.Run.Thread, State: json.RawMessage(`{}`),
+		Budget: &budget.RunEnrollment{ScopeID: ledger.ID, Limits: ledger.Limits, Binding: budget.RunBudget{ParentRunID: parentID, Limits: limits}}})
 }
 
 func TestHostedBudgetExhaustionStillAllowsFinalModelResponse(t *testing.T) {
@@ -194,7 +253,7 @@ func TestHostedBudgetUnknownReceiptHoldsQuotaAcrossRestart(t *testing.T) {
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatal(err)
 	}
-	restarted, err := NewBudgetAuthority(BudgetAuthorityDependencies{Store: store, Clock: hostedBudgetClock{}})
+	restarted, err := NewBudgetAuthority(BudgetAuthorityDependencies{Runtime: shared.dependencies.Runtime, Store: store, Clock: hostedBudgetClock{}})
 	if err != nil {
 		t.Fatal(err)
 	}

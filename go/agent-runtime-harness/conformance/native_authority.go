@@ -79,7 +79,7 @@ func nativeNegativeProjection(t *testing.T, factory func(*testing.T) NativeAutho
 			ctx := t.Context()
 			f := factory(t)
 			runs := f.Kernel.(nativeAuthorityKernelPorts)
-			host := &negativeProjectionCut{Store: f.Host, LedgerStore: f.Host.(budget.LedgerStore), phase: phase}
+			host := &negativeProjectionCut{Store: f.Host, LedgerStore: runs, phase: phase}
 			client := &nativeAuthorityModel{generate: func(model.Request) (model.Response, error) {
 				t.Fatal("negative creation decision dispatched a Model")
 				return model.Response{}, nil
@@ -103,7 +103,7 @@ func nativeNegativeProjection(t *testing.T, factory func(*testing.T) NativeAutho
 			if f.Reopen != nil {
 				k, h, _ := f.Reopen()
 				runs = k.(nativeAuthorityKernelPorts)
-				host.Store, host.LedgerStore = h, h.(budget.LedgerStore)
+				host.Store, host.LedgerStore = h, runs
 			}
 			options.Runtime, err = kernel.New(kernel.Dependencies{Store: runs})
 			if err != nil {
@@ -140,7 +140,7 @@ func nativeAuthorityRetrySelectionACK(t *testing.T, factory func(*testing.T) Nat
 			ctx := t.Context()
 			f := factory(t)
 			runs, raw := f.Kernel.(nativeAuthorityKernelPorts), f.Host
-			host := &nativeRetryLostACKStore{Store: raw, LedgerStore: raw.(budget.LedgerStore), failOnce: true}
+			host := &nativeRetryLostACKStore{Store: raw, LedgerStore: runs, failOnce: true}
 			writes := 0
 			client := &nativeAuthorityModel{generate: func(r model.Request) (model.Response, error) {
 				return model.Response{ToolCalls: []tools.Call{{ID: "call", ToolKey: "write", Arguments: json.RawMessage("{}")}}}, nil
@@ -215,7 +215,7 @@ func nativeAuthorityRetrySelectionACK(t *testing.T, factory func(*testing.T) Nat
 			if f.Reopen != nil {
 				k, h, _ := f.Reopen()
 				runs, raw = k.(nativeAuthorityKernelPorts), h
-				host.Store, host.LedgerStore = raw, raw.(budget.LedgerStore)
+				host.Store, host.LedgerStore = raw, runs
 				options.Runtime, e = kernel.New(kernel.Dependencies{Store: runs})
 				if e != nil {
 					t.Fatal(e)
@@ -252,13 +252,8 @@ func nativeAuthorityRetrySelectionACK(t *testing.T, factory func(*testing.T) Nat
 			if !ok || next.Attempt != want || e != nil || !l.RootRetries[next.ExecutionRefID].Active || l.RunCancelled(next.ExecutionRefID) || l.View("").Usage.LLMCalls != wantCalls || writes != 0 || len(client.requests) != wantCalls {
 				t.Fatalf("unexpected retry identity or effects: %+v ledger=%+v err=%v calls=%d", next, l, e, len(client.requests))
 			}
-			observed, e := raw.(budget.LedgerStore).LoadBudget(ctx, first.Turn.ID)
-			if f.SharedTable {
-				if e != nil || !reflect.DeepEqual(l, observed) {
-					t.Fatalf("different SQL accounting row: %v", e)
-				}
-			} else if !errors.Is(e, budget.ErrLedgerNotFound) {
-				t.Fatalf("Host still has execution ledger: %v", e)
+			if _, persists := raw.(budget.LedgerStore); persists {
+				t.Fatal("Host still exposes execution accounting persistence")
 			}
 		})
 	}

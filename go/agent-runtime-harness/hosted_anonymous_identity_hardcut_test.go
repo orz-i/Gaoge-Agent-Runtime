@@ -75,7 +75,7 @@ func TestAnonymousHostedTerminalDoesNotSettleModelOrReleaseNativeQuota(t *testin
 					t.Fatalf("mixed anonymous/identified response produced a partial hosted receipt: %s", id)
 				}
 			}
-			restarted, err := NewBudgetAuthority(BudgetAuthorityDependencies{Store: store, Clock: hostedBudgetClock{}})
+			restarted, err := NewBudgetAuthority(BudgetAuthorityDependencies{Runtime: shared.dependencies.Runtime, Store: store, Clock: hostedBudgetClock{}})
 			if err != nil {
 				t.Fatal(err)
 			}

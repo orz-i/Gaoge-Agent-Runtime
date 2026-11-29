@@ -235,7 +235,7 @@ func testManagedAgentSessionRecoveryAcrossProcessCrash(t *testing.T, dsn string,
 	}
 	if combined {
 		proof, ok := originalTransfer.SafePoint.AgentObligations()
-		ledger, e := store.LoadBudget(t.Context(), turnID)
+		ledger, e := postgresadapter.NewKernelStore(db).LoadBudget(t.Context(), turnID)
 		if !ok || e != nil || before.InputCursor != 1 || proof.InputCursor != 1 || proof.LedgerID != turnID ||
 			ledger.View("").Usage.LLMCalls != 1 || ledger.View("").Usage.ToolCalls != 1 ||
 			ledger.View("").Reserved != (budget.Usage{}) || !strings.Contains(requestMessages(frozen.Request), "first managed steering") {
@@ -341,7 +341,7 @@ func testManagedAgentSessionRecoveryAcrossProcessCrash(t *testing.T, dsn string,
 	// JSON log round trips omit empty optional slices; normalize both through
 	// the same public clone before comparing every request field.
 	if combined {
-		ledger, e := reopenedStore.LoadBudget(t.Context(), turnID)
+		ledger, e := postgresadapter.NewKernelStore(reopened).LoadBudget(t.Context(), turnID)
 		if e != nil || after.InputCursor != 2 || !ledger.FinishedRuns[runID] ||
 			ledger.View("").Usage.LLMCalls != 3 || ledger.View("").Usage.ToolCalls != 2 ||
 			ledger.View("").Reserved != (budget.Usage{}) || len(calls) != 3 || frozen.SamplingPlan == nil {

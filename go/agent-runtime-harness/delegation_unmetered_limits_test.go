@@ -2,6 +2,7 @@ package harness
 
 import (
 	"errors"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -29,6 +30,34 @@ func TestSharedBudgetRejectsUnmeteredLimits(t *testing.T) {
 				t.Fatalf("unmetered shared hard limit accepted: %v", err)
 			}
 		})
+	}
+}
+
+func TestOpaqueChildCannotEnrollOrReleaseUnknownNativeBudget(t *testing.T) {
+	for _, limits := range []budget.Limits{{MaxLLMCalls: 4}, {MaxToolCalls: 4}, {MaxTotalTokens: 1000}, {MaxChildRuns: 4}, {MaxConcurrentDescendants: 1}} {
+		for _, remote := range []bool{false, true} {
+			store, shared, request := hostedBudgetFixture(t, limits)
+			if err := admitBudgetFixtureRun(t.Context(), shared, request.RunID); err != nil {
+				t.Fatal(err)
+			}
+			turn, err := store.GetTurn(t.Context(), "hosted-budget-turn")
+			if err != nil {
+				t.Fatal(err)
+			}
+			before, err := shared.loadLedger(t.Context(), turn.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			runner := &Runner{store: store, runtime: shared.dependencies.Runtime, budgets: shared, clock: hostedBudgetClock{}}
+			child := handoff.Delegation{ID: "opaque", ChildRunID: "opaque-run", Remote: remote, Status: handoff.StatusQueued}
+			if err := runner.admitDelegationChild(t.Context(), turn, Invocation{ExecutionRefID: request.RunID}, child); !errors.Is(err, budget.ErrUnmetered) {
+				t.Fatalf("unmetered child admitted under %+v (remote=%t): %v", limits, remote, err)
+			}
+			after, err := shared.loadLedger(t.Context(), turn.ID)
+			if err != nil || !reflect.DeepEqual(before, after) {
+				t.Fatalf("opaque admission rewrote native facts: %v", err)
+			}
+		}
 	}
 }
 

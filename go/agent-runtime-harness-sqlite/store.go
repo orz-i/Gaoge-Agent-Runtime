@@ -14,7 +14,6 @@ import (
 	harness "github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-harness"
 	harnessdb "github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-harness-postgres"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-sqlite/profile"
-	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/budget"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
@@ -35,7 +34,6 @@ type TurnConfigProjection = harnessdb.TurnConfigProjection
 
 var (
 	_ harness.Store                   = (*Store)(nil)
-	_ budget.LedgerStore              = (*Store)(nil)
 	_ kernel.ManagedRecoveryHostStore = (*Store)(nil)
 )
 

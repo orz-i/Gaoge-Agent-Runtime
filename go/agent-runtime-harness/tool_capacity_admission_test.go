@@ -111,7 +111,7 @@ func TestHarnessToolCapacityWaitIsNotPhysicalDispatch(t *testing.T) {
 	if _, err = coord.Settle(ctx, ledgerID, "peer-slot", budget.Usage{}, json.RawMessage("{}")); err != nil {
 		t.Fatal(err)
 	}
-	restarted, err := NewBudgetAuthority(BudgetAuthorityDependencies{Store: store, Clock: hostedBudgetClock{}})
+	restarted, err := NewBudgetAuthority(BudgetAuthorityDependencies{Runtime: shared.dependencies.Runtime, Store: store, Clock: hostedBudgetClock{}})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -41,7 +41,7 @@ func TestHostedEmptyStatusWithIdentityKeepsQuotaUntilExplicitTerminal(t *testing
 		!view.UnknownUsage || !toolUsageFromLedger(ledger).Incomplete {
 		t.Fatalf("empty status was incorrectly paid or released: %+v", view)
 	}
-	restarted, err := NewBudgetAuthority(BudgetAuthorityDependencies{Store: store, Clock: hostedBudgetClock{}})
+	restarted, err := NewBudgetAuthority(BudgetAuthorityDependencies{Runtime: shared.dependencies.Runtime, Store: store, Clock: hostedBudgetClock{}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -114,7 +114,7 @@ func TestHostedAnonymousUnfinishedStatusKeepsDispatchedModelReservation(t *testi
 				!view.UnknownUsage || !toolUsageFromLedger(ledger).Incomplete {
 				t.Fatalf("unidentified effect silently refunded native quota: %+v", view)
 			}
-			restarted, err := NewBudgetAuthority(BudgetAuthorityDependencies{Store: store, Clock: hostedBudgetClock{}})
+			restarted, err := NewBudgetAuthority(BudgetAuthorityDependencies{Runtime: shared.dependencies.Runtime, Store: store, Clock: hostedBudgetClock{}})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -136,7 +136,7 @@ func TestHostedPauseReceiptsHoldAndReconcileAcrossRestart(t *testing.T) {
 		request.InvocationID = string(rune('a' + step))
 		if step == 1 {
 			var err error
-			shared, err = NewBudgetAuthority(BudgetAuthorityDependencies{Store: store, Clock: hostedBudgetClock{}})
+			shared, err = NewBudgetAuthority(BudgetAuthorityDependencies{Runtime: shared.dependencies.Runtime, Store: store, Clock: hostedBudgetClock{}})
 			if err != nil {
 				t.Fatal(err)
 			}

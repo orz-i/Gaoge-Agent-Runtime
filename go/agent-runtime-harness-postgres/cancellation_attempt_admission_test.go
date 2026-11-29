@@ -28,11 +28,7 @@ func (s *cancellationAdmissionCut) GetInvocation(ctx context.Context, id string)
 
 func generationRunnerForStore(t *testing.T, store generationStore, rt *kernel.Runtime, native *agent.Runner) *harness.Runner {
 	t.Helper()
-	shared, err := harness.NewBudgetAuthority(harness.BudgetAuthorityDependencies{Store: store, Ledgers: store, Clock: generationClock{}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	r, err := harness.NewRunner(harness.Dependencies{Runtime: rt, Agent: native, Store: store, Budget: shared, Clock: generationClock{}})
+	r, err := harness.NewRunner(harness.Dependencies{Runtime: rt, Agent: native, Store: store, Clock: generationClock{}})
 	if err != nil {
 		t.Fatal(err)
 	}
