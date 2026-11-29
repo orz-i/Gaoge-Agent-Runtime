@@ -416,7 +416,7 @@ func (s *KernelStore) Commit(ctx context.Context, id string, rev uint64, m kerne
 }
 
 func pgEffect(v models.KernelEffectRecord) kernel.Effect {
-	return kernel.Effect{ID: v.ID, RunID: v.RunID, Kind: v.Kind, Phase: kernel.EffectPhase(v.Phase), Input: json.RawMessage(v.InputJSON), Outcome: json.RawMessage(v.OutcomeJSON)}
+	return kernel.Effect{ID: v.ID, RunID: v.RunID, Kind: v.Kind, Phase: kernel.EffectPhase(v.Phase), Input: json.RawMessage(v.InputJSON), Outcome: append(json.RawMessage(nil), v.OutcomeJSON...)}
 }
 func (s *KernelStore) LoadEffect(ctx context.Context, id string) (kernel.Effect, error) {
 	var row models.KernelEffectRecord
