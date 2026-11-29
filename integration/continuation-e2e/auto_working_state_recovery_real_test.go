@@ -9,7 +9,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -33,7 +32,6 @@ const (
 
 var errAutoSummaryReturnedACK = errors.New("auto-summary fixture lost committed ACK after Store return")
 
-// This ordinary-mode fixture deliberately keeps ManagedRecovery disabled.
 // Each case has a separately logged warmup, one summary Provider call and the
 // original three-call invoice oracle. Neither Store nor the fixture ledger
 // deduplicates a business effect on behalf of the Agent.
@@ -52,16 +50,16 @@ func TestRealPostgresAutoWorkingStateAcrossProcessCrash(t *testing.T) {
 				t.Fatal(err)
 			}
 			files := t.TempDir()
-			warmup := newAutoSummarySession(t, db, files, "warmup", mode, false)
+			warmup := newAutoSummarySession(t, db, files, "warmup", mode)
 			if result, err := warmup.Prompt(t.Context(), "old", "Remember the invoice terms."); err != nil || result.Turn.Status != harness.TurnCompleted {
 				t.Fatalf("independent source warmup failed: status=%s error=%v", result.Turn.Status, err)
 			}
-			runAutoSummaryProcess(t, isolatedDSN, files, "start", mode, autoSummaryCrashExit, true)
+			runAutoSummaryProcess(t, isolatedDSN, files, "start", mode, autoSummaryCrashExit)
 			store, err := harnesspostgres.New(db)
 			if err != nil {
 				t.Fatal(err)
 			}
-			turnID, root := managedRecoveryRoot(t, store)
+			turnID, root := invoiceFixtureRoot(t, store)
 			before, err := postgresadapter.NewKernelStore(db).Load(t.Context(), root.ExecutionRefID)
 			if err != nil || before.Run.Status != kernel.RunStatusRunning {
 				t.Fatalf("original summary Run did not survive process exit: %+v error=%v", before.Run, err)
@@ -103,10 +101,7 @@ func TestRealPostgresAutoWorkingStateAcrossProcessCrash(t *testing.T) {
 				!strings.Contains(requestMessages(summaryRequest), "shipping_cents=700") {
 				t.Fatal("summary did not use the original frozen invocation and complete removed evidence")
 			}
-			if mode == autoSummaryContextACK {
-				runAutoSummaryProcess(t, isolatedDSN, files, "reject-mode", mode, 0, false)
-			}
-			runAutoSummaryProcess(t, isolatedDSN, files, "resume", mode, 0, true)
+			runAutoSummaryProcess(t, isolatedDSN, files, "resume", mode, 0)
 			after, err := postgresadapter.NewKernelStore(db).Load(t.Context(), root.ExecutionRefID)
 			if err != nil {
 				t.Fatal(err)
@@ -125,9 +120,9 @@ func TestRealPostgresAutoWorkingStateAcrossProcessCrash(t *testing.T) {
 	}
 }
 
-// Unlike the hard exits above, these faults let the complete original
-// Agent/Harness call return before a separate process resumes. This proves
-// ordinary returned-callback recovery, not takeover of an unreturned callback.
+// These failures lose a commit response and let Prompt return normally.
+// Kernel observes its own committed summary consumption before returning.
+// Host Context projection recovery happens on the next Resume.
 func TestRealPostgresAutoWorkingStateAfterReturnedACKLoss(t *testing.T) {
 	dsn := strings.TrimSpace(os.Getenv("TEST_POSTGRES_DSN"))
 	if dsn == "" {
@@ -143,23 +138,35 @@ func TestRealPostgresAutoWorkingStateAfterReturnedACKLoss(t *testing.T) {
 				t.Fatal(err)
 			}
 			files := t.TempDir()
-			warmup := newAutoSummarySession(t, db, files, "warmup", mode, false)
+			warmup := newAutoSummarySession(t, db, files, "warmup", mode)
 			if result, err := warmup.Prompt(t.Context(), "old", "Remember the invoice terms."); err != nil || result.Turn.Status != harness.TurnCompleted {
 				t.Fatalf("independent source warmup failed: status=%s error=%v", result.Turn.Status, err)
 			}
-			runAutoSummaryProcess(t, isolatedDSN, files, "start-returned", mode, autoSummaryCrashExit, false)
+			runAutoSummaryProcess(t, isolatedDSN, files, "start-returned", mode, autoSummaryCrashExit)
 			returned := autoSummaryRecords[string](t, filepath.Join(files, "returned.jsonl"))
-			if len(returned) != 1 || !strings.Contains(returned[0], errAutoSummaryReturnedACK.Error()) {
+			expected := errAutoSummaryReturnedACK.Error()
+			if mode == autoSummaryConsumeACK {
+				expected = "completed after kernel ACK loss"
+				fault := autoSummaryRecords[string](t, filepath.Join(files, "kernel-ack.jsonl"))
+				if len(fault) != 1 || fault[0] != autoSummaryConsumeACK {
+					t.Fatal("summary consumption ACK loss was not injected")
+				}
+			}
+			if len(returned) != 1 || !strings.Contains(returned[0], expected) {
 				t.Fatal("fixture exited without an actual original Prompt return")
 			}
 			store, err := harnesspostgres.New(db)
 			if err != nil {
 				t.Fatal(err)
 			}
-			_, root := managedRecoveryRoot(t, store)
+			_, root := invoiceFixtureRoot(t, store)
 			before, err := postgresadapter.NewKernelStore(db).Load(t.Context(), root.ExecutionRefID)
-			if err != nil || before.Run.Status != kernel.RunStatusRunning {
-				t.Fatalf("returned ACK fault lost original Running Run: %+v error=%v", before.Run, err)
+			expectedStatus := kernel.RunStatusRunning
+			if mode == autoSummaryConsumeACK {
+				expectedStatus = kernel.RunStatusCompleted
+			}
+			if err != nil || before.Run.Status != expectedStatus {
+				t.Fatalf("returned ACK fault lost original Run: %+v error=%v", before.Run, err)
 			}
 			original := autoSummaryInvocation(t, before)
 			want := agent.ModelInvocationCompleted
@@ -169,8 +176,10 @@ func TestRealPostgresAutoWorkingStateAfterReturnedACKLoss(t *testing.T) {
 			if original.Status != want {
 				t.Fatalf("returned ACK fault missed original summary phase: status=%s want=%s", original.Status, want)
 			}
-			assertAutoSummaryCallCounts(t, files, 1, 0, 0)
-			runAutoSummaryProcess(t, isolatedDSN, files, "resume", mode, 0, false)
+			if mode == autoSummaryContextACK {
+				assertAutoSummaryCallCounts(t, files, 1, 0, 0)
+			}
+			runAutoSummaryProcess(t, isolatedDSN, files, "resume", mode, 0)
 			completed, err := postgresadapter.NewKernelStore(db).Load(t.Context(), root.ExecutionRefID)
 			if err != nil {
 				t.Fatal(err)
@@ -178,38 +187,6 @@ func TestRealPostgresAutoWorkingStateAfterReturnedACKLoss(t *testing.T) {
 			assertAutoSummaryInvoice(t, store, root, &original, completed, files, true)
 		})
 	}
-}
-
-func TestRealPostgresAutoWorkingStateCannotAddRecoveryProofAfterHardCrash(t *testing.T) {
-	dsn := strings.TrimSpace(os.Getenv("TEST_POSTGRES_DSN"))
-	if dsn == "" {
-		t.Skip("TEST_POSTGRES_DSN is not configured")
-	}
-	db, isolatedDSN := isolatedPostgresDatabase(t, dsn)
-	if err := postgresadapter.Migrate(db); err != nil {
-		t.Fatal(err)
-	}
-	if err := harnesspostgres.Migrate(db); err != nil {
-		t.Fatal(err)
-	}
-	files := t.TempDir()
-	warmup := newAutoSummarySession(t, db, files, "warmup", autoSummaryContextACK, false)
-	if _, err := warmup.Prompt(t.Context(), "old", "Remember the invoice terms."); err != nil {
-		t.Fatal(err)
-	}
-	// The original ordinary Run never opted into native summary recovery.
-	// A stronger replacement handle cannot fabricate its missing safe point.
-	runAutoSummaryProcess(t, isolatedDSN, files, "start", autoSummaryContextACK, autoSummaryCrashExit, false)
-	runAutoSummaryProcess(t, isolatedDSN, files, "reject-mode", autoSummaryContextACK, 0, true)
-	store, err := harnesspostgres.New(db)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, root := managedRecoveryRoot(t, store)
-	if _, err := postgresadapter.NewKernelStore(db).LoadManagedRecovery(t.Context(), root.ExecutionRefID); !kernel.ManagedRecoveryAbsent(err) {
-		t.Fatalf("replacement handle created recovery proof for the ordinary original Run: %v", err)
-	}
-	assertAutoSummaryCallCounts(t, files, 1, 0, 0)
 }
 
 func TestRealPostgresAutoWorkingStatePairedProfiles(t *testing.T) {
@@ -228,12 +205,12 @@ func TestRealPostgresAutoWorkingStatePairedProfiles(t *testing.T) {
 				t.Fatal(err)
 			}
 			files := t.TempDir()
-			warmup := newAutoSummarySession(t, db, files, "warmup", "", false)
+			warmup := newAutoSummarySession(t, db, files, "warmup", "")
 			if _, err := warmup.Prompt(t.Context(), "old", "Remember the invoice terms."); err != nil {
 				t.Fatal(err)
 			}
-			session := newAutoSummarySession(t, db, files, phase, "", false)
-			result, err := session.Prompt(t.Context(), managedRecoveryTurn, managedRecoveryPrompt)
+			session := newAutoSummarySession(t, db, files, phase, "")
+			result, err := session.Prompt(t.Context(), invoiceFixtureTurn, invoiceFixturePrompt)
 			if err != nil || result.Turn.Status != harness.TurnCompleted {
 				t.Fatalf("paired profile did not complete: status=%s error=%v", result.Turn.Status, err)
 			}
@@ -241,7 +218,7 @@ func TestRealPostgresAutoWorkingStatePairedProfiles(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			_, root := managedRecoveryRoot(t, store)
+			_, root := invoiceFixtureRoot(t, store)
 			completed, err := postgresadapter.NewKernelStore(db).Load(t.Context(), root.ExecutionRefID)
 			if err != nil {
 				t.Fatal(err)
@@ -269,7 +246,7 @@ func TestAutoWorkingStateRecoveryProcess(t *testing.T) {
 	if phase == "" {
 		t.Skip("subprocess helper")
 	}
-	if phase != "start" && phase != "start-returned" && phase != "resume" && phase != "reject-mode" {
+	if phase != "start" && phase != "start-returned" && phase != "resume" {
 		t.Fatalf("invalid phase %q", phase)
 	}
 	mode := os.Getenv("GAOGE_TEST_AUTO_SUMMARY_FAULT")
@@ -278,15 +255,19 @@ func TestAutoWorkingStateRecoveryProcess(t *testing.T) {
 	}
 	db := openPostgresDatabase(t, os.Getenv("TEST_POSTGRES_DSN"))
 	files := os.Getenv("GAOGE_TEST_AUTO_SUMMARY_FILES")
-	nativeRecovery, err := strconv.ParseBool(os.Getenv("GAOGE_TEST_AUTO_SUMMARY_NATIVE_RECOVERY"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	session := newAutoSummarySession(t, db, files, phase, mode, nativeRecovery)
+	session := newAutoSummarySession(t, db, files, phase, mode)
 	if phase == "start" || phase == "start-returned" {
-		_, err := session.Prompt(t.Context(), managedRecoveryTurn, managedRecoveryPrompt)
-		if phase == "start-returned" && errors.Is(err, errAutoSummaryReturnedACK) {
-			if writeErr := appendManagedRecoveryRecord(filepath.Join(files, "returned.jsonl"), err.Error()); writeErr != nil {
+		result, err := session.Prompt(t.Context(), invoiceFixtureTurn, invoiceFixturePrompt)
+		returned := ""
+		if phase == "start-returned" {
+			if mode == autoSummaryContextACK && errors.Is(err, errAutoSummaryReturnedACK) {
+				returned = err.Error()
+			} else if mode == autoSummaryConsumeACK && err == nil && result.Turn.Status == harness.TurnCompleted {
+				returned = "completed after kernel ACK loss"
+			}
+		}
+		if returned != "" {
+			if writeErr := appendFixtureRecord(filepath.Join(files, "returned.jsonl"), returned); writeErr != nil {
 				t.Fatal(writeErr)
 			}
 			os.Exit(autoSummaryCrashExit)
@@ -297,42 +278,15 @@ func TestAutoWorkingStateRecoveryProcess(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, root := managedRecoveryRoot(t, store)
+	_, root := invoiceFixtureRoot(t, store)
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
-	if phase == "reject-mode" {
-		runs := postgresadapter.NewKernelStore(db)
-		before, err := runs.Load(ctx, root.ExecutionRefID)
-		if err != nil {
-			t.Fatal(err)
-		}
-		beforeTransfer, beforeTransferErr := runs.LoadManagedRecovery(ctx, root.ExecutionRefID)
-		if beforeTransferErr != nil && !kernel.ManagedRecoveryAbsent(beforeTransferErr) {
-			t.Fatal(beforeTransferErr)
-		}
-		if _, err := session.Resume(ctx, managedRecoveryTurn); !errors.Is(err, harness.ErrInvalidRequest) {
-			t.Fatalf("replacement mode changed the original frozen recovery selection: %v", err)
-		}
-		after, err := runs.Load(ctx, root.ExecutionRefID)
-		if err != nil || !reflect.DeepEqual(before, after) {
-			t.Fatalf("rejected replacement mode changed the full original Kernel proof/receipt/usage: %v", err)
-		}
-		afterTransfer, afterTransferErr := runs.LoadManagedRecovery(ctx, root.ExecutionRefID)
-		if afterTransferErr != nil && !kernel.ManagedRecoveryAbsent(afterTransferErr) {
-			t.Fatal(afterTransferErr)
-		}
-		if !reflect.DeepEqual(beforeTransfer, afterTransfer) || kernel.ManagedRecoveryAbsent(beforeTransferErr) != kernel.ManagedRecoveryAbsent(afterTransferErr) {
-			t.Fatal("rejected mode changed or fabricated the original recovery transfer")
-		}
-		assertAutoSummaryCallCounts(t, files, 1, 0, 0)
-		return
-	}
 	// Wait on PostgreSQL's authoritative clock, without repeated Resume calls
 	// adding unrelated diagnostic or projection transitions to the fault test.
 	ticker := time.NewTicker(50 * time.Millisecond)
 	defer ticker.Stop()
 	for {
-		lease := readManagedRecoveryLease(t, ctx, db, root.ExecutionRefID)
+		lease := readFixtureLease(t, ctx, db, root.ExecutionRefID)
 		if lease.ExecutionExpiresAt == nil || !lease.StoreNow.Before(*lease.ExecutionExpiresAt) {
 			break
 		}
@@ -342,7 +296,7 @@ func TestAutoWorkingStateRecoveryProcess(t *testing.T) {
 		case <-ticker.C:
 		}
 	}
-	result, err := session.Resume(ctx, managedRecoveryTurn)
+	result, err := session.Resume(ctx, invoiceFixtureTurn)
 	if mode == autoSummaryUnknown {
 		if !errors.Is(err, agent.ErrModelOutcomeUnknown) {
 			logAutoSummaryResumeFacts(t, ctx, db, store, root, session)
@@ -354,7 +308,7 @@ func TestAutoWorkingStateRecoveryProcess(t *testing.T) {
 		logAutoSummaryResumeFacts(t, ctx, db, store, root, session)
 		t.Fatalf("ordinary nil-Transcript recovery failed: status=%s error=%v", result.Turn.Status, err)
 	}
-	if _, err := session.Resume(ctx, managedRecoveryTurn); err != nil {
+	if _, err := session.Resume(ctx, invoiceFixtureTurn); err != nil {
 		t.Fatalf("completed recovery replay failed: %v", err)
 	}
 }
@@ -365,7 +319,7 @@ func logAutoSummaryResumeFacts(t *testing.T, ctx context.Context, db *gorm.DB, s
 	config, configErr := store.GetConfigSnapshot(ctx, turn.ConfigSnapshotID)
 	snapshot, runErr := postgresadapter.NewKernelStore(db).Load(ctx, root.ExecutionRefID)
 	view, viewErr := agent.ViewState(snapshot)
-	_, loadErr := session.Load(ctx, managedRecoveryTurn)
+	_, loadErr := session.Load(ctx, invoiceFixtureTurn)
 	t.Logf("recovery diagnostics turn=%s/rev%d turnError=%v configError=%v runError=%v viewError=%v sessionLoadError=%v configSummary=%+v nativeSummary=%+v configCap=%d nativeCap=%d", turn.Status, turn.Revision, turnErr, configErr, runErr, viewErr, loadErr, config.WorkingStateSummary, view.WorkingStateSummary, config.MaxModelOutputTokens, view.MaxModelOutputTokens)
 	invocation, found := findAutoSummaryInvocation(snapshot)
 	if found && invocation.ContextSummary != nil {
@@ -392,10 +346,11 @@ type autoSummaryCrashKernelStore struct {
 	*postgresadapter.KernelStore
 	mode        string
 	returnError bool
+	files       string
 }
 
 func (store *autoSummaryCrashKernelStore) Commit(commitCtx context.Context, commitID string, commitRev uint64, commitMutation kernel.StoreMutation, commitAuth kernel.CommitAuthority) (kernel.Snapshot, bool, error) {
-	if commitAuth.Lease != nil {
+	if commitAuth.Lease != nil || commitAuth.ReceiptOnly() {
 		proposed := kernel.Snapshot{Run: commitMutation.Record.Run, State: commitMutation.Record.State, Checkpoint: commitMutation.Record.Checkpoint, Result: commitMutation.Record.Result}
 		next, found := findAutoSummaryInvocation(proposed)
 		if found && store.mode == autoSummaryUnknown && next.Status == agent.ModelInvocationCompleted {
@@ -410,6 +365,9 @@ func (store *autoSummaryCrashKernelStore) Commit(commitCtx context.Context, comm
 		snapshot, _, err := store.KernelStore.Commit(commitCtx, commitID, commitRev, commitMutation, commitAuth)
 		if err == nil && consume {
 			if store.returnError {
+				if err := appendFixtureRecord(filepath.Join(store.files, "kernel-ack.jsonl"), store.mode); err != nil {
+					return kernel.Snapshot{}, false, err
+				}
 				return kernel.Snapshot{}, false, errAutoSummaryReturnedACK
 			}
 			os.Exit(autoSummaryCrashExit)
@@ -445,7 +403,7 @@ func (store *autoSummaryCrashHostStore) CommitContextCheckpoint(ctx context.Cont
 	return turn, err
 }
 
-func newAutoSummarySession(t *testing.T, db *gorm.DB, files, phase, mode string, nativeRecovery bool) *harness.SessionClient {
+func newAutoSummarySession(t *testing.T, db *gorm.DB, files, phase, mode string) *harness.SessionClient {
 	t.Helper()
 	backing, err := harnesspostgres.New(db)
 	if err != nil {
@@ -456,20 +414,16 @@ func newAutoSummarySession(t *testing.T, db *gorm.DB, files, phase, mode string,
 	starting := phase == "start" || phase == "start-returned"
 	if starting {
 		store = &autoSummaryCrashHostStore{Store: backing, mode: mode, returnError: phase == "start-returned"}
-		runs = &autoSummaryCrashKernelStore{KernelStore: postgresadapter.NewKernelStore(db), mode: mode, returnError: phase == "start-returned"}
-	} else if phase == "resume" || phase == "reject-mode" {
+		runs = &autoSummaryCrashKernelStore{KernelStore: postgresadapter.NewKernelStore(db), mode: mode, returnError: phase == "start-returned", files: files}
+	} else if phase == "resume" {
 		store = &autoSummaryCrashHostStore{Store: backing}
 	}
-	runtimeDependencies := kernel.Dependencies{Store: runs}
-	if nativeRecovery {
-		runtimeDependencies.ManagedRecoveryHost = store.(kernel.ManagedRecoveryHostStore)
-	}
-	runtime, err := kernel.New(runtimeDependencies)
+	runtime, err := kernel.New(kernel.Dependencies{Store: runs})
 	if err != nil {
 		t.Fatal(err)
 	}
 	paired := strings.HasPrefix(phase, "paired-")
-	options := managedRecoveryConfiguredSessionOptions(starting || paired)
+	options := invoiceFixtureConfiguredSessionOptions(starting || paired)
 	// Keep the original evidence unchanged. This profile has a window large
 	// enough for the separate summary input, and a low soft threshold that
 	// requests summarization before the hard limit is reached.
@@ -498,7 +452,7 @@ func newAutoSummarySession(t *testing.T, db *gorm.DB, files, phase, mode string,
 	options.Config.ToolPolicies = nil
 	session, err := harness.OpenAgentSession(harness.AgentSessionOptions{
 		Runtime: runtime, Store: store, Model: autoSummaryInvoiceModel{files: files, warmup: phase == "warmup", invalid: phase == "paired-invalid"},
-		LocalTools: managedRecoverySessionTools(files), Session: options,
+		LocalTools: invoiceFixtureSessionTools(files), Session: options,
 		Context: harness.AgentSessionContextOptions{
 			ReadArtifacts: true,
 			ResolveWindow: func(context.Context, model.Request) (runtimecontext.ModelWindow, error) {
@@ -509,7 +463,7 @@ func newAutoSummarySession(t *testing.T, db *gorm.DB, files, phase, mode string,
 			Model: agent.CallPolicy{Timeout: 3 * time.Second, MaxAttempts: 1, MaxConcurrency: 1},
 			Tool:  agent.CallPolicy{Timeout: time.Second, MaxAttempts: 1, MaxConcurrency: 1},
 		},
-		RunExecution: &agent.RunExecution{OwnerID: "auto-summary-" + phase, LeaseDuration: managedRecoveryLeaseDuration},
+		RunExecution: &agent.RunExecution{OwnerID: "auto-summary-" + phase, LeaseDuration: invoiceFixtureLeaseDuration},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -529,7 +483,7 @@ func (autoSummaryInvoiceModel) Capabilities(_ context.Context, name string) (mod
 
 func (client autoSummaryInvoiceModel) Generate(ctx context.Context, request model.Request) (model.Response, error) {
 	if client.warmup {
-		if err := appendManagedRecoveryRecord(filepath.Join(client.files, "warmup.jsonl"), request); err != nil {
+		if err := appendFixtureRecord(filepath.Join(client.files, "warmup.jsonl"), request); err != nil {
 			return model.Response{}, err
 		}
 		return model.Response{Content: "invoice task ready", Usage: &model.Usage{InputTokens: 3, OutputTokens: 2}}, nil
@@ -538,7 +492,7 @@ func (client autoSummaryInvoiceModel) Generate(ctx context.Context, request mode
 		if len(request.Tools) != 0 || len(request.HostedTools) != 0 || request.RequireToolCall || request.MaxOutputTokens != 512 {
 			return model.Response{}, errors.New("summary request enlarged capabilities or changed the frozen output cap")
 		}
-		if err := appendManagedRecoveryRecord(filepath.Join(client.files, "summary.jsonl"), request); err != nil {
+		if err := appendFixtureRecord(filepath.Join(client.files, "summary.jsonl"), request); err != nil {
 			return model.Response{}, err
 		}
 		if client.invalid {
@@ -549,7 +503,7 @@ func (client autoSummaryInvoiceModel) Generate(ctx context.Context, request mode
 			Usage:   &model.Usage{InputTokens: 20, OutputTokens: 10, CacheReadTokens: 2, ReasoningTokens: 1},
 		}, nil
 	}
-	response, err := (managedRecoveryModel{logPath: filepath.Join(client.files, "business.jsonl")}).Generate(ctx, request)
+	response, err := (invoiceFixtureModel{logPath: filepath.Join(client.files, "business.jsonl")}).Generate(ctx, request)
 	response.Usage = &model.Usage{InputTokens: 7, OutputTokens: 3}
 	return response, err
 }
@@ -595,7 +549,7 @@ func assertAutoSummaryInvoice(t *testing.T, store *harnesspostgres.Store, root h
 		t.Fatalf("invoice did not finish: %+v", completed.Run)
 	}
 	var answer string
-	if err := json.Unmarshal(completed.Result.Content, &answer); err != nil || answer != managedRecoveryAnswer {
+	if err := json.Unmarshal(completed.Result.Content, &answer); err != nil || answer != invoiceFixtureAnswer {
 		t.Fatalf("exact-cent invoice oracle changed: answer=%q error=%v", answer, err)
 	}
 	summaryCalls := 0
@@ -674,11 +628,11 @@ func assertAutoSummaryInvoice(t *testing.T, store *harnesspostgres.Store, root h
 			t.Fatalf("business request %d lost bounded state/evidence/cap semantics", index)
 		}
 	}
-	if !managedRecoveryHasToolResult(business[2].Messages, managedRecoveryArchiveCall) || !strings.Contains(requestMessages(business[2]), "shipping_cents=700") {
+	if !invoiceFixtureHasToolResult(business[2].Messages, invoiceFixtureArchiveCall) || !strings.Contains(requestMessages(business[2]), "shipping_cents=700") {
 		t.Fatal("invoice did not use exact shipping from the authorized archive reader")
 	}
-	effects := autoSummaryRecords[managedRecoveryEffect](t, filepath.Join(files, "ledger.jsonl"))
-	if effects[0].RunID != root.ExecutionRefID || effects[0].CallID != managedRecoverySubtotalCall || effects[0].SubtotalCents != 5100 {
+	effects := autoSummaryRecords[invoiceFixtureEffect](t, filepath.Join(files, "ledger.jsonl"))
+	if effects[0].RunID != root.ExecutionRefID || effects[0].CallID != invoiceFixtureSubtotalCall || effects[0].SubtotalCents != 5100 {
 		t.Fatalf("invoice side effect changed or rebound: %+v", effects)
 	}
 	for _, item := range []struct{ name, file string }{{"summary", "summary.jsonl"}, {"business", "business.jsonl"}, {"warmup", "warmup.jsonl"}} {
@@ -708,7 +662,7 @@ func assertAutoSummaryCallCounts(t *testing.T, files string, summary, business, 
 	if got := len(autoSummaryRecords[model.Request](t, filepath.Join(files, "business.jsonl"))); got != business {
 		t.Fatalf("business Provider delivery count=%d want=%d", got, business)
 	}
-	if got := len(autoSummaryRecords[managedRecoveryEffect](t, filepath.Join(files, "ledger.jsonl"))); got != effects {
+	if got := len(autoSummaryRecords[invoiceFixtureEffect](t, filepath.Join(files, "ledger.jsonl"))); got != effects {
 		t.Fatalf("business ledger effect count=%d want=%d", got, effects)
 	}
 	if got := len(autoSummaryRecords[model.Request](t, filepath.Join(files, "warmup.jsonl"))); got != 1 {
@@ -721,17 +675,16 @@ func autoSummaryRecords[T any](t *testing.T, path string) []T {
 	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
-	return readManagedRecoveryRecords[T](t, path)
+	return readFixtureRecords[T](t, path)
 }
 
-func runAutoSummaryProcess(t *testing.T, dsn, files, phase, mode string, wantExit int, nativeRecovery bool) {
+func runAutoSummaryProcess(t *testing.T, dsn, files, phase, mode string, wantExit int) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 40*time.Second)
 	defer cancel()
 	command := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestAutoWorkingStateRecoveryProcess$", "-test.count=1")
 	command.Env = append(os.Environ(), "TEST_POSTGRES_DSN="+dsn,
-		"GAOGE_TEST_AUTO_SUMMARY_PHASE="+phase, "GAOGE_TEST_AUTO_SUMMARY_FILES="+files, "GAOGE_TEST_AUTO_SUMMARY_FAULT="+mode,
-		"GAOGE_TEST_AUTO_SUMMARY_NATIVE_RECOVERY="+strconv.FormatBool(nativeRecovery))
+		"GAOGE_TEST_AUTO_SUMMARY_PHASE="+phase, "GAOGE_TEST_AUTO_SUMMARY_FILES="+files, "GAOGE_TEST_AUTO_SUMMARY_FAULT="+mode)
 	output, err := command.CombinedOutput()
 	if wantExit == 0 && err == nil {
 		return

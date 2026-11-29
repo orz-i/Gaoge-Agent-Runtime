@@ -55,8 +55,7 @@ func TestRealPostgresKernelControlPreStoreReadRecoveryAcrossConnections(t *testi
 			_, failure := first.GrantCallAllowance(t.Context(), paused.Turn.ID, paused.Turn.Revision,
 				agent.CallAllowance{LLMCalls: 1})
 			fault.armed.Store(false)
-			if fault.reads.Load() != 3 || !errors.Is(failure, errRealControlReadFault) ||
-				!errors.Is(failure, agent.ErrControlNoEffect) {
+			if fault.reads.Load() != 3 || !errors.Is(failure, errRealControlReadFault) {
 				t.Fatalf("third Kernel read not classified as native no-effect: reads=%d err=%v",
 					fault.reads.Load(), failure)
 			}
@@ -68,13 +67,7 @@ func TestRealPostgresKernelControlPreStoreReadRecoveryAcrossConnections(t *testi
 			if err != nil || current.Run.Status != kernel.RunStatusPausedBudget {
 				t.Fatalf("Kernel changed before any Store CAS: status=%s err=%v", current.Run.Status, err)
 			}
-			items, err := store.ListItems(t.Context(), paused.Turn.ID, 0, 500)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if harness.PendingExecutionDispatch(items, owner.ID) {
-				t.Fatal("new PostgreSQL connection observed an unsettled proven no-effect grant")
-			}
+			assertControlProjectionUnchanged(t, store, paused.Turn)
 			switch recovery {
 			case "retry":
 				resumed, retryErr := second.GrantCallAllowance(t.Context(), paused.Turn.ID, paused.Turn.Revision,

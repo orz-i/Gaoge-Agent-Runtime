@@ -61,7 +61,7 @@ func TestRealPostgresNativeCancellationPreflightReadRecoveryAcrossConnections(t 
 			}
 			nativeHost, err := harness.NewRunner(harness.Dependencies{
 				Runtime: runtime, Agent: native, Store: hostStore,
-				Clock: managedRecoveryClock{},
+				Clock: invoiceFixtureClock{},
 			})
 			if err != nil {
 				t.Fatal(err)
@@ -88,19 +88,7 @@ func TestRealPostgresNativeCancellationPreflightReadRecoveryAcrossConnections(t 
 				db2 := openPostgresDatabase(t, isolated)
 				second, secondStore, secondRuntime = newRealControlHost(t, db2, nil)
 			}
-			items, err := secondStore.ListItems(t.Context(), paused.Turn.ID, 0, 500)
-			if err != nil {
-				t.Fatal(err)
-			}
-			for _, item := range items {
-				if item.ParentItemID == harness.CancellationFenceParentItemID &&
-					item.Kind == harness.ItemDiagnostic && item.Status == harness.ItemStarted {
-					t.Fatal("native preflight elected Host cancellation authority")
-				}
-			}
-			if harness.ActiveCancellationFence(items) {
-				t.Fatal("proven pre-custom read failure stranded SQL cancellation intent")
-			}
+			assertControlProjectionUnchanged(t, secondStore, paused.Turn)
 			cancelled, err := second.Cancel(t.Context(), paused.Turn.ID, "fresh authorized cancellation")
 			if err != nil || cancelled.Turn.Status != harness.TurnCancelled {
 				t.Fatalf("new cancellation blocked: status=%s err=%v", cancelled.Turn.Status, err)

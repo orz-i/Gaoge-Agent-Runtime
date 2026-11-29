@@ -17,9 +17,6 @@ import (
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/continuation"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
 	queuecore "github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/queue"
-	gormpostgres "gorm.io/driver/postgres"
-	"gorm.io/gorm"
-	"gorm.io/gorm/logger"
 )
 
 var errInjectedTerminalHandler = errors.New("test provider outcome cannot be determined")
@@ -55,17 +52,8 @@ func TestRealPostgresRedisTerminalDLQRequiresCommittedRunQuarantine(t *testing.T
 		t.Skip("requires PostgreSQL and Redis disposable services")
 	}
 	id := "terminal-gate-" + strings.ReplaceAll(uuid.NewString(), "-", "")
-	db, err := gorm.Open(gormpostgres.Open(dsn), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		sqlDB, e := db.DB()
-		if e == nil {
-			_ = sqlDB.Close()
-		}
-	})
-	if err = postgresadapter.Migrate(db); err != nil {
+	db, _ := isolatedPostgresDatabase(t, dsn)
+	if err := postgresadapter.Migrate(db); err != nil {
 		t.Fatal(err)
 	}
 	rt, err := kernel.New(kernel.Dependencies{Store: postgresadapter.NewKernelStore(db)})

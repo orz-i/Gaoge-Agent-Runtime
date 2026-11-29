@@ -125,9 +125,12 @@ authoritative time and durable data; application code cannot advance that clock.
 
 For storage and crash evidence, use the existing integration gates:
 
-- `integration/continuation-e2e/managed_agent_session_recovery_real_test.go`,
-  `TestRealPostgresManagedAgentSessionRecoveryAcrossProcessCrash`, uses separate
-  processes and actual PostgreSQL Kernel/Harness stores.
+- `TestRealPostgresNativeEffectAcrossProcessExit` uses separate processes and
+  real PostgreSQL Kernel and Harness stores to recover model and Tool effects.
+  [Native Effect process test](../../../../integration/continuation-e2e/native_effect_process_real_test.go)
+- `TestRealPostgresAutoWorkingStateAcrossProcessCrash` recovers the invoice
+  task and its frozen working-state summary after a process exit.
+  [Working-state process test](../../../../integration/continuation-e2e/auto_working_state_recovery_real_test.go)
 - `go/agent-runtime-sqlite/recovery_test.go`,
   `TestAgentCrashAndResumeInNewProcess`, covers Agent crash points with
   SQLite.

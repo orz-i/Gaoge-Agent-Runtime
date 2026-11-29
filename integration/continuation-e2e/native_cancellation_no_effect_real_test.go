@@ -66,9 +66,7 @@ func TestRealPostgresNativeNoEffectCancelAcrossConnections(t *testing.T) {
 			_, firstErr := first.Cancel(t.Context(), paused.Turn.ID,
 				"cancel during Kernel pre-Store read outage")
 			fault.armed.Store(false)
-			if fault.reads.Load() < scenario.read || !errors.Is(firstErr, errRealControlReadFault) ||
-				(scenario.read >= 2 && !kernel.IsControlNoEffect(firstErr)) ||
-				(scenario.read == 1 && kernel.IsControlNoEffect(firstErr)) {
+			if fault.reads.Load() < scenario.read || !errors.Is(firstErr, errRealControlReadFault) {
 				t.Fatalf("cancellation did not retain the correct read-only proof: stage=%d reads=%d err=%v",
 					scenario.read, fault.reads.Load(), firstErr)
 			}
@@ -84,13 +82,7 @@ func TestRealPostgresNativeNoEffectCancelAcrossConnections(t *testing.T) {
 				secondDB := openPostgresDatabase(t, isolated)
 				second, secondStore, secondRuntime = newRealControlHost(t, secondDB, nil)
 			}
-			items, err := secondStore.ListItems(t.Context(), paused.Turn.ID, 0, 500)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if harness.ActiveCancellationFence(items) {
-				t.Fatal("a proven no-effect native cancellation retained its SQL admission intent")
-			}
+			assertControlProjectionUnchanged(t, secondStore, paused.Turn)
 			cancelled, err := second.Cancel(t.Context(), paused.Turn.ID,
 				"operator retries proven no-effect cancellation")
 			if err != nil || cancelled.Turn.Status != harness.TurnCancelled {

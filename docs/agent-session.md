@@ -546,7 +546,9 @@ go test ./go/agent-runtime-harness/examples/agent-session ./go/agent-runtime-har
 ```
 
 The fixture checks exact model requests, Turn/Run identities, Tool effects,
-and frozen-intent recovery. The persistent recovery boundary is covered by the
-[PostgreSQL crash fixture](../integration/continuation-e2e/managed_agent_session_recovery_real_test.go),
-not by the Memory quickstart. Neither is a live-model quality result or proof of
-physical exactly-once execution for an external effect without a receipt.
+and frozen-intent recovery. The PostgreSQL process tests cover pending and
+recorded effects, summary consumption, and Session recovery on a fresh
+connection. They use scripted models and require external outcome
+reconciliation for a pending effect.
+[Native Effect process matrix](../integration/continuation-e2e/native_effect_process_real_test.go),
+[Working-state recovery tests](../integration/continuation-e2e/auto_working_state_recovery_real_test.go).

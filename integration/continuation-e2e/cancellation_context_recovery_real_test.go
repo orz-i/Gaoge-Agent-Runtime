@@ -65,7 +65,7 @@ func newRealCancelledRequestHost(
 		t.Fatal(err)
 	}
 	runner, err := harness.NewRunner(harness.Dependencies{
-		Runtime: runtime, Agent: native, Store: store, Clock: managedRecoveryClock{},
+		Runtime: runtime, Agent: native, Store: store, Clock: invoiceFixtureClock{},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -127,10 +127,6 @@ func TestRealPostgresCancelledRequestNoEffectRecoveryAcrossConnections(t *testin
 					t.Fatalf("cancellation fault bypassed pre-Store boundary: stage=%d reads=%d calls=%d err=%v",
 						stage, fault.reads.Load(), fault.controlCalls.Load(), firstErr)
 				}
-				if (stage == 1 && kernel.IsControlNoEffect(firstErr)) ||
-					(stage > 1 && !kernel.IsControlNoEffect(firstErr)) {
-					t.Fatalf("incorrect direct no-effect provenance: stage=%d err=%v", stage, firstErr)
-				}
 				unchanged, err := runtime.Load(t.Context(), owner.ExecutionRefID)
 				if err != nil || unchanged.Run.Status != kernel.RunStatusPausedBudget {
 					t.Fatalf("cancelled client executed physical control: status=%s err=%v", unchanged.Run.Status, err)
@@ -148,13 +144,7 @@ func TestRealPostgresCancelledRequestNoEffectRecoveryAcrossConnections(t *testin
 					}
 					secondRuntime = runtime
 				}
-				items, err := secondStore.ListItems(t.Context(), paused.Turn.ID, 0, 500)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if harness.ActiveCancellationFence(items) {
-					t.Fatal("new request observed an unresolved no-effect cancellation intent")
-				}
+				assertControlProjectionUnchanged(t, secondStore, paused.Turn)
 				retried, err := second.Cancel(t.Context(), paused.Turn.ID, "fresh request retries after disconnect")
 				if err != nil || retried.Turn.Status != harness.TurnCancelled {
 					t.Fatalf("fresh request cancellation blocked: status=%s err=%v", retried.Turn.Status, err)

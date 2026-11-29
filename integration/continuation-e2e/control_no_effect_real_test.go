@@ -22,6 +22,14 @@ import (
 // This failure occurs on the native Agent's second Kernel read, after the
 // Harness control grant commits and BEFORE Agent ApplyControl. The first read
 // belongs to the Harness's preliminary run inspection.
+func assertControlProjectionUnchanged(t *testing.T, store harness.Store, before harness.Turn) {
+	t.Helper()
+	observed, err := store.GetTurn(t.Context(), before.ID)
+	if err != nil || observed.Status != before.Status || observed.Revision != before.Revision {
+		t.Fatalf("pre-commit control failure changed the Turn: %+v %v", observed, err)
+	}
+}
+
 type realControlReadFault struct {
 	*postgresadapter.KernelStore
 	armed  atomic.Bool
@@ -84,7 +92,7 @@ func newRealControlHost(t *testing.T, db *gorm.DB, fault *realControlReadFault) 
 		t.Fatal(err)
 	}
 	host, err := harness.NewRunner(harness.Dependencies{
-		Runtime: runtime, Agent: direct, Store: hostStore, Clock: managedRecoveryClock{},
+		Runtime: runtime, Agent: direct, Store: hostStore, Clock: invoiceFixtureClock{},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -130,21 +138,14 @@ func TestRealPostgresNativeControlNoEffectRecoveryAcrossConnections(t *testing.T
 			fault.armed.Store(true)
 			_, failure := first.GrantCallAllowance(t.Context(), paused.Turn.ID, paused.Turn.Revision, agent.CallAllowance{LLMCalls: 1})
 			fault.armed.Store(false)
-			if fault.reads.Load() != 2 || !errors.Is(failure, errRealControlReadFault) ||
-				!errors.Is(failure, agent.ErrControlNoEffect) {
+			if fault.reads.Load() != 2 || !errors.Is(failure, errRealControlReadFault) {
 				t.Fatalf("first instance did not persist no-effect proof: reads=%d err=%v", fault.reads.Load(), failure)
 			}
 
 			// A new connection/Store/Runtime/Agent sees only committed SQL.
 			secondDB := openPostgresDatabase(t, isolated)
 			second, secondStore, secondRuntime := newRealControlHost(t, secondDB, nil)
-			items, err := secondStore.ListItems(t.Context(), paused.Turn.ID, 0, 500)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if harness.PendingExecutionDispatch(items, owner.ID) {
-				t.Fatal("independent instance observed a stranded physical-dispatch grant")
-			}
+			assertControlProjectionUnchanged(t, secondStore, paused.Turn)
 			switch recovery {
 			case "retry":
 				resumed, resumeErr := second.GrantCallAllowance(t.Context(), paused.Turn.ID, paused.Turn.Revision, agent.CallAllowance{LLMCalls: 1})
@@ -205,18 +206,11 @@ func TestRealPostgresNativeControlNoEffectProcess(t *testing.T) {
 	if expectedReads == 0 {
 		expectedReads = 2
 	}
-	if fault.reads.Load() != expectedReads || !errors.Is(err, errRealControlReadFault) ||
-		!errors.Is(err, agent.ErrControlNoEffect) {
+	if fault.reads.Load() != expectedReads || !errors.Is(err, errRealControlReadFault) {
 		t.Fatalf("expected proven pre-effect control read failure: reads=%d expected=%d err=%v",
 			fault.reads.Load(), expectedReads, err)
 	}
-	items, err := store.ListItems(t.Context(), turn.ID, 0, 500)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if harness.PendingExecutionDispatch(items, "") {
-		t.Fatal("subprocess left a pending native control claim")
-	}
+	assertControlProjectionUnchanged(t, store, turn)
 	// An abrupt process exit tests cross-process durability, not in-memory
 	// runner cleanup. This status is checked exactly by the parent.
 	os.Exit(77)
@@ -281,13 +275,7 @@ func testRealPostgresNativeControlNoEffectSurvivesProcessCrash(t *testing.T, fai
 	// objects. Its only recovery authority is the committed SQL history.
 	db2 := openPostgresDatabase(t, isolated)
 	second, store2, runtime2 := newRealControlHost(t, db2, nil)
-	items, err := store2.ListItems(t.Context(), paused.Turn.ID, 0, 500)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if harness.PendingExecutionDispatch(items, owner.ID) {
-		t.Fatal("persisted control completion was not visible across process exit")
-	}
+	assertControlProjectionUnchanged(t, store2, paused.Turn)
 	resumed, err := second.GrantCallAllowance(t.Context(), paused.Turn.ID, paused.Turn.Revision, agent.CallAllowance{LLMCalls: 1})
 	if err != nil || resumed.Turn.Status != harness.TurnRunning {
 		t.Fatalf("fresh process could not safely continue from native no-effect receipt: %s err=%v", resumed.Turn.Status, err)

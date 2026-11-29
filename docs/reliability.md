@@ -79,27 +79,24 @@ effect settlement. Production hosts must configure a durable Redis queue.
 The existing protected terminal-delivery fence still requires trusted Runtime
 quarantine evidence; delivery exhaustion cannot itself close an unknown Run.
 
-Sources: [PostgreSQL agent recovery](../go/agent-runtime-postgres/agent_recovery_real_test.go),
+Sources: [PostgreSQL agent recovery](../integration/continuation-e2e/native_effect_process_real_test.go),
 [PostgreSQL atomicity](../go/agent-runtime-postgres/atomicity_real_test.go),
 [Redis lease recovery](../go/agent-runtime-redis/recovery_real_test.go).
 
 ### Single-Agent Session task recovery
 
-`TestRealPostgresManagedAgentSessionRecoveryAcrossProcessCrash` in the
-[combined integration suite](../integration/continuation-e2e/managed_agent_session_recovery_real_test.go)
-persists both Kernel execution and Harness/Context in PostgreSQL. A child process
-exits after a model intent commits and after the preceding Tool receipt is
-already durable. A new child reconstructs the composition, opens a Session with
-no TranscriptSource, retrieves an archived task fact through the registered
-artifact Tool, and completes the original Run and Turn. An independent append-only
-fixture ledger detects any repeat of the committed Tool effect.
+The PostgreSQL process test exits with a pending or recorded model or Tool
+Effect. A fresh Session reopens the same Run and Turn. Recorded outcomes resume
+with the original usage and an idempotent terminal projection. Pending outcomes
+keep their original dispatch and usage reservation until reconciliation. An
+append-only fixture records every provider or Tool entry to detect repeats.
+[Native Effect process matrix](../integration/continuation-e2e/native_effect_process_real_test.go)
 
-The test checks stable invocation identity and request hash, exact archive
-retention, root completion, and terminal Resume idempotency. It covers this
-specific known-receipt crash window; an external effect with a missing receipt
-still requires the existing reconciliation contract. The offline
-[task-agent example](../go/agent-runtime-harness/examples/task-agent/README.md)
-separately makes task output and recovery observable without a live model.
+The working-state summary process tests verify original invocation identity and
+request hash, archived task facts, exact usage, and terminal Resume idempotency
+after summary and Context commit interruptions. The invoice fixture uses a
+scripted model and validates the final amount from the archived evidence.
+[Working-state recovery tests](../integration/continuation-e2e/auto_working_state_recovery_real_test.go)
 
 ## Runtime-owned execution policy
 
