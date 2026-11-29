@@ -159,14 +159,7 @@ func TestNativeRootCancellationReplaysEveryDurablePhase(t *testing.T) {
 	}
 }
 
-type uncertainPhaseCanceller struct{ calls int }
-
-func (c *uncertainPhaseCanceller) Cancel(context.Context, string, uint64, string) (kernel.Snapshot, error) {
-	c.calls++
-	return kernel.Snapshot{}, errors.New("unknown external cleanup")
-}
-
-func TestRootPhaseRecoveryDoesNotBorrowCustomCancellerAuthority(t *testing.T) {
+func TestRootPhaseRecoveryReconstructsNativeController(t *testing.T) {
 	for _, backend := range generationBackends {
 		t.Run(backend, func(t *testing.T) {
 			var cut *cancellationPhaseCut
@@ -182,17 +175,16 @@ func TestRootPhaseRecoveryDoesNotBorrowCustomCancellerAuthority(t *testing.T) {
 			if _, err = r.Cancel(t.Context(), started.Turn.ID, "original intent"); !errors.Is(err, errCancellationPhaseCut) {
 				t.Fatal(err)
 			}
-			custom := &uncertainPhaseCanceller{}
 			route, err := handoff.New(handoff.Config{Local: native, PrepareLocal: true})
 			if err != nil {
 				t.Fatal(err)
 			}
-			foreign, err := harness.NewRunner(harness.Dependencies{Runtime: rt, Agent: native, Store: store, Handoffs: route, Relations: cut.relations, Cancellation: custom})
+			fresh, err := harness.NewRunner(harness.Dependencies{Runtime: rt, Agent: native, Store: store, Handoffs: route, Relations: cut.relations, Budget: cut.budget})
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err = foreign.Cancel(t.Context(), started.Turn.ID, "borrow original native intent"); err == nil || custom.calls != 0 {
-				t.Fatalf("unknown Host cleanup inherited native proof: calls=%d err=%v", custom.calls, err)
+			if out, e := fresh.Cancel(t.Context(), started.Turn.ID, "resume original native intent"); e != nil || out.Turn.Status != harness.TurnCancelled {
+				t.Fatalf("reconstructed native controller failed: status=%s err=%v", out.Turn.Status, e)
 			}
 			items, err := store.ListItems(t.Context(), started.Turn.ID, 0, 500)
 			if err != nil || harness.ActiveCancellationFence(items) {

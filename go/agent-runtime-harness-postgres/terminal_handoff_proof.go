@@ -17,7 +17,7 @@ func terminalHandoffChildEvidenceTx(tx *gorm.DB, turnID string, owners []harness
 		}
 	}
 	var rows []itemRecord
-	parents := []string{harness.ExecutionDispatchParentItemID, harness.CancellationFenceParentItemID, harness.CancellationEffectParentItemID, harness.RootRetryTransitionParentItemID}
+	parents := []string{harness.ExecutionDispatchParentItemID, harness.CancellationFenceParentItemID, harness.RootRetryTransitionParentItemID}
 	if err := tx.Where("(turn_id = ? AND (kind = ? OR parent_item_id IN ?)) OR id IN ?", turnID, string(harness.ItemDelegation), parents, startedIDs).Find(&rows).Error; err != nil {
 		return nil, err
 	}
@@ -46,8 +46,7 @@ func terminalHandoffChildEvidenceTx(tx *gorm.DB, turnID string, owners []harness
 		case item.Kind == harness.ItemDelegation && (item.Status == harness.ItemStarted || item.Status == harness.ItemWaiting):
 			query = query.Where("kind = ?", string(harness.ItemDelegation))
 		case item.ParentItemID == harness.ExecutionDispatchParentItemID ||
-			item.ParentItemID == harness.CancellationFenceParentItemID ||
-			item.ParentItemID == harness.CancellationEffectParentItemID:
+			item.ParentItemID == harness.CancellationFenceParentItemID:
 		default:
 			continue
 		}

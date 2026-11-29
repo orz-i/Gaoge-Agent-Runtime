@@ -10,7 +10,7 @@ import (
 )
 
 // cancellationReadNoEffect is issued only by cancelRuntimeRun for a failed
-// read-only Kernel Load before entering any RuntimeCanceller. A raw Store
+// read-only Kernel Load before native or remote protocol control. A raw Store
 // error does not carry control-effect authority; the Harness knows the
 // precise pre-dispatch boundary and preserves the original cause separately.
 // This unexported direct-result type must never be returned after cancellation
@@ -20,43 +20,17 @@ type cancellationReadNoEffect struct{ cause error }
 func (failure cancellationReadNoEffect) Error() string { return failure.cause.Error() }
 func (failure cancellationReadNoEffect) Unwrap() error { return failure.cause }
 
-// releaseNoEffectCancellation retires this attempt's cancellation intent
-// only after proof that the TARGET cancellation did not enter physical cleanup.
-// A Harness-minted direct proof from its own failed read before calling
-// ANY canceller is trusted for recognized nonterminal Runs. The native
-// Kernel's direct pre-Store proof has the same scope. A custom Canceller's
-// ErrConflict result after the callback starts remains limited to running
-// Runs. Budget/Interaction mutations, terminal Runs, partial cleanup and
-// unknown Store outcomes stay fenced.
-//
-// Custom RuntimeCanceller implementations MUST reserve kernel.ErrConflict for
-// attempts with absolutely no remote cleanup; other outcomes must remain
-// explicitly unknown. An error from native Store.ApplyControl does not have
-// this guarantee even when errors.Is(err, kernel.ErrConflict) is true.
+// Only a direct pre-control read or Kernel refusal may retire this external
+// adapter fence. A write-capable Store error never proves no effect.
 func (runner *Runner) releaseNoEffectCancellation(
 	ctx context.Context, turn Turn, intent Item, runID string, cause error,
 ) error {
 	if intent.ID == "" {
 		return cause
 	}
-	_, nativeKernel := runner.cancellation.(*kernel.Runtime)
 	_, preflightRead := cause.(cancellationReadNoEffect) //nolint:errorlint // Only a direct Harness-minted proof is valid.
-	nativeNoEffect := nativeKernel && kernel.IsControlNoEffect(cause)
-	// A mixed, same-Kernel Host Canceller may pass through the Kernel's
-	// unforgeable PhysicalExecutionStore busy-no-effect proof. Recheck its
-	// exact native RunKind before trusting it; arbitrary custom Cancellers
-	// cannot manufacture admission authority from an error string.
-	hostChildBusyNoEffect := false
-	if !nativeKernel && kernel.IsControlNoEffect(cause) && errors.Is(cause, kernel.ErrChildExecutionBusy) {
-		if owner, ok := runner.cancellation.(LocalKernelRunKindCanceller); ok && runner.runtime != nil {
-			if candidate, loadErr := runner.runtime.Load(ctx, runID); loadErr == nil {
-				hostChildBusyNoEffect = owner.OwnsKernelRunKind(runner.runtime, candidate.Run.Kind)
-			}
-		}
-	}
-	preDispatchNoEffect := preflightRead || nativeNoEffect || hostChildBusyNoEffect
-	customNoEffect := !preflightRead && !nativeKernel && errors.Is(cause, kernel.ErrConflict)
-	if !preDispatchNoEffect && !customNoEffect {
+	nativeNoEffect := kernel.IsControlNoEffect(cause)
+	if !preflightRead && !nativeNoEffect {
 		return cause
 	}
 	// This cancellation attempt is known not to have entered a physical
@@ -115,7 +89,7 @@ func (runner *Runner) releaseNoEffectCancellation(
 			}
 		}
 	}
-	if ledger != nil && (!runner.nativeBudget() || ledger.RunCancelled(runID)) {
+	if ledger != nil && ledger.RunCancelled(runID) {
 		// The shared budget was deliberately revoked BEFORE physical
 		// cancellation. An exact Kernel ChildGrant busy-no-effect does not
 		// erase that protective budget action, so never retire its Turn
@@ -123,7 +97,7 @@ func (runner *Runner) releaseNoEffectCancellation(
 		// witness and resume the SAME elected cancellation after the Tool
 		// result is reconciled. Only the original no-effect Kernel proof
 		// can mint this witness; generic Host failures remain quarantined.
-		if ledger.RunCancelled(runID) && (nativeNoEffect || hostChildBusyNoEffect) &&
+		if ledger.RunCancelled(runID) && nativeNoEffect &&
 			errors.Is(cause, kernel.ErrChildExecutionBusy) {
 			run, loadErr := runner.runtime.Load(recoveryCtx, runID)
 			if loadErr != nil || run.Run.ID != runID || terminalRuntimeStatus(run.Run.Status) {
@@ -143,14 +117,9 @@ func (runner *Runner) releaseNoEffectCancellation(
 	if err != nil || run.Run.ID != runID || terminalRuntimeStatus(run.Run.Status) {
 		return errors.Join(cause, err)
 	}
-	if preDispatchNoEffect && run.Run.Status != kernel.RunStatusRunning &&
+	if run.Run.Status != kernel.RunStatusRunning &&
 		run.Run.Status != kernel.RunStatusPausedBudget &&
 		run.Run.Status != kernel.RunStatusWaitingInput {
-		return cause
-	}
-	if customNoEffect && run.Run.Status != kernel.RunStatusRunning {
-		// The custom canceller contract remains deliberately narrow:
-		// accepting other statuses requires a native Kernel proof.
 		return cause
 	}
 	// A custom Store may ignore a Context deadline and return a late

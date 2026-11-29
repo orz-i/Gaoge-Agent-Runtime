@@ -12,10 +12,6 @@ import (
 // first-party persisted callback custody are re-proved instead. Custom remote
 // cancellers, live/unknown callbacks and old opaque histories retain their fence.
 func (runner *Runner) nativeRootCancellationReady(ctx context.Context, turn Turn, runID string, current kernel.Snapshot) bool {
-	native, ok := runner.cancellation.(*kernel.Runtime)
-	if !ok || native != runner.runtime {
-		return false
-	}
 	owner := runner.agent
 	root, err := loadTopLevelInvocation(ctx, runner.store, turn.ID)
 	if err != nil || root.ExecutionRefID != runID || validateRootRuntimeOwnership(root, current) != nil {

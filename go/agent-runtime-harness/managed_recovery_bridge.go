@@ -160,10 +160,6 @@ func (r *Runner) recoverManagedInvocation(ctx context.Context, inv Invocation) (
 // cancelManagedOriginal passes the authorized root cancellation to the same
 // native transaction as recovery admission; it creates no Host election.
 func (r *Runner) cancelManagedOriginal(ctx context.Context, turn Turn, inv Invocation, reason string) (Snapshot, bool, error) {
-	canceller, ok := r.cancellation.(*kernel.Runtime)
-	if !ok || canceller != r.runtime {
-		return Snapshot{}, false, nil
-	}
 	native, t, err := r.pendingManagedInvocation(ctx, inv, false)
 	if native == nil {
 		return Snapshot{}, err != nil, err

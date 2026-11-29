@@ -11,8 +11,7 @@ import (
 // This is not a terminal vote: actual Cancel still rechecks the native Run CAS,
 // grant barrier and post-Cancel custody before any intent can be closed.
 func (runner *Runner) quiescentDelegationCancellationReady(ctx context.Context, runID string, snapshot kernel.Snapshot) bool {
-	if runner == nil || snapshot.Run.ID != runID || snapshot.Run.Kind != agent.RunKind ||
-		!runner.localRelationCancellerOwnsKernel(agent.RunKind) {
+	if runner == nil || snapshot.Run.ID != runID || snapshot.Run.Kind != agent.RunKind {
 		return false
 	}
 	owner, err := runner.store.GetInvocationByExecutionRefID(ctx, runID)

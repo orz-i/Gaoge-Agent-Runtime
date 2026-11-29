@@ -12,8 +12,12 @@ import (
 // The root Agent is no exception to physical Kernel ownership. Two Kernels
 // can store identically named Runs; cancellation must not operate the foreign
 // Kernel or project its cancelled state into this Harness Turn.
-func TestPR82RootCancelRejectsForeignNativeKernelCanceller(t *testing.T) {
+func TestPR82RootCancelUsesOwningNativeKernel(t *testing.T) {
 	f := newPR82HandoffFixture(t)
+	f.store.mu.Lock()
+	delete(f.store.itemIDs, f.startedItemID)
+	f.store.items[f.turn.ID] = nil
+	f.store.mu.Unlock()
 	foreign, err := kernel.New(kernel.Dependencies{Store: memory.NewStore()})
 	if err != nil {
 		t.Fatal(err)
@@ -25,8 +29,7 @@ func TestPR82RootCancelRejectsForeignNativeKernelCanceller(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	f.runner.cancellation = foreign
-	_, cancelErr := f.runner.Cancel(t.Context(), f.turn.ID, "wrong Kernel must not be used")
+	_, cancelErr := f.runner.Cancel(t.Context(), f.turn.ID, "only the owning Kernel")
 	local, err := f.runtime.Load(t.Context(), original.ID)
 	if err != nil {
 		t.Fatal(err)
@@ -39,9 +42,9 @@ func TestPR82RootCancelRejectsForeignNativeKernelCanceller(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !errors.Is(cancelErr, ErrConflict) ||
-		elsewhere.Run.Status != kernel.RunStatusRunning || local.Run.Status != kernel.RunStatusRunning ||
-		turn.Status == TurnCancelled {
+	if cancelErr != nil ||
+		elsewhere.Run.Status != kernel.RunStatusRunning || local.Run.Status != kernel.RunStatusCancelled ||
+		turn.Status != TurnCancelled {
 		t.Fatalf("foreign native cancellation crossed ownership: local=%s foreign=%s turn=%s err=%v",
 			local.Run.Status, elsewhere.Run.Status, turn.Status, cancelErr)
 	}

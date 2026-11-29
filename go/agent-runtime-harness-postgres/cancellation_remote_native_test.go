@@ -1,0 +1,584 @@
+package harnesspostgres_test
+
+import (
+	"context"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	harness "github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-harness"
+	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/agent"
+	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/handoff"
+	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
+	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/tools"
+)
+
+var errProtocolUnknown = errors.New("original protocol operation outcome unknown")
+var protocolKey = []byte("original-test-protocol-key-32-bytes")
+
+type remoteGenerationPolicy struct{}
+
+func (remoteGenerationPolicy) PrepareDelegation(_ context.Context, _ tools.ExecutionRequest, q harness.DelegateRequest) (harness.DelegateRequest, error) {
+	if q.MemberID != "researcher" {
+		return q, harness.ErrInvalidRequest
+	}
+	q.MemberRevision, q.Remote = "v3", true
+	q.Agent = agent.StartRequest{}
+	return q, nil
+}
+
+type nativeRemoteState struct {
+	Owner    string
+	Task     string
+	CancelID string
+	Returned bool
+	Receipt  string
+	Proof    string
+}
+
+// The fixture models a protocol's native durable admission and original receipt,
+// not a Host cancellation callback. Real A2A/ACP wire behavior is tested in their
+// own modules and continuation-e2e; this matrix injects actual Store boundaries.
+type protocolRemote struct {
+	runtime          *kernel.Runtime
+	request          agent.StartRequest
+	owner            string
+	known, foreign   atomic.Bool
+	calls            atomic.Int64
+	entered, release chan struct{}
+}
+
+func (p *protocolRemote) RemoteRuntime() *kernel.Runtime { return p.runtime }
+func (p *protocolRemote) MatchesRemoteDelegation(d handoff.Delegation) bool {
+	return handoff.RemoteGoalOnly(d) && d.Remote && d.MemberID == "researcher" && d.MemberRevision == "v3" && d.ChildRunID != ""
+}
+func (p *protocolRemote) decode(s kernel.Snapshot) (nativeRemoteState, error) {
+	var state nativeRemoteState
+	if json.Unmarshal(s.State, &state) != nil || state.Owner != p.owner || state.Task != s.Run.ID || s.Run.Kind != handoff.RemoteAgentRunKind {
+		return state, handoff.ErrChildRunUnverified
+	}
+	proof := state.Proof
+	state.Proof = ""
+	if !handoff.VerifyRemoteProof(protocolKey, "test.native.remote", s, state, proof) ||
+		s.Run.Status != kernel.RunStatusRunning && (!state.Returned || state.Receipt != state.CancelID || state.CancelID == "") {
+		return state, handoff.ErrChildRunUnverified
+	}
+	state.Proof = proof
+	return state, nil
+}
+func (p *protocolRemote) ObservesFrozenRemoteShadow(rt *kernel.Runtime, d handoff.Delegation, s kernel.Snapshot) bool {
+	_, err := p.decode(s)
+	return rt == p.runtime && p.MatchesRemoteDelegation(d) && err == nil && s.Run.ID == p.request.ID &&
+		s.Run.Actor == p.request.Actor && s.Run.Thread == p.request.Thread && s.Run.RequestID == p.request.RequestID && s.Run.Goal == p.request.Goal
+}
+func (p *protocolRemote) encode(s kernel.Snapshot, state nativeRemoteState, revision uint64, status kernel.RunStatus) json.RawMessage {
+	state.Proof = ""
+	mac, err := handoff.RemoteProofMAC(protocolKey, "test.native.remote", s, state, revision, status, nil, nil, "", "")
+	if err != nil {
+		panic(err)
+	}
+	state.Proof = hex.EncodeToString(mac)
+	raw, err := json.Marshal(state)
+	if err != nil {
+		panic(err)
+	}
+	return raw
+}
+func (p *protocolRemote) apply(ctx context.Context, s kernel.Snapshot, state nativeRemoteState, status kernel.RunStatus, event string) (kernel.Snapshot, error) {
+	return p.runtime.Apply(ctx, s.Run.ID, s.Run.Revision, kernel.Mutation{Status: status,
+		State: p.encode(s, state, s.Run.Revision+1, status), Events: []kernel.EventDraft{{Type: event}}})
+}
+func (p *protocolRemote) StartRun(ctx context.Context, q agent.StartRequest) (kernel.Snapshot, error) {
+	if !agent.SupportsRemoteGoalOnly(q) {
+		return kernel.Snapshot{}, handoff.ErrChildRunUnverified
+	}
+	p.request = q
+	s := kernel.Snapshot{Run: kernel.Run{ID: q.ID, Kind: handoff.RemoteAgentRunKind, Actor: q.Actor, Thread: q.Thread, RequestID: q.RequestID, Goal: q.Goal, Status: kernel.RunStatusRunning, Revision: 1}}
+	return p.runtime.Create(ctx, kernel.CreateRequest{ID: q.ID, Kind: s.Run.Kind, Actor: q.Actor, Thread: q.Thread, RequestID: q.RequestID, Goal: q.Goal,
+		State: p.encode(s, nativeRemoteState{Owner: p.owner, Task: q.ID}, 1, kernel.RunStatusRunning)})
+}
+func (p *protocolRemote) LoadRun(ctx context.Context, id string) (kernel.Snapshot, error) {
+	s, err := p.runtime.Load(ctx, id)
+	if err != nil {
+		return s, err
+	}
+	state, err := p.decode(s)
+	if err != nil {
+		return s, err
+	}
+	if p.foreign.Load() {
+		s.Run.Goal = "foreign task"
+		return s, nil
+	}
+	if s.Run.Status != kernel.RunStatusRunning {
+		return s, nil
+	}
+	if state.CancelID == "" {
+		return s, nil
+	}
+	if !state.Returned || !p.known.Load() {
+		return s, errProtocolUnknown
+	}
+	state.Receipt = state.CancelID
+	return p.apply(ctx, s, state, kernel.RunStatusCancelled, "test.remote.receipt")
+}
+func (p *protocolRemote) CancelRemote(ctx context.Context, id string, revision uint64) (kernel.Snapshot, error) {
+	s, err := p.runtime.Load(ctx, id)
+	if err != nil {
+		return s, err
+	}
+	if s.Run.Revision != revision {
+		return s, kernel.ErrConflict
+	}
+	state, err := p.decode(s)
+	if err != nil {
+		return s, err
+	}
+	if s.Run.Status != kernel.RunStatusRunning {
+		return s, nil
+	}
+	if state.CancelID != "" {
+		return p.LoadRun(ctx, id)
+	}
+	state.CancelID = id + ":cancel:1"
+	s, err = p.apply(ctx, s, state, kernel.RunStatusRunning, "test.remote.cancel_admitted")
+	if err != nil {
+		return s, err
+	}
+	p.calls.Add(1)
+	if p.entered != nil {
+		close(p.entered)
+		<-p.release
+	}
+	state.Returned = true
+	s, err = p.apply(context.WithoutCancel(ctx), s, state, kernel.RunStatusRunning, "test.remote.returned")
+	if err != nil {
+		return s, err
+	}
+	return p.LoadRun(ctx, id)
+}
+
+type remoteProtocolStore struct {
+	generationStore
+	remote                   *protocolRemote
+	kernel                   generationKernelPorts
+	phase                    string
+	hit                      bool
+	claimReady, claimProceed chan struct{}
+	claimOnce                sync.Once
+	reopen                   func() kernel.Store
+}
+
+func (s *remoteProtocolStore) setGenerationReopen(reopen func() kernel.Store) { s.reopen = reopen }
+
+func (*remoteProtocolStore) hostProtocolFixture() bool { return true }
+func (s *remoteProtocolStore) generationRemote(rt *kernel.Runtime) handoff.ChildRunnerResolver {
+	s.remote.runtime = rt
+	return handoff.ChildRunnerResolverFunc(func(context.Context, handoff.Delegation) (handoff.ChildRunner, error) { return s.remote, nil })
+}
+func (s *remoteProtocolStore) wrapGenerationKernel(k kernel.Store) kernel.Store {
+	s.kernel = k.(generationKernelPorts)
+	return &remoteProtocolKernel{generationKernelPorts: s.kernel, cut: s}
+}
+
+type remoteProtocolKernel struct {
+	generationKernelPorts
+	cut *remoteProtocolStore
+}
+
+func (s *remoteProtocolKernel) Commit(ctx context.Context, id string, revision uint64, m kernel.StoreMutation, a kernel.CommitAuthority) (kernel.Snapshot, bool, error) {
+	p := s.cut
+	stage := ""
+	for _, event := range m.Events {
+		switch event.Type {
+		case "test.remote.cancel_admitted":
+			stage = "admission"
+		case "test.remote.returned":
+			stage = "return"
+		case "test.remote.receipt":
+			stage = "receipt"
+		}
+	}
+	if stage == "admission" && p.claimReady != nil {
+		p.claimOnce.Do(func() { close(p.claimReady); <-p.claimProceed })
+	}
+	cut := stage != "" && !p.hit && strings.HasPrefix(p.phase, stage+"-")
+	if cut {
+		p.hit = true
+		if strings.HasSuffix(p.phase, "before") {
+			return kernel.Snapshot{}, false, errCancellationPhaseCut
+		}
+	}
+	out, changed, err := s.generationKernelPorts.Commit(ctx, id, revision, m, a)
+	if cut && err == nil {
+		return kernel.Snapshot{}, changed, errCancellationPhaseCut
+	}
+	return out, changed, err
+}
+
+type remoteFixture struct {
+	protocolFixture
+	remote *protocolRemote
+	cut    *remoteProtocolStore
+}
+
+func newRemoteFixture(t *testing.T, backend string) remoteFixture {
+	t.Helper()
+	p := &protocolRemote{owner: "original-protocol"}
+	cut := &remoteProtocolStore{remote: p}
+	r, s, rt, a, req := newGenerationHarnessBackend(t, backend, &generationModel{}, func(base generationStore) generationStore { cut.generationStore = base; return cut })
+	started, err := r.StartAgentTurn(t.Context(), req)
+	if err != nil || len(started.Subtasks) != 1 {
+		t.Fatalf("remote fixture: %+v %v", started.Turn, err)
+	}
+	root, _ := harness.TopLevelInvocation(started)
+	child, err := s.GetInvocationByExecutionRefID(t.Context(), started.Subtasks[0].RunID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return remoteFixture{protocolFixture: protocolFixture{r: r, store: s, runtime: rt, agent: a, started: started, root: root, child: child}, remote: p, cut: cut}
+}
+func (f remoteFixture) controller(t *testing.T) *harness.Runner {
+	t.Helper()
+	c, err := handoff.New(handoff.Config{Local: f.agent, PrepareLocal: true, Remote: f.cut.generationRemote(f.runtime)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := harness.NewRunner(harness.Dependencies{Runtime: f.runtime, Agent: f.agent, Store: f.store, Handoffs: c})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+func (f remoteFixture) cancel(t *testing.T, r *harness.Runner, entry string) error {
+	t.Helper()
+	switch entry {
+	case "invocation":
+		_, err := r.CancelInvocation(t.Context(), f.child.ID, "original native operation")
+		return err
+	case "subtask":
+		_, err := r.CancelSubtask(t.Context(), f.started.Turn.ID, f.started.Subtasks[0].ID, "original native operation")
+		return err
+	default:
+		_, err := r.Cancel(t.Context(), f.started.Turn.ID, "original native operation")
+		return err
+	}
+}
+func (f remoteFixture) assertNoHostAuthority(t *testing.T) {
+	t.Helper()
+	for _, item := range protocolItems(t, f.store, f.started.Turn.ID) {
+		if item.ParentItemID == harness.CancellationFenceParentItemID || item.ParentItemID == "harness.cancel.effect" {
+			t.Fatalf("protocol elected Host cancellation authority: %+v", item)
+		}
+	}
+}
+
+func TestCancellationProtocolUnknownEffectsNeverReenterOrBorrowNativeProof(t *testing.T) {
+	for _, backend := range generationBackends {
+		for _, entry := range []string{"root", "invocation", "subtask"} {
+			for _, inside := range []bool{false, true} {
+				name := backend + "/" + entry + "/returned"
+				if inside {
+					name = backend + "/" + entry + "/inside"
+				}
+				t.Run(name, func(t *testing.T) {
+					f := newRemoteFixture(t, backend)
+					if inside {
+						f.remote.entered, f.remote.release = make(chan struct{}), make(chan struct{})
+					}
+					done := make(chan error, 1)
+					go func() { done <- f.cancel(t, f.r, entry) }()
+					if inside {
+						defer func() { close(f.remote.release); <-done }()
+						select {
+						case <-f.remote.entered:
+						case <-time.After(10 * time.Second):
+							t.Fatal("protocol callback not entered")
+						}
+					} else if err := <-done; !errors.Is(err, errProtocolUnknown) {
+						t.Fatal(err)
+					}
+					for range 2 {
+						if err := f.cancel(t, f.controller(t), entry); !errors.Is(err, harness.ErrCancellationOutcomeUnknown) {
+							t.Fatal(err)
+						}
+					}
+					if f.remote.calls.Load() != 1 {
+						t.Fatal("unknown protocol operation redispatched")
+					}
+					s, err := f.runtime.Load(t.Context(), f.child.ExecutionRefID)
+					if err != nil || s.Run.Status != kernel.RunStatusRunning {
+						t.Fatalf("unknown remote operation retired: %s %v", s.Run.Status, err)
+					}
+					f.assertNoHostAuthority(t)
+				})
+			}
+		}
+	}
+}
+
+func TestCancellationProtocolKernelTerminalDoesNotSignRemoteReceipt(t *testing.T) {
+	for _, backend := range generationBackends {
+		t.Run(backend, func(t *testing.T) {
+			f := newRemoteFixture(t, backend)
+			if err := f.cancel(t, f.r, "invocation"); !errors.Is(err, errProtocolUnknown) {
+				t.Fatal(err)
+			}
+			s, err := f.runtime.Load(t.Context(), f.child.ExecutionRefID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err = f.runtime.Cancel(t.Context(), s.Run.ID, s.Run.Revision, "bare local terminal"); err != nil {
+				t.Fatal(err)
+			}
+			if err = f.cancel(t, f.controller(t), "invocation"); err == nil {
+				t.Fatal("bare Kernel terminal forged a protocol receipt")
+			}
+			if f.remote.calls.Load() != 1 {
+				t.Fatal("forged local terminal replayed remote operation")
+			}
+		})
+	}
+}
+
+func TestCancellationProtocolRootCannotRedispatchUnknownDescendant(t *testing.T) {
+	for _, backend := range generationBackends {
+		t.Run(backend, func(t *testing.T) {
+			f := newRemoteFixture(t, backend)
+			for range 2 {
+				if err := f.cancel(t, f.controller(t), "root"); !errors.Is(err, harness.ErrCancellationOutcomeUnknown) {
+					t.Fatal(err)
+				}
+			}
+			if f.remote.calls.Load() != 1 {
+				t.Fatal("root replayed unknown descendant")
+			}
+			f.assertNoHostAuthority(t)
+		})
+	}
+}
+
+func TestCancellationProtocolOriginalOwnerReconcilesWithoutRedispatch(t *testing.T) {
+	for _, backend := range generationBackends {
+		t.Run(backend, func(t *testing.T) {
+			f := newRemoteFixture(t, backend)
+			if err := f.cancel(t, f.r, "invocation"); !errors.Is(err, errProtocolUnknown) {
+				t.Fatal(err)
+			}
+			f.remote.known.Store(true)
+			foreign := &protocolRemote{runtime: f.runtime, request: f.remote.request, owner: "foreign-protocol"}
+			route, err := handoff.New(handoff.Config{Local: f.agent, PrepareLocal: true, Remote: handoff.ChildRunnerResolverFunc(func(context.Context, handoff.Delegation) (handoff.ChildRunner, error) { return foreign, nil })})
+			if err != nil {
+				t.Fatal(err)
+			}
+			foreignHost, err := harness.NewRunner(harness.Dependencies{Runtime: f.runtime, Agent: f.agent, Store: f.store, Handoffs: route})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err = f.cancel(t, foreignHost, "invocation"); err == nil || foreign.calls.Load() != 0 {
+				t.Fatal("foreign protocol inherited original admission")
+			}
+			f.remote.foreign.Store(true)
+			if err := f.cancel(t, f.controller(t), "invocation"); err == nil {
+				t.Fatal("foreign same-ID original receipt accepted")
+			}
+			f.remote.foreign.Store(false)
+			if err := f.cancel(t, f.controller(t), "invocation"); err != nil {
+				t.Fatal(err)
+			}
+			s, err := f.runtime.Load(t.Context(), f.child.ExecutionRefID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			state, err := f.remote.decode(s)
+			if err != nil || s.Run.Status != kernel.RunStatusCancelled || state.Receipt != s.Run.ID+":cancel:1" || f.remote.calls.Load() != 1 {
+				t.Fatalf("original receipt lost or replayed: %+v %v", state, err)
+			}
+			f.assertNoHostAuthority(t)
+		})
+	}
+}
+
+func TestCancellationProtocolNativeDurableCutRecovery(t *testing.T) {
+	for _, backend := range generationBackends {
+		for _, entry := range []string{"invocation", "subtask"} {
+			for _, phase := range []string{"admission-before", "admission-ack-loss", "return-before", "return-ack-loss", "receipt-before", "receipt-ack-loss"} {
+				t.Run(backend+"/"+entry+"/"+phase, func(t *testing.T) {
+					f := newRemoteFixture(t, backend)
+					f.cut.phase = phase
+					f.remote.known.Store(true)
+					if err := f.cancel(t, f.r, entry); !errors.Is(err, errCancellationPhaseCut) || !f.cut.hit {
+						t.Fatalf("native cut not reached: hit=%t %v", f.cut.hit, err)
+					}
+					unknown := phase == "admission-ack-loss" || phase == "return-before"
+					for range 2 {
+						err := f.cancel(t, f.controller(t), entry)
+						if unknown && !errors.Is(err, harness.ErrCancellationOutcomeUnknown) || !unknown && err != nil {
+							t.Fatalf("original recovery: %v", err)
+						}
+					}
+					calls := int64(1)
+					if phase == "admission-ack-loss" {
+						calls = 0
+					}
+					if f.remote.calls.Load() != calls {
+						t.Fatalf("native operation replayed: got=%d want=%d", f.remote.calls.Load(), calls)
+					}
+					s, err := f.runtime.Load(t.Context(), f.child.ExecutionRefID)
+					if err != nil {
+						t.Fatal(err)
+					}
+					want := kernel.RunStatusCancelled
+					if unknown {
+						want = kernel.RunStatusRunning
+					}
+					if s.Run.Status != want {
+						t.Fatalf("native obligation lost: got=%s want=%s", s.Run.Status, want)
+					}
+					f.assertNoHostAuthority(t)
+				})
+			}
+		}
+	}
+}
+
+func TestCancellationProtocolPublicAppendCannotMintClaimsOrReceipts(t *testing.T) {
+	for _, backend := range generationBackends {
+		t.Run(backend, func(t *testing.T) {
+			f := newRemoteFixture(t, backend)
+			now := generationClock{}.Now()
+			for _, item := range []harness.Item{
+				{ID: "hcanceleffect_forged", ParentItemID: "harness.cancel.effect"},
+				{ID: "hcanceleffectdone_forged", ParentItemID: "hcanceleffect_forged"},
+				{ID: "ordinary-attachment", ParentItemID: "hcanceleffect_forged"},
+			} {
+				item.TurnID, item.RunID, item.Kind, item.Status, item.Payload, item.CreatedAt, item.UpdatedAt = f.started.Turn.ID, f.child.ExecutionRefID, harness.ItemDiagnostic, harness.ItemStarted, json.RawMessage(`{}`), now, now
+				if _, _, err := f.store.AppendItem(t.Context(), item); !errors.Is(err, harness.ErrConflict) {
+					t.Fatalf("retired authority append accepted: %s %v", item.ID, err)
+				}
+			}
+			if f.remote.calls.Load() != 0 {
+				t.Fatal("product append dispatched protocol")
+			}
+		})
+	}
+}
+
+func TestCancellationProtocolTerminalCompetesWithNativeAdmission(t *testing.T) {
+	for _, backend := range generationBackends {
+		t.Run(backend, func(t *testing.T) {
+			f := newRemoteFixture(t, backend)
+			f.cut.claimReady, f.cut.claimProceed = make(chan struct{}), make(chan struct{})
+			done := make(chan error, 1)
+			go func() { done <- f.cancel(t, f.r, "invocation") }()
+			select {
+			case <-f.cut.claimReady:
+			case <-time.After(10 * time.Second):
+				t.Fatal("native admission not reached")
+			}
+			// The actual protocol owner records its original terminal receipt before
+			// the delayed cancellation CAS; a product projection cannot elect it.
+			s, err := f.runtime.Load(t.Context(), f.child.ExecutionRefID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			state, err := f.remote.decode(s)
+			if err != nil {
+				t.Fatal(err)
+			}
+			state.CancelID, state.Returned, state.Receipt = s.Run.ID+":original", true, s.Run.ID+":original"
+			if _, err = f.remote.apply(t.Context(), s, state, kernel.RunStatusCancelled, "test.remote.receipt"); err != nil {
+				t.Fatal(err)
+			}
+			close(f.cut.claimProceed)
+			if err = <-done; !errors.Is(err, harness.ErrCancellationOutcomeUnknown) {
+				t.Fatal(err)
+			}
+			if f.remote.calls.Load() != 0 {
+				t.Fatal("delayed native admission entered after original terminal receipt")
+			}
+			if err = f.cancel(t, f.controller(t), "invocation"); err != nil {
+				t.Fatal(err)
+			}
+			f.assertNoHostAuthority(t)
+		})
+	}
+}
+
+func TestCancellationProtocolAdmittedCallbackBlocksTerminalUntilOriginalReturn(t *testing.T) {
+	for _, backend := range generationBackends {
+		t.Run(backend, func(t *testing.T) {
+			f := newRemoteFixture(t, backend)
+			f.remote.entered, f.remote.release = make(chan struct{}), make(chan struct{})
+			done := make(chan error, 1)
+			finished := make(chan struct{})
+			var release sync.Once
+			go func() { defer close(finished); done <- f.cancel(t, f.r, "invocation") }()
+			defer func() { release.Do(func() { close(f.remote.release) }); <-finished }()
+			select {
+			case <-f.remote.entered:
+			case <-time.After(10 * time.Second):
+				t.Fatal("admitted callback did not enter")
+			}
+			f.remote.known.Store(true)
+			if err := f.cancel(t, f.controller(t), "invocation"); !errors.Is(err, harness.ErrCancellationOutcomeUnknown) {
+				t.Fatalf("in-flight original callback acknowledged prematurely: %v", err)
+			}
+			child, err := f.store.GetInvocation(t.Context(), f.child.ID)
+			if err != nil || child.Status != f.child.Status || child.Revision != f.child.Revision || f.remote.calls.Load() != 1 {
+				t.Fatalf("terminal product projection bypassed native admission: %+v %v", child, err)
+			}
+			release.Do(func() { close(f.remote.release) })
+			if err = <-done; err != nil {
+				t.Fatal(err)
+			}
+			if err = f.cancel(t, f.controller(t), "invocation"); err != nil || f.remote.calls.Load() != 1 {
+				t.Fatalf("original return replayed protocol: %v", err)
+			}
+			f.assertNoHostAuthority(t)
+		})
+	}
+}
+
+func TestCancellationProtocolSQLiteReopenKeepsOriginalOperation(t *testing.T) {
+	for _, phase := range []string{"admission-before", "admission-ack-loss", "return-before", "return-ack-loss", "receipt-before", "receipt-ack-loss"} {
+		t.Run(phase, func(t *testing.T) {
+			f := newRemoteFixture(t, "native-sqlite")
+			f.cut.phase = phase
+			f.remote.known.Store(true)
+			if err := f.cancel(t, f.r, "invocation"); !errors.Is(err, errCancellationPhaseCut) || !f.cut.hit {
+				t.Fatalf("native cut not reached: %v", err)
+			}
+			if f.cut.reopen == nil {
+				t.Fatal("missing real SQLite reopen")
+			}
+			rt, err := kernel.New(kernel.Dependencies{Store: f.cut.reopen()})
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.runtime, f.remote.runtime = rt, rt
+			f.agent, err = agent.NewRunner(agent.Dependencies{Runtime: rt, Model: &generationModel{calls: 10}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			unknown := phase == "admission-ack-loss" || phase == "return-before"
+			err = f.cancel(t, f.controller(t), "invocation")
+			if unknown && !errors.Is(err, harness.ErrCancellationOutcomeUnknown) || !unknown && err != nil {
+				t.Fatalf("reopened operation lost original disposition: %v", err)
+			}
+			calls := int64(1)
+			if phase == "admission-ack-loss" {
+				calls = 0
+			}
+			if f.remote.calls.Load() != calls {
+				t.Fatalf("SQLite reopen replayed operation: got=%d want=%d", f.remote.calls.Load(), calls)
+			}
+			f.assertNoHostAuthority(t)
+		})
+	}
+}

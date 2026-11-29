@@ -123,7 +123,6 @@ func TestPR82HandoffCancelRequiresFixedActualChildKernel(t *testing.T) {
 				t.Fatal(err)
 			}
 			f.runner.handoffs = coordinator
-			f.runner.cancellation = local
 			d := f.delegation()
 			if err = f.runner.prepareHandoffChild(t.Context(), f.turn, f.parent, d, f.startedItemID); err != nil {
 				t.Fatal(err)
@@ -188,7 +187,6 @@ func TestPR82HandoffWithoutGrantCannotCancelCollidingRun(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.runner.cancellation = f.runtime
 	child, err := f.store.GetInvocationByExecutionRefID(t.Context(), d.ChildRunID)
 	if err != nil {
 		t.Fatal(err)
@@ -207,52 +205,9 @@ func TestPR82HandoffWithoutGrantCannotCancelCollidingRun(t *testing.T) {
 	}
 }
 
-type pr82NonterminalChildCanceller struct{ runtime *kernel.Runtime }
-
-func (c pr82NonterminalChildCanceller) OwnsKernelRuntime(runtime *kernel.Runtime) bool {
-	return c.runtime != nil && c.runtime == runtime
-}
-
-func (c pr82NonterminalChildCanceller) Cancel(ctx context.Context, id string, _ uint64, _ string) (kernel.Snapshot, error) {
-	return c.runtime.Load(ctx, id)
-}
-
-func TestPR82NonterminalCancellationReceiptCannotSettleHandoff(t *testing.T) {
-	f := newPR82HandoffFixture(t)
-	d := f.delegation()
-	coordinator, err := handoff.New(handoff.Config{Local: &pr82BoundKernelChild{runtime: f.runtime}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	f.runner.handoffs = coordinator
-	if err = f.runner.prepareHandoffChild(t.Context(), f.turn, f.parent, d, f.startedItemID); err != nil {
-		t.Fatal(err)
-	}
-	if _, err = f.runner.dispatchHandoff(t.Context(), f.turn, f.parentRun, d, f.startedItemID); !errors.Is(err, handoff.ErrChildPending) {
-		t.Fatalf("start=%v", err)
-	}
-	child, err := f.store.GetInvocationByExecutionRefID(t.Context(), d.ChildRunID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	f.runner.cancellation = pr82NonterminalChildCanceller{runtime: f.runtime}
-	_, cancelErr := f.runner.CancelInvocation(t.Context(), child.ID, "must be terminal")
-	items, err := f.store.ListItems(t.Context(), f.turn.ID, 0, 500)
-	if err != nil {
-		t.Fatal(err)
-	}
-	current, err := f.store.GetInvocation(t.Context(), child.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !errors.Is(cancelErr, ErrHandoffCancellationUnverified) || !ActiveCancellationFence(items) || current.Status != child.Status {
-		t.Fatalf("nonterminal Cancel claimed success: err=%v fenced=%v child=%s", cancelErr, ActiveCancellationFence(items), current.Status)
-	}
-}
-
 // A trusted static ChildRunner is still insufficient if the configured
 // Canceller operates on a different Kernel with an identical Run identity.
-func TestPR82HandoffCancelRejectsForeignKernelCanceller(t *testing.T) {
+func TestPR82HandoffCancelUsesOwningNativeKernel(t *testing.T) {
 	f := newPR82HandoffFixture(t)
 	d := f.delegation()
 	coordinator, err := handoff.New(handoff.Config{Local: &pr82BoundKernelChild{runtime: f.runtime}})
@@ -280,7 +235,6 @@ func TestPR82HandoffCancelRejectsForeignKernelCanceller(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.runner.cancellation = foreign
 	_, cancelErr := f.runner.CancelInvocation(t.Context(), child.ID, "must use owning Canceller")
 	localSnapshot, err := f.runtime.Load(t.Context(), d.ChildRunID)
 	if err != nil {
@@ -294,8 +248,8 @@ func TestPR82HandoffCancelRejectsForeignKernelCanceller(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !errors.Is(cancelErr, ErrHandoffCancellationUnverified) || localSnapshot.Run.Status != kernel.RunStatusRunning ||
-		foreignSnapshot.Run.Status != kernel.RunStatusRunning || persisted.Status != child.Status {
+	if cancelErr != nil || localSnapshot.Run.Status != kernel.RunStatusCancelled ||
+		foreignSnapshot.Run.Status != kernel.RunStatusRunning || persisted.Status != InvocationCancelled {
 		t.Fatalf("P1: wrong Canceller mutated foreign Kernel: err=%v local=%s foreign=%s child=%s", cancelErr, localSnapshot.Run.Status, foreignSnapshot.Run.Status, persisted.Status)
 	}
 }

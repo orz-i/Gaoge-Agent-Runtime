@@ -306,7 +306,12 @@ func (runner *ShadowRunner) CancelRemote(
 	if err != nil || !shadowRunRefreshable(snapshot.Run.Status) {
 		return snapshot, err
 	}
-	if state.PendingCancel || (state.PendingMessageID != "" && !state.PendingMessageReturned) {
+	if state.PendingCancel {
+		// Recovery observes the original Task only. The protocol's persisted
+		// admission, not a Host receipt or a new caller, forbids another RPC.
+		return runner.LoadRun(ctx, runID)
+	}
+	if state.PendingMessageID != "" && !state.PendingMessageReturned {
 		return snapshot, ErrRemoteOutcomeUnknown
 	}
 	if state.RemoteTaskID == "" || state.RemoteContextID == "" {

@@ -17,7 +17,6 @@ import (
 // before the owner has been proved. Physical control requires the frozen root owner.
 func TestRootCancelMustNotControlForeignPhysicalRun(t *testing.T) {
 	runner, store, turn, root, actor, thread := rootOutputOwnedNativeFixture(t)
-	runner.cancellation = runner.runtime
 	foreign, err := runner.runtime.Create(t.Context(), kernel.CreateRequest{
 		ID: root.ExecutionRefID, Kind: agent.RunKind, Actor: actor, Thread: thread,
 		RequestID: "foreign-work", Goal: "foreign user's task instead of answer", State: json.RawMessage(`{}`),

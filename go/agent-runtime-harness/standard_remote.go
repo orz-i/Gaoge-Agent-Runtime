@@ -11,8 +11,7 @@ import (
 
 func (runner *Runner) standardRemoteCoordinator() *handoff.Coordinator {
 	c, ok := runner.handoffs.(*handoff.Coordinator)
-	native, local := runner.cancellation.(*kernel.Runtime)
-	if !ok || !local || native != runner.runtime || !c.OwnsRemoteRoutes(runner.runtime) {
+	if !ok || !c.OwnsRemoteRoutes(runner.runtime) {
 		return nil
 	}
 	return c
@@ -25,8 +24,7 @@ func (runner *Runner) standardRemoteCoordinator() *handoff.Coordinator {
 func (runner *Runner) standardDelegationReceiptOwner() *agent.Runner {
 	original := runner.agent
 	coordinator, bound := runner.handoffs.(*handoff.Coordinator)
-	native, local := runner.cancellation.(*kernel.Runtime)
-	if !bound || !local || native != runner.runtime {
+	if !bound {
 		return nil
 	}
 	if coordinator.LocalAgent(runner.runtime) == original {
@@ -109,23 +107,4 @@ func (runner *Runner) refreshStandardRemoteChildren(ctx context.Context, turn Tu
 		return runner.syncTerminalDelegations(ctx, turn, proven)
 	}
 	return nil
-}
-
-func (runner *Runner) observeStandardRemoteCancellation(ctx context.Context, effect CancellationEffect) (kernel.Snapshot, error) {
-	if runner.standardRemoteCoordinator() == nil {
-		return kernel.Snapshot{}, ErrCancellationOutcomeUnknown
-	}
-	owner, err := runner.store.GetInvocationByExecutionRefID(ctx, effect.RunID)
-	if err != nil || owner.TurnID != effect.TurnID {
-		return kernel.Snapshot{}, ErrCancellationOutcomeUnknown
-	}
-	current, err := runner.runtime.Load(ctx, effect.RunID)
-	if err != nil || !sameCancellationRunOrigin(effect.Before, current.Run) {
-		return kernel.Snapshot{}, ErrCancellationOutcomeUnknown
-	}
-	result, err := runner.observeOriginalRemote(ctx, owner, current)
-	if err != nil || !terminalRuntimeStatus(result.Run.Status) {
-		return kernel.Snapshot{}, ErrCancellationOutcomeUnknown
-	}
-	return result, nil
 }

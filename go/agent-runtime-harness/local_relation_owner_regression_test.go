@@ -25,7 +25,6 @@ func TestDelegationRelationCannotBorrowUnrelatedNativeAgentRoot(t *testing.T) {
 	if err = f.runner.verifyLocalRelationRun(t.Context(), f.parentRun, true); !errors.Is(err, ErrRuntimeCancellationUnverified) {
 		t.Fatalf("forged delegation edge borrowed valid native root execution authority: %v", err)
 	}
-	f.runner.cancellation = f.runtime
 	if _, _, err = f.runner.cancelRuntimeRun(t.Context(), Turn{ID: f.parent.TurnID}, f.parentRun.Run.ID, "forged parent cancellation", &f.parent); !errors.Is(err, ErrRuntimeCancellationUnverified) {
 		t.Fatalf("forged delegation index reached physical cancellation: %v", err)
 	}

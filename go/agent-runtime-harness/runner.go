@@ -595,7 +595,6 @@ type Dependencies struct {
 	Catalog      tools.Catalog
 	Handoffs     HandoffStarter
 	Relations    RunRelationSource
-	Cancellation RuntimeCanceller
 	Interactions InteractionResponseHandler
 	Budget       *BudgetAuthority
 	Execution    ExecutionPolicy
@@ -627,7 +626,6 @@ type Runner struct {
 	handoffs         HandoffStarter
 	relations        runrelation.Recorder
 	relationReader   RunRelationSource
-	cancellation     RuntimeCanceller
 	interactions     InteractionResponseHandler
 	budgets          *BudgetAuthority
 	execution        ExecutionPolicy
@@ -665,14 +663,12 @@ func NewRunner(dependencies Dependencies) (*Runner, error) {
 		host, supported := dependencies.Store.(kernel.ManagedRecoveryHostStore)
 		if !supported || !native.ObservesKernelRuntime(dependencies.Runtime) || !dependencies.Runtime.UsesManagedRecoveryHost(host) ||
 			!native.NativeRootCallbacksScoped() || dependencies.Interactions != nil ||
-			(dependencies.Cancellation != nil && dependencies.Cancellation != dependencies.Runtime) ||
 			(dependencies.Budget != nil && dependencies.Budget.dependencies.Runtime != dependencies.Runtime) {
 			return nil, ErrInvalidRequest
 		}
 	}
 	if dependencies.Budget != nil {
-		if dependencies.Budget.dependencies.Runtime != dependencies.Runtime ||
-			(dependencies.Cancellation != nil && dependencies.Cancellation != dependencies.Runtime) {
+		if dependencies.Budget.dependencies.Runtime != dependencies.Runtime {
 			return nil, ErrInvalidRequest
 		}
 		adapter, err := dependencies.Budget.Adapter()
@@ -683,20 +679,12 @@ func NewRunner(dependencies Dependencies) (*Runner, error) {
 	if dependencies.Clock == nil {
 		dependencies.Clock = systemClock{}
 	}
-	if dependencies.Cancellation == nil {
-		dependencies.Cancellation = dependencies.Runtime
-	}
-	// An unrelated native Kernel cannot cancel this Harness's Runs. Check
-	// composition up front and retain the operation-level fence as well.
-	if native, ok := dependencies.Cancellation.(*kernel.Runtime); ok && native != dependencies.Runtime {
-		return nil, ErrInvalidRequest
-	}
 	execution, err := dependencies.Execution.Resolve()
 	if err != nil {
 		return nil, err
 	}
 	runner := &Runner{
-		runtime: dependencies.Runtime, agent: dependencies.Agent, cancellation: dependencies.Cancellation,
+		runtime: dependencies.Runtime, agent: dependencies.Agent,
 		store: dependencies.Store, clock: dependencies.Clock,
 		turnFeed: dependencies.TurnFeed,
 		context:  dependencies.Context, catalog: dependencies.Catalog,
@@ -1036,26 +1024,6 @@ func (runner *Runner) Cancel(ctx context.Context, turnID string, reason string) 
 	}
 	if managed, recognized, managedErr := runner.cancelManagedOriginal(ctx, turn, invocation, reason); recognized {
 		return managed, managedErr
-	}
-	if native := runner.agent; runner.cancellation != runner.runtime {
-		// An independent Host canceller cannot inherit the native Kernel's
-		// ability to fence a running callback. Reject before electing or
-		// invoking any external cleanup, without minting a Host Start grant.
-		if _, checkErr := runner.runtime.LookupChildExecution(ctx, invocation.ExecutionRefID); checkErr == nil {
-			if !runner.localRelationCancellerOwnsKernel(agent.RunKind) {
-				return Snapshot{}, ErrConflict
-			}
-			current, loadErr := runner.runtime.Load(ctx, invocation.ExecutionRefID)
-			if loadErr != nil {
-				return Snapshot{}, loadErr
-			}
-			scope, proofErr := native.RootDeferredCleanupEligibility(ctx, current.Run.ID, current.Run.Revision)
-			if proofErr != nil || !scope.Valid() {
-				return Snapshot{}, errors.Join(ErrConflict, proofErr)
-			}
-		} else if !errors.Is(checkErr, kernel.ErrNotFound) {
-			return Snapshot{}, checkErr
-		}
 	}
 	intent, err := runner.cancelPreflightWithIntent(ctx, turn, invocation.ExecutionRefID,
 		func() error {

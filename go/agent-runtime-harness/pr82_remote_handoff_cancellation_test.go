@@ -39,7 +39,6 @@ func pr82StartedRemoteHandoff(t *testing.T, role bool) (*pr82HandoffFixture, Inv
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.runner.cancellation = f.runtime
 	return f, child
 }
 
@@ -201,7 +200,6 @@ func TestPR82LocalHandoffChildStillUsesVerifiedKernelCancellation(t *testing.T) 
 	if _, err := f.runner.dispatchHandoff(t.Context(), f.turn, f.parentRun, delegation, f.startedItemID); !errors.Is(err, handoff.ErrChildPending) {
 		t.Fatal(err)
 	}
-	f.runner.cancellation = f.runtime
 	child, err := f.store.GetInvocationByExecutionRefID(t.Context(), delegation.ChildRunID)
 	if err != nil {
 		t.Fatal(err)
@@ -215,8 +213,8 @@ func TestPR82LocalHandoffChildStillUsesVerifiedKernelCancellation(t *testing.T) 
 
 // A2A has a local shadow with a2a.remote RunKind. Default Kernel Cancel
 // would terminate only that shadow and never call the remote A2A CancelTask.
-// A Host-supplied RuntimeCanceller must own verified external cleanup.
-func TestPR82DefaultKernelCancellerCannotFalsifyA2AShadowCancellation(t *testing.T) {
+// Only the original protocol adapter can acknowledge remote cleanup.
+func TestPR82NativeKernelCannotFalsifyA2AShadowCancellation(t *testing.T) {
 	for _, role := range []bool{false, true} {
 		for _, rootCancel := range []bool{false, true} {
 			f := newPR82HandoffFixture(t)
@@ -240,7 +238,6 @@ func TestPR82DefaultKernelCancellerCannotFalsifyA2AShadowCancellation(t *testing
 			if _, err := f.runner.dispatchHandoff(t.Context(), f.turn, f.parentRun, delegation, f.startedItemID); !errors.Is(err, handoff.ErrChildPending) {
 				t.Fatal(err)
 			}
-			f.runner.cancellation = f.runtime
 			var err error
 			if rootCancel {
 				_, err = f.runner.Cancel(t.Context(), f.turn.ID, "stop")

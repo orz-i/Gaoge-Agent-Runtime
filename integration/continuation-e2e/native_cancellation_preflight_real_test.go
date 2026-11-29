@@ -5,7 +5,6 @@ import (
 	"errors"
 	"os"
 	"strings"
-	"sync/atomic"
 	"testing"
 
 	harness "github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-harness"
@@ -15,22 +14,9 @@ import (
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
 )
 
-type customRealPreflightCancellationRecorder struct {
-	runtime *kernel.Runtime
-	calls   atomic.Int32
-}
-
-func (c *customRealPreflightCancellationRecorder) Cancel(
-	ctx context.Context, runID string, revision uint64, reason string,
-) (kernel.Snapshot, error) {
-	c.calls.Add(1)
-	return c.runtime.Cancel(ctx, runID, revision, reason)
-}
-
-// The first Kernel Load is owned by Harness, before it calls either native
-// or custom RuntimeCanceller. A disconnect at this read must retire only
-// the proven no-effect intent; the fresh caller may then safely cancel.
-func TestRealPostgresCustomCancellerPreflightReadRecoveryAcrossConnections(t *testing.T) {
+// A disconnect before native control must neither mutate the Run nor elect
+// another Host authority. A fresh authorized request can cancel the same Run.
+func TestRealPostgresNativeCancellationPreflightReadRecoveryAcrossConnections(t *testing.T) {
 	dsn := strings.TrimSpace(os.Getenv("TEST_POSTGRES_DSN"))
 	if dsn == "" {
 		t.Skip("TEST_POSTGRES_DSN is not configured")
@@ -73,10 +59,9 @@ func TestRealPostgresCustomCancellerPreflightReadRecoveryAcrossConnections(t *te
 			if err != nil {
 				t.Fatal(err)
 			}
-			custom := &customRealPreflightCancellationRecorder{runtime: runtime}
-			withCustom, err := harness.NewRunner(harness.Dependencies{
+			nativeHost, err := harness.NewRunner(harness.Dependencies{
 				Runtime: runtime, Agent: native, Store: hostStore,
-				Clock: managedRecoveryClock{}, Cancellation: custom,
+				Clock: managedRecoveryClock{},
 			})
 			if err != nil {
 				t.Fatal(err)
@@ -85,18 +70,18 @@ func TestRealPostgresCustomCancellerPreflightReadRecoveryAcrossConnections(t *te
 			defer abort()
 			physical.cancel = abort
 			physical.armed.Store(true)
-			_, firstErr := withCustom.Cancel(disconnected, paused.Turn.ID, "disconnected before callback")
+			_, firstErr := nativeHost.Cancel(disconnected, paused.Turn.ID, "disconnected before control")
 			physical.armed.Store(false)
-			if !errors.Is(firstErr, context.Canceled) || custom.calls.Load() != 0 ||
+			if !errors.Is(firstErr, context.Canceled) ||
 				physical.controlCalls.Load() != 0 || physical.reads.Load() < 1 {
-				t.Fatalf("first request failed the pre-dispatch no-effect boundary: err=%v customCalls=%d physicalCAS=%d reads=%d",
-					firstErr, custom.calls.Load(), physical.controlCalls.Load(), physical.reads.Load())
+				t.Fatalf("first request failed the pre-control boundary: err=%v physicalCAS=%d reads=%d",
+					firstErr, physical.controlCalls.Load(), physical.reads.Load())
 			}
 			recovered, err := runtime.Load(t.Context(), owner.ExecutionRefID)
 			if err != nil || recovered.Run.Status != kernel.RunStatusPausedBudget {
 				t.Fatalf("first disconnected request changed Kernel: status=%s err=%v", recovered.Run.Status, err)
 			}
-			second := withCustom
+			second := nativeHost
 			secondStore := hostStore
 			secondRuntime := runtime
 			if recovery == "new-connection" {
@@ -107,16 +92,11 @@ func TestRealPostgresCustomCancellerPreflightReadRecoveryAcrossConnections(t *te
 			if err != nil {
 				t.Fatal(err)
 			}
-			foundIntent := false
 			for _, item := range items {
 				if item.ParentItemID == harness.CancellationFenceParentItemID &&
 					item.Kind == harness.ItemDiagnostic && item.Status == harness.ItemStarted {
-					foundIntent = true
-					break
+					t.Fatal("native preflight elected Host cancellation authority")
 				}
-			}
-			if !foundIntent {
-				t.Fatal("first request did not commit a durable cancellation intent")
 			}
 			if harness.ActiveCancellationFence(items) {
 				t.Fatal("proven pre-custom read failure stranded SQL cancellation intent")
@@ -129,13 +109,13 @@ func TestRealPostgresCustomCancellerPreflightReadRecoveryAcrossConnections(t *te
 			if err != nil || final.Run.Status != kernel.RunStatusCancelled {
 				t.Fatalf("authoritative Kernel Run not cancelled: status=%s err=%v", final.Run.Status, err)
 			}
-			expectedCustomCalls := int32(0)
+			expectedNativeCalls := int32(0)
 			if recovery == "same-connection" {
-				expectedCustomCalls = 1
+				expectedNativeCalls = 1
 			}
-			if custom.calls.Load() != expectedCustomCalls {
-				t.Fatalf("unexpected physical custom Canceller calls: got=%d want=%d",
-					custom.calls.Load(), expectedCustomCalls)
+			if physical.controlCalls.Load() != expectedNativeCalls {
+				t.Fatalf("unexpected native Commit calls: got=%d want=%d",
+					physical.controlCalls.Load(), expectedNativeCalls)
 			}
 		})
 	}

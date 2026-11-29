@@ -13,55 +13,16 @@ import (
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/runrelation"
 )
 
-// RuntimeCanceller lets the host perform feature-owned cleanup, including
-// cancelling remote tasks, before projecting a Runtime Run as terminal.
-// IMPORTANT: kernel.ErrConflict from Cancel certifies that the rejected
-// attempt performed NO external cleanup. A canceller which might already
-// have changed remote state must return an outcome-unknown error instead.
-type RuntimeCanceller interface {
-	Cancel(context.Context, string, uint64, string) (kernel.Snapshot, error)
-}
-
-// LocalKernelCanceller is the Host's explicit claim that its custom
-// Canceller acts on this exact Kernel. Handoff never infers that authority
-// from identical Run IDs or matching public task fields. An arbitrary
-// RuntimeCanceller without this proof cannot cancel a delegated local Run.
-type LocalKernelCanceller interface {
-	RuntimeCanceller
-	OwnsKernelRuntime(*kernel.Runtime) bool
-}
-
-// LocalKernelRunKindCanceller is a narrower alternative for mixed local
-// Kernel and remote cancellers. It proves that Cancel for exactly this RunKind
-// delegates to the same Kernel, without asserting that the entire canceller
-// owns remote A2A/Handoff effects. Harness still verifies the original
-// Feature/Agent route and the committed cancellation result independently.
-// Forwarding a DIRECT native child-busy no-effect result also certifies that
-// this callback performed no Host cleanup. If Host effects could have begun,
-// return an outcome-unknown error instead, never pass through that proof.
-type LocalKernelRunKindCanceller interface {
-	RuntimeCanceller
-	OwnsKernelRunKind(*kernel.Runtime, kernel.RunKind) bool
-}
-
-// RemoteDelegationCanceller is an explicit Host-owned A2A cancellation proof.
-// The original frozen target and persisted remote shadow must agree; generic
-// Agent Kernel control can never grant authority over remote effects.
-type RemoteDelegationCanceller interface {
-	RuntimeCanceller
-	OwnsRemoteDelegation(context.Context, *kernel.Runtime, handoff.Delegation, kernel.Snapshot) bool
-}
-
 // ErrHandoffCancellationUnverified means a delegated ChildRunner owns a Run
 // that the Harness-local Kernel cannot observe or cancel. No terminal status
 // may be projected without a verified, route-owned cancellation outcome.
 var ErrHandoffCancellationUnverified = errors.New("harness handoff child cancellation is unverified")
 
-// ErrRuntimeCancellationUnverified means a Host RuntimeCanceller returned a
-// result that cannot be reconciled with the owning local Kernel Run. The
-// callback may already have performed effects: retain the cancellation
-// intent and never interpret this error as a definitive no-effect conflict.
+// ErrRuntimeCancellationUnverified means the original execution owner or
+// physical outcome could not be verified. It never certifies no effect.
 var ErrRuntimeCancellationUnverified = errors.New("harness runtime cancellation outcome is unverified")
+
+var ErrCancellationOutcomeUnknown = fmt.Errorf("original cancellation outcome is unknown: %w", ErrConflict)
 
 func (runner *Runner) cancelRuntimeRun(
 	ctx context.Context, turn Turn,
@@ -73,11 +34,6 @@ func (runner *Runner) cancelRuntimeRun(
 	if runID == "" {
 		return kernel.Snapshot{}, false, ErrInvalidRequest
 	}
-	// A native Kernel control can distinguish a read-only/pre-Store rejection
-	// from a write-capable Store outcome. Custom cancellers retain their
-	// explicit contract that kernel.ErrConflict certifies zero external
-	// cleanup; never infer that guarantee from a native Store conflict.
-	_, nativeKernel := runner.cancellation.(*kernel.Runtime)
 	var delegatedChild *Invocation
 	if runner.store != nil {
 		owner, ownerErr := runner.store.GetInvocationByExecutionRefID(ctx, runID)
@@ -91,12 +47,15 @@ func (runner *Runner) cancelRuntimeRun(
 	nativeSelected := false
 	if delegatedChild != nil {
 		d, e := decodeFrozenHandoffDelegation(delegatedChild.Input)
-		nativeSelected = e == nil && d.NativeLocal
+		if e != nil {
+			return kernel.Snapshot{}, false, ErrHandoffCancellationUnverified
+		}
+		nativeSelected = d.NativeLocal
 		if delegatedChild.TurnID != turn.ID {
 			return kernel.Snapshot{}, false, ErrHandoffCancellationUnverified
 		}
 		intent, bound := ctx.Value(cancellationElectionKey{}).(Item)
-		if !nativeSelected || runner.cancellation != runner.runtime {
+		if !nativeSelected && !d.Remote {
 			if !bound || intent.TurnID != turn.ID || !ValidCancellationFenceIntentAdmission(intent) || intent.Seq == 0 {
 				return kernel.Snapshot{}, false, ErrHandoffCancellationUnverified
 			}
@@ -115,6 +74,17 @@ func (runner *Runner) cancelRuntimeRun(
 			return kernel.Snapshot{}, false, proofErr
 		}
 		if !possible {
+			if intent, _ := ctx.Value(cancellationElectionKey{}).(Item); intent.ID == "" {
+				// An absent Host claim is not a no-dispatch certificate for
+				// a protocol which already created its native intent.
+				if _, e := runner.runtime.Load(ctx, runID); e == nil {
+					possible = true
+				} else if !errors.Is(e, kernel.ErrNotFound) {
+					return kernel.Snapshot{}, false, e
+				}
+			}
+		}
+		if !possible {
 			return kernel.Snapshot{}, false, runner.projectUndispatchedHandoffCancellation(ctx, *delegatedChild, reason)
 		}
 		// A delegated child must use a verified original, statically
@@ -123,17 +93,6 @@ func (runner *Runner) cancelRuntimeRun(
 		if _, ok := runner.handoffs.(*handoff.Coordinator); !ok {
 			return kernel.Snapshot{}, false, fmt.Errorf("unproven Handoff route %q: %w", runID, ErrHandoffCancellationUnverified)
 		}
-	}
-	// For ordinary Root/Feature Runs as well, a native Canceller must be
-	// exactly the Runtime whose Run was loaded. Keep Handoff's earlier
-	// route-specific check and safe never-dispatched case authoritative.
-	// A wrong native Runtime did no physical work; its rejection is a
-	// Harness-minted pre-callback proof for cancellation-intent recovery.
-	if native, ok := runner.cancellation.(*kernel.Runtime); ok && native != runner.runtime {
-		if delegatedChild != nil {
-			return kernel.Snapshot{}, false, fmt.Errorf("foreign Handoff Canceller: %w", ErrHandoffCancellationUnverified)
-		}
-		return kernel.Snapshot{}, false, cancellationReadNoEffect{cause: fmt.Errorf("native Canceller is not the Harness Kernel: %w", ErrConflict)}
 	}
 	var lastNativeNoEffect error
 	for range maxRuntimeSyncRetryAttempts {
@@ -164,14 +123,12 @@ func (runner *Runner) cancelRuntimeRun(
 			return kernel.Snapshot{}, false, runner.verifyMissingRelatedCancellation(ctx, turn, runID, reason)
 		}
 		if err != nil {
-			// This is a Harness-owned read-only check before calling ANY
-			// RuntimeCanceller, native or custom. The private direct proof
-			// certifies only that no cancellation callback ran in this
-			// attempt; the underlying Store error proves nothing itself.
+			// The read precedes native/protocol control. It says nothing
+			// about the outcome of an earlier admitted operation.
 			return kernel.Snapshot{}, false, cancellationReadNoEffect{cause: err}
 		}
 		// Root cancellation is also physical execution authority. Verify the
-		// original frozen root before any native/custom Cancel callback or
+		// original frozen root before any native control or
 		// acceptance of a coincidentally terminal same-ID Run. This direct
 		// pre-effect proof permits safe cancellation-intent retirement.
 		if root != nil {
@@ -192,7 +149,7 @@ func (runner *Runner) cancelRuntimeRun(
 			if delegatedChild != nil {
 				err = errors.Join(ErrHandoffCancellationUnverified, err)
 			}
-			if runner.nativeBudget() && nativeKernel {
+			if runner.nativeBudget() && (root != nil || nativeSelected) {
 				return current, true, cancellationReadNoEffect{cause: err}
 			}
 			return kernel.Snapshot{}, true, err
@@ -216,125 +173,49 @@ func (runner *Runner) cancelRuntimeRun(
 			// cleanup and reconciliation contract instead of inheriting it.
 			return current, true, nil
 		}
-		// An A2A shadow Run is local evidence of a remote task, not the
-		// task itself. The default native Kernel Cancel has no A2A RPC;
-		// only an explicitly composed RuntimeCanceller can own remote
-		// cleanup and its verified terminal outcome.
-		remoteRoute := nativeKernel && current.Run.Kind == handoff.RemoteAgentRunKind &&
-			delegatedChild != nil && runner.standardRemoteCoordinator() != nil
-		if nativeKernel && current.Run.Kind == handoff.RemoteAgentRunKind && !remoteRoute {
-			return kernel.Snapshot{}, true, fmt.Errorf("remote Agent Run %q: %w", runID, ErrHandoffCancellationUnverified)
-		}
-		nativeCall := nativeKernel && !remoteRoute
-		callCtx := ctx
-		var effect Item
-		if !nativeCall {
-			var claimErr error
-			callCtx, effect, claimErr = runner.beginHostCancellationEffect(ctx, current)
-			if claimErr != nil {
-				return kernel.Snapshot{}, true, claimErr
+		if current.Run.Kind == handoff.RemoteAgentRunKind {
+			remote := runner.standardRemoteCoordinator()
+			if delegatedChild == nil || remote == nil {
+				return current, true, ErrHandoffCancellationUnverified
 			}
-		}
-		var cancelled kernel.Snapshot
-		if remoteRoute {
-			cancelled, err = runner.standardRemoteCoordinator().CancelRemoteDelegation(callCtx, runner.runtime, delegation, parentRun, current)
-			if err != nil {
-				// A protocol error or a post-effect Store conflict is NOT
-				// the custom callback's pre-dispatch no-effect proof.
-				return cancelled, true, ErrCancellationOutcomeUnknown
+			// The protocol owns the one-shot dispatch CAS and original receipt.
+			// A Harness claim cannot grant or recover this physical operation.
+			cancelled, cancelErr := remote.CancelRemoteDelegation(ctx, runner.runtime, delegation, parentRun, current)
+			if cancelErr != nil {
+				return cancelled, true, errors.Join(ErrCancellationOutcomeUnknown, cancelErr)
 			}
-		} else {
-			cancelled, err = runner.cancellation.Cancel(callCtx, runID, current.Run.Revision, strings.TrimSpace(reason))
-		}
-		if delegatedChild != nil && err == nil &&
-			(!handoff.VerifiedChildRun(delegation, parentRun, cancelled) ||
-				!terminalRuntimeStatus(cancelled.Run.Status)) {
-			// A custom canceller returning the correct identity but still
-			// Running has not confirmed cancellation. Do not close the intent.
-			return kernel.Snapshot{}, true, ErrHandoffCancellationUnverified
-		}
-		if !nativeCall && err == nil {
-			// A Host's returned Snapshot is not a Kernel control receipt merely
-			// because Cancel returned nil. Require the exact original Run and
-			// a matching, locally committed terminal fact before any Turn or
-			// child projection. In particular a fabricated foreign Cancelled
-			// snapshot or a still-Running reply cannot settle the intent.
-			verified, verifyErr := runner.verifiedCustomCancellationOutcome(ctx, current, cancelled)
-			if verifyErr != nil {
-				if delegatedChild != nil {
-					return kernel.Snapshot{}, true, ErrHandoffCancellationUnverified
-				}
-				return kernel.Snapshot{}, true, ErrRuntimeCancellationUnverified
+			verified, verifyErr := runner.verifiedProtocolCancellationOutcome(ctx, current, cancelled)
+			if verifyErr != nil || !remote.ObservesRemoteShadow(ctx, runner.runtime, delegation, verified) {
+				return current, true, ErrCancellationOutcomeUnknown
 			}
-			cancelled = verified
-			if remoteRoute && !runner.standardRemoteCoordinator().ObservesRemoteShadow(ctx, runner.runtime, delegation, cancelled) {
-				return kernel.Snapshot{}, true, ErrCancellationOutcomeUnknown
-			}
+			return verified, true, nil
 		}
-		if delegatedChild != nil && err == nil && cancelled.Run.Kind == agent.RunKind {
-			// A callback may enter and return without changing Run.Revision
-			// between the read-side witness and Cancel CAS. Recheck the actual
-			// complete callback history on the now-terminal Run before closing
-			// the durable intent; a borrowed/opaque retirement stays unknown.
+		cancelled, err := runner.runtime.Cancel(ctx, runID, current.Run.Revision, strings.TrimSpace(reason))
+		if err == nil && delegatedChild != nil {
 			coordinator := runner.handoffs.(*handoff.Coordinator)
-			if !coordinator.VerifiedLocalDelegationControl(ctx, runner.runtime, delegation, cancelled) {
-				return kernel.Snapshot{}, true, ErrHandoffCancellationUnverified
+			if !handoff.VerifiedChildRun(delegation, parentRun, cancelled) ||
+				!terminalRuntimeStatus(cancelled.Run.Status) ||
+				!coordinator.VerifiedLocalDelegationControl(ctx, runner.runtime, delegation, cancelled) {
+				return current, true, ErrHandoffCancellationUnverified
 			}
 		}
-		if nativeCall {
-			if kernel.IsControlNoEffect(err) {
-				if errors.Is(err, kernel.ErrConflict) {
-					// A pre-Store CAS revision mismatch is safe to retry,
-					// but preserve its native proof if all retries exhaust.
-					lastNativeNoEffect = err
-					continue
-				}
-				return cancelled, true, err
-			}
-			// Even a native Store ErrConflict can follow an uncertain
-			// write-capable CAS. Never retry or release its intent blindly.
-			return cancelled, true, err
-		}
-		outcome := CancellationEffectUnknown
-		if err == nil {
-			outcome = CancellationEffectSettled
-		}
-		if errors.Is(err, kernel.ErrConflict) {
-			outcome = CancellationEffectNoEffect
-		}
-		// The mixed Host's explicit RunKind delegation contract attests that
-		// this exact callback did only native control. This root-only proof
-		// settles ONLY its own claim, never a later child cleanup claim.
-		if kernel.IsControlNoEffect(err) && errors.Is(err, kernel.ErrChildExecutionBusy) {
-			if owner, ok := runner.cancellation.(LocalKernelRunKindCanceller); ok && owner.OwnsKernelRunKind(runner.runtime, current.Run.Kind) {
-				outcome = CancellationEffectNoEffect
-			}
-		}
-		if outcome != CancellationEffectUnknown {
-			if receiptErr := runner.finishHostCancellationEffect(ctx, effect, outcome); receiptErr != nil {
-				return cancelled, true, errors.Join(err, receiptErr)
-			}
-		}
-		if errors.Is(err, kernel.ErrConflict) {
-			// The custom RuntimeCanceller contract reserves this error
-			// for attempts with absolutely no external cleanup.
+		if kernel.IsControlNoEffect(err) && errors.Is(err, kernel.ErrConflict) {
+			lastNativeNoEffect = err
 			continue
 		}
 		return cancelled, true, err
 	}
-	if nativeKernel && lastNativeNoEffect != nil {
+	if lastNativeNoEffect != nil {
 		return kernel.Snapshot{}, false, lastNativeNoEffect
 	}
-	// Every custom canceller conflict was contractually no-effect.
+	// Only direct pre-Store native conflicts are retried above.
 	return kernel.Snapshot{}, false, kernel.ErrConflict
 }
 
-// A custom Canceller's claimed terminal state must be observed in the same
-// Kernel that Harness owns. Caller-supplied metadata is insufficient: a
-// foreign Kernel can have an identical Run ID and even identical task fields.
-// Do not wrap arbitrary Load errors (especially kernel.ErrConflict) in this
-// unknown-outcome proof; they must not become a custom no-effect receipt.
-func (runner *Runner) verifiedCustomCancellationOutcome(
+// A protocol receipt must also match the locally committed shadow. The caller
+// separately authenticates the original protocol receipt; local terminal state
+// alone is never an acknowledgement from the remote peer.
+func (runner *Runner) verifiedProtocolCancellationOutcome(
 	ctx context.Context, before, returned kernel.Snapshot,
 ) (kernel.Snapshot, error) {
 	if !sameCancellationRunOrigin(before.Run, returned.Run) ||
@@ -355,44 +236,6 @@ func sameCancellationRunOrigin(expected, candidate kernel.Run) bool {
 		candidate.Kind == expected.Kind && candidate.Actor == expected.Actor &&
 		candidate.Thread == expected.Thread && candidate.Goal == expected.Goal &&
 		candidate.RequestID == expected.RequestID && candidate.ParentRunID == expected.ParentRunID
-}
-
-// A correct ChildRunner alone cannot authorize cancellation when the Host
-// composed a different Kernel (or an unproven custom route) as Canceller.
-// Only exact native Kernel identity or an explicit Host-owned local Kernel
-// contract may close the second half of Handoff cancellation ownership.
-func (runner *Runner) localHandoffCancellerOwnsKernel() bool {
-	if runner == nil || runner.runtime == nil {
-		return false
-	}
-	if native, ok := runner.cancellation.(*kernel.Runtime); ok {
-		return native == runner.runtime
-	}
-	owner, ok := runner.cancellation.(LocalKernelCanceller)
-	return ok && owner.OwnsKernelRuntime(runner.runtime)
-}
-
-// Local Agent and remote A2A control require independent, exact-Kernel
-// authority declarations. Mixed cancellers may claim only Agent RunKind.
-func (runner *Runner) localRelationCancellerOwnsKernel(kind kernel.RunKind) bool {
-	if runner.localHandoffCancellerOwnsKernel() {
-		return true
-	}
-	owner, ok := runner.cancellation.(LocalKernelRunKindCanceller)
-	return ok && runner.runtime != nil && owner.OwnsKernelRunKind(runner.runtime, kind)
-}
-
-func (runner *Runner) remoteHandoffCancellerOwnsDelegation(
-	ctx context.Context, frozen handoff.Delegation, child kernel.Snapshot,
-) bool {
-	if runner == nil || runner.runtime == nil {
-		return false
-	}
-	if coordinator := runner.standardRemoteCoordinator(); coordinator != nil {
-		return coordinator.ObservesRemoteShadow(ctx, runner.runtime, frozen, child)
-	}
-	owner, ok := runner.cancellation.(RemoteDelegationCanceller)
-	return ok && owner.OwnsRemoteDelegation(ctx, runner.runtime, frozen, child)
 }
 
 // localHandoffCancellationAuthority proves that a coincidentally present

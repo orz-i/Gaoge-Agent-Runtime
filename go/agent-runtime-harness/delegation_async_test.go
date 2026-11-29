@@ -21,7 +21,7 @@ import (
 func TestAsyncDelegationSurvivesPendingPollsAndRunnerRecreation(t *testing.T) {
 	t.Parallel()
 	fixture := newAsyncDelegationFixture(t)
-	runner, direct := fixture.compose(t, nil)
+	runner, direct := fixture.compose(t)
 	started := fixture.start(t, runner)
 	rootID := snapshotExecutionRef(t, started)
 	for range 2 {
@@ -37,7 +37,7 @@ func TestAsyncDelegationSurvivesPendingPollsAndRunnerRecreation(t *testing.T) {
 		if err != nil || view.Budget.Usage.ToolCalls != 0 {
 			t.Fatalf("pending call consumed budget: %#v, %v", view.Budget, err)
 		}
-		runner, direct = fixture.compose(t, nil)
+		runner, direct = fixture.compose(t)
 	}
 	fixture.finishChild(t, kernel.RunStatusCompleted)
 	current, err := fixture.runtime.Load(t.Context(), rootID)
@@ -70,7 +70,7 @@ func TestAsyncDelegationRecordsChildFailureAndCancellation(t *testing.T) {
 		t.Run(string(status), func(t *testing.T) {
 			t.Parallel()
 			fixture := newAsyncDelegationFixture(t)
-			runner, _ := fixture.compose(t, nil)
+			runner, _ := fixture.compose(t)
 			started := fixture.start(t, runner)
 			fixture.finishChild(t, status)
 			root, err := fixture.runtime.Load(t.Context(), snapshotExecutionRef(t, started))
@@ -79,7 +79,7 @@ func TestAsyncDelegationRecordsChildFailureAndCancellation(t *testing.T) {
 			}
 			// The independently delegated child may fail, but the root must be
 			// able to synthesize the successes that remain in the transcript.
-			runner, direct := fixture.compose(t, nil)
+			runner, direct := fixture.compose(t)
 			verified := reconcileDelegationRoot(t, direct, root)
 			completed, err := direct.Resume(t.Context(), verified.Run.ID, verified.Run.Revision)
 			if err != nil || completed.Run.Status != kernel.RunStatusCompleted {
@@ -112,7 +112,7 @@ func TestAsyncDelegationCancellationPreservesChildTerminalOutcome(t *testing.T) 
 		t.Run(string(status), func(t *testing.T) {
 			t.Parallel()
 			fixture := newAsyncDelegationFixture(t)
-			runner, _ := fixture.compose(t, nil)
+			runner, _ := fixture.compose(t)
 			started := fixture.start(t, runner)
 			fixture.finishChild(t, status)
 			cancelled, err := runner.Cancel(t.Context(), started.Turn.ID, "stop")
@@ -124,46 +124,42 @@ func TestAsyncDelegationCancellationPreservesChildTerminalOutcome(t *testing.T) 
 	}
 }
 
-func TestAsyncDelegationCancellationReconcilesOriginalExternalCleanup(t *testing.T) {
-	t.Parallel()
-	fixture := newAsyncDelegationFixture(t)
-	canceller := &asyncDelegationCanceller{runtime: fixture.runtime}
-	runner, _ := fixture.compose(t, canceller)
-	started := fixture.start(t, runner)
-	canceller.childRunID = fixture.child.id
-	if _, err := runner.Cancel(t.Context(), started.Turn.ID, "stop"); !errors.Is(err, errAsyncCancelUnavailable) {
-		t.Fatalf("remote cancellation error was lost: %v", err)
-	}
-	child, err := fixture.runtime.Load(t.Context(), fixture.child.id)
-	if err != nil || child.Run.Status != kernel.RunStatusRunning {
-		t.Fatalf("failed remote cleanup cancelled local shadow: %#v, %v", child.Run, err)
-	}
-	// The returned parent scope remains protected while remote child cleanup is
-	// unknown. Read-only Refresh must NOT terminate the Harness Turn until
-	// the original Cancel resumes and verifies the delegated child.
-	if _, err = runner.Refresh(t.Context(), started.Turn.ID); !errors.Is(err, harness.ErrConflict) {
-		t.Fatalf("Refresh bypassed unresolved cancellation: %v", err)
-	}
-	runner, _ = fixture.compose(t, canceller)
-	if _, err = runner.Cancel(t.Context(), started.Turn.ID, "unknown must not redispatch"); !errors.Is(err, harness.ErrCancellationOutcomeUnknown) || canceller.childCalls != 1 {
-		t.Fatalf("unknown cleanup redispatched: calls=%d err=%v", canceller.childCalls, err)
-	}
-	// The original execution owner completes its previously dispatched cleanup
-	// out of band. ReconcileCancellation below only READS its exact receipt.
-	if _, err = fixture.runtime.Cancel(t.Context(), child.Run.ID, child.Run.Revision, "original remote operation acknowledged"); err != nil {
-		t.Fatal(err)
-	}
-	canceller.reconciled = true
-	for range 2 {
-		cancelled, cancelErr := runner.Cancel(t.Context(), started.Turn.ID, "stop")
-		if cancelErr != nil || cancelled.Turn.Status != harness.TurnCancelled {
-			t.Fatalf("retried cancellation = %#v, %v", cancelled.Turn, cancelErr)
+func TestAsyncDelegationCancellationRecoversNativeCommitFault(t *testing.T) {
+	for _, afterCommit := range []bool{false, true} {
+		name := "before-commit"
+		if afterCommit {
+			name = "lost-commit-ack"
 		}
+		t.Run(name, func(t *testing.T) {
+			cut := &asyncDelegationControlCut{Store: memory.NewStore(), afterCommit: afterCommit}
+			fixture := newAsyncDelegationFixtureWithStore(t, cut)
+			runner, _ := fixture.compose(t)
+			started := fixture.start(t, runner)
+			cut.runID = fixture.child.id
+			if _, err := runner.Cancel(t.Context(), started.Turn.ID, "stop"); !errors.Is(err, errAsyncControlCommit) || !cut.hit {
+				t.Fatalf("native control fault not exercised: hit=%t err=%v", cut.hit, err)
+			}
+			child, err := fixture.runtime.Load(t.Context(), fixture.child.id)
+			want := kernel.RunStatusRunning
+			if afterCommit {
+				want = kernel.RunStatusCancelled
+			}
+			if err != nil || child.Run.Status != want {
+				t.Fatalf("native Commit outcome: status=%s want=%s err=%v", child.Run.Status, want, err)
+			}
+			runner, _ = fixture.compose(t)
+			for range 2 {
+				cancelled, err := runner.Cancel(t.Context(), started.Turn.ID, "resume native cancellation")
+				if err != nil || cancelled.Turn.Status != harness.TurnCancelled {
+					t.Fatalf("native recovery: status=%s err=%v", cancelled.Turn.Status, err)
+				}
+			}
+			if fixture.child.starts != 1 {
+				t.Fatalf("recovery restarted child: %d", fixture.child.starts)
+			}
+			fixture.assertTerminalItems(t, runner, started.Turn.ID, harness.ItemCancelled)
+		})
 	}
-	if canceller.childCalls != 1 {
-		t.Fatalf("remote cleanup calls = %d", canceller.childCalls)
-	}
-	fixture.assertTerminalItems(t, runner, started.Turn.ID, harness.ItemCancelled)
 }
 
 type asyncDelegationFixture struct {
@@ -177,7 +173,12 @@ type asyncDelegationFixture struct {
 
 func newAsyncDelegationFixture(t *testing.T) *asyncDelegationFixture {
 	t.Helper()
-	runtime, err := kernel.New(kernel.Dependencies{Store: memory.NewStore()})
+	return newAsyncDelegationFixtureWithStore(t, memory.NewStore())
+}
+
+func newAsyncDelegationFixtureWithStore(t *testing.T, store kernel.Store) *asyncDelegationFixture {
+	t.Helper()
+	runtime, err := kernel.New(kernel.Dependencies{Store: store})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -224,7 +225,7 @@ func reconcileDelegationRoot(t *testing.T, direct *agent.Runner, root kernel.Sna
 	return verified
 }
 
-func (fixture *asyncDelegationFixture) compose(t *testing.T, canceller harness.RuntimeCanceller) (*harness.Runner, *agent.Runner) {
+func (fixture *asyncDelegationFixture) compose(t *testing.T) (*harness.Runner, *agent.Runner) {
 	t.Helper()
 	hostDelegationPolicy0 := fixture.policy
 	handler := harness.NewDelegationToolHandler()
@@ -253,7 +254,6 @@ func (fixture *asyncDelegationFixture) compose(t *testing.T, canceller harness.R
 	}
 	harnessDependencies := delegationHarnessDependencies(fixture.runtime, direct, fixture.store, registry, handoffs, fixture.relations, false)
 	harnessDependencies.DelegationPolicy = hostDelegationPolicy0
-	harnessDependencies.Cancellation = canceller
 	runner, err := harness.NewRunner(harnessDependencies)
 	if err != nil {
 		t.Fatal(err)
@@ -359,46 +359,25 @@ func (policy *asyncDelegationPolicy) PrepareDelegation(_ context.Context, _ tool
 	return input, nil
 }
 
-var errAsyncCancelUnavailable = errors.New("remote cancellation temporarily unavailable")
+var errAsyncControlCommit = errors.New("native cancellation Commit interrupted")
 
-type asyncDelegationCanceller struct {
-	runtime    *kernel.Runtime
-	childRunID string
-	childCalls int
-	effectID   string
-	reconciled bool
+type asyncDelegationControlCut struct {
+	*memory.Store
+	runID            string
+	afterCommit, hit bool
 }
 
-func (canceller *asyncDelegationCanceller) OwnsKernelRunKind(runtime *kernel.Runtime, kind kernel.RunKind) bool {
-	return kind == agent.RunKind && canceller.OwnsKernelRuntime(runtime)
-}
-
-func (*asyncDelegationCanceller) CancellationOwnerID() string { return "async-delegation-owner" }
-
-func (canceller *asyncDelegationCanceller) ReconcileCancellation(ctx context.Context, effect harness.CancellationEffect) (kernel.Snapshot, harness.CancellationEffectOutcome, error) {
-	if !canceller.reconciled || effect.ID != canceller.effectID || effect.RunID != canceller.childRunID {
-		return kernel.Snapshot{}, harness.CancellationEffectUnknown, nil
-	}
-	snapshot, err := canceller.runtime.Load(ctx, effect.RunID)
-	return snapshot, harness.CancellationEffectSettled, err
-}
-
-func (canceller *asyncDelegationCanceller) OwnsKernelRuntime(runtime *kernel.Runtime) bool {
-	return canceller != nil && canceller.runtime != nil && canceller.runtime == runtime
-}
-
-func (canceller *asyncDelegationCanceller) Cancel(ctx context.Context, runID string, revision uint64, reason string) (kernel.Snapshot, error) {
-	if _, err := canceller.runtime.Load(ctx, runID); err != nil {
-		return kernel.Snapshot{}, err
-	}
-	if runID == canceller.childRunID {
-		if effect, ok := harness.CancellationEffectFromContext(ctx); ok {
-			canceller.effectID = effect.ID
-		}
-		canceller.childCalls++
-		if canceller.childCalls == 1 {
-			return kernel.Snapshot{}, errAsyncCancelUnavailable
+func (s *asyncDelegationControlCut) Commit(ctx context.Context, id string, rev uint64, m kernel.StoreMutation, a kernel.CommitAuthority) (kernel.Snapshot, bool, error) {
+	cut := !s.hit && id == s.runID && a.Control != nil && a.Control.Kind == kernel.ControlCancel
+	if cut {
+		s.hit = true
+		if !s.afterCommit {
+			return kernel.Snapshot{}, false, errAsyncControlCommit
 		}
 	}
-	return canceller.runtime.Cancel(ctx, runID, revision, reason)
+	out, applied, err := s.Store.Commit(ctx, id, rev, m, a)
+	if cut && err == nil {
+		return kernel.Snapshot{}, applied, errAsyncControlCommit
+	}
+	return out, applied, err
 }

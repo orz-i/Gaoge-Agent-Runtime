@@ -17,10 +17,6 @@ func (r *Runner) VerifyExternalToolControlScope(ctx context.Context, turnID, tar
 	if r == nil || ctx == nil || r.runtime == nil || r.store == nil || targetRunID == "" || c.ControlID == "" {
 		return ErrInvalidRequest
 	}
-	native, ok := r.cancellation.(*kernel.Runtime)
-	if !ok || native != r.runtime {
-		return ErrRuntimeCancellationUnverified
-	}
 	turn, err := r.store.GetTurn(ctx, turnID)
 	if err != nil {
 		return err
@@ -91,7 +87,7 @@ func (r *Runner) verifyExternalCancellationElection(ctx context.Context, turn Tu
 			continue
 		}
 		source, ok := cancellationProtocol(item)
-		if len(receipts[item.ID]) != 0 || !CancellationEffectsSettled(item, items) || !ok || source != cancellationSource(r.cancellation) || item.RunID != target || item.TurnID != turn.ID || item.Seq == 0 || !ValidCancellationFenceIntentAdmission(item) {
+		if len(receipts[item.ID]) != 0 || !ok || source != "native" || item.RunID != target || item.TurnID != turn.ID || item.Seq == 0 || !ValidCancellationFenceIntentAdmission(item) {
 			return ErrConflict
 		}
 		count++

@@ -193,17 +193,6 @@ func (store *Store) UpdateInvocation(ctx context.Context, value harness.Invocati
 				if existing.Status != string(value.Status) &&
 					(value.Status == harness.InvocationCompleted || value.Status == harness.InvocationFailed ||
 						value.Status == harness.InvocationCancelled) {
-					facts, effectErr := cancellationEffectFactsTx(tx, value.TurnID)
-					if effectErr != nil {
-						return effectErr
-					}
-					scope := value.ExecutionRefID
-					if value.ParentItemID == "" {
-						scope = ""
-					}
-					if !harness.CancellationEffectProjectionReady(facts, scope) {
-						return harness.ErrCancellationOutcomeUnknown
-					}
 					original, conversionErr := invocationFromRecord(existing)
 					if conversionErr != nil {
 						return conversionErr
@@ -795,6 +784,13 @@ func rejectRetiredHostExecutionFacts(db *gorm.DB) error {
 	}
 	if db.Migrator().HasTable(&itemRecord{}) {
 		var n int64
+		if err := db.Model(&itemRecord{}).Where("parent_item_id = ? OR substr(id,1,14) = ? OR substr(id,1,18) = ?",
+			"harness.cancel.effect", "hcanceleffect_", "hcanceleffectdone_").Count(&n).Error; err != nil {
+			return err
+		}
+		if n != 0 {
+			return fmt.Errorf("%w: retired Host cancellation effects; retain original protocol obligations with the old writer", harness.ErrConflict)
+		}
 		if err := db.Model(&itemRecord{}).Where("substr(id,1,11) = ? OR substr(id,1,10) = ?", "hcontclaim_", "hcontdone_").Count(&n).Error; err != nil {
 			return err
 		}
@@ -996,13 +992,6 @@ func (store *Store) UpdateTurn(ctx context.Context, value harness.Turn, expected
 				pending, pendingErr := pendingExecutionDispatchTx(tx, value.ID, "", "")
 				if pendingErr != nil {
 					return pendingErr
-				}
-				facts, effectErr := cancellationEffectFactsTx(tx, value.ID)
-				if effectErr != nil {
-					return effectErr
-				}
-				if !harness.CancellationEffectProjectionReady(facts, "") {
-					return harness.ErrCancellationOutcomeUnknown
 				}
 				if !harness.ValidTurnTerminalEffectProjection(
 					ctx, value.ID, value.Status, pending, active,
@@ -1574,18 +1563,6 @@ func appendItemTx(tx *gorm.DB, value harness.Item, outcome *itemAppendOutcome) e
 		return err
 	}
 	value.Seq = seq
-	if value.Kind == harness.ItemSubtask {
-		facts, err := cancellationEffectFactsTx(tx, value.TurnID)
-		if err != nil {
-			return err
-		}
-		if !harness.CancellationConfirmationAppendReady(tx.Statement.Context, value, facts) {
-			return harness.ErrCancellationOutcomeUnknown
-		}
-	}
-	if err := checkCancellationEffectAppendTx(tx, value); err != nil {
-		return err
-	}
 	if err := checkExecutionDispatchCompletionTx(tx, value); err != nil {
 		return err
 	}

@@ -45,16 +45,6 @@ type harnessStoreContract interface {
 	ListItems(context.Context, string, uint64, int) ([]harness.Item, error)
 }
 
-type localKernelRunKindCancellerContract interface {
-	Cancel(context.Context, string, uint64, string) (kernel.Snapshot, error)
-	OwnsKernelRunKind(*kernel.Runtime, kernel.RunKind) bool
-}
-
-type cancellationReconcilerContract interface {
-	CancellationOwnerID() string
-	ReconcileCancellation(context.Context, harness.CancellationEffect) (kernel.Snapshot, harness.CancellationEffectOutcome, error)
-}
-
 var (
 	// The root is the concrete native Runner, not a Host compatibility port.
 	_ *agent.Runner = harness.Dependencies{}.Agent
@@ -65,21 +55,18 @@ var (
 	_                                                                   = runtimecontext.Checkpoint{ContentHashEncoding: runtimecontext.CheckpointContentHashEncodingLosslessJSON}
 	_ func(harness.AgentSessionOptions) (*harness.SessionClient, error) = harness.OpenAgentSession
 
-	_                                                                                        = harness.ConfigSnapshot{AgentSpec: harness.AgentSpec{MaxModelOutputTokens: 1024}}
-	_ harness.RuntimeCancellationReconciler                                                  = (cancellationReconcilerContract)(nil)
-	_ cancellationReconcilerContract                                                         = (harness.RuntimeCancellationReconciler)(nil)
-	_ func(context.Context) (harness.CancellationEffect, bool)                               = harness.CancellationEffectFromContext
-	_ harness.LocalKernelRunKindCanceller                                                    = (localKernelRunKindCancellerContract)(nil)
-	_ localKernelRunKindCancellerContract                                                    = (harness.LocalKernelRunKindCanceller)(nil)
-	_ func(context.Context, string, uint64, string) bool                                     = harness.VerifiedSubtaskApprovalDispatch
-	_ harness.Store                                                                          = (harnessStoreContract)(nil)
-	_ harnessStoreContract                                                                   = (harness.Store)(nil)
-	_ harness.Store                                                                          = (*harness.MemoryStore)(nil)
-	_ func(harness.Dependencies) (*harness.Runner, error)                                    = harness.NewRunner
-	_ func() *harness.MemoryStore                                                            = harness.NewMemoryStore
-	_ func(*harness.Runner, context.Context, harness.StartRequest) (harness.Snapshot, error) = (*harness.Runner).StartAgentTurn
-	_ func(*harness.Runner, context.Context, string) (harness.Snapshot, error)               = (*harness.Runner).ResumeTurn
-	_ func(*harness.SessionClient, context.Context, string) (harness.Snapshot, error)        = (*harness.SessionClient).Resume
+	_                                                                                         = harness.ConfigSnapshot{AgentSpec: harness.AgentSpec{MaxModelOutputTokens: 1024}}
+	_ *kernel.Runtime                                                                         = harness.Dependencies{}.Runtime
+	_ func(*kernel.Runtime, context.Context, string, uint64, string) (kernel.Snapshot, error) = (*kernel.Runtime).Cancel
+	_ func(context.Context, string, uint64, string) bool                                      = harness.VerifiedSubtaskApprovalDispatch
+	_ harness.Store                                                                           = (harnessStoreContract)(nil)
+	_ harnessStoreContract                                                                    = (harness.Store)(nil)
+	_ harness.Store                                                                           = (*harness.MemoryStore)(nil)
+	_ func(harness.Dependencies) (*harness.Runner, error)                                     = harness.NewRunner
+	_ func() *harness.MemoryStore                                                             = harness.NewMemoryStore
+	_ func(*harness.Runner, context.Context, harness.StartRequest) (harness.Snapshot, error)  = (*harness.Runner).StartAgentTurn
+	_ func(*harness.Runner, context.Context, string) (harness.Snapshot, error)                = (*harness.Runner).ResumeTurn
+	_ func(*harness.SessionClient, context.Context, string) (harness.Snapshot, error)         = (*harness.SessionClient).Resume
 )
 
 var (

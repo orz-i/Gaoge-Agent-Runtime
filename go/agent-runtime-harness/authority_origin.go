@@ -7,6 +7,10 @@ import "strings"
 // namespace unless it carries the complete first-party intent structure.
 // These predicates run BEFORE any future child/settlement can refer to them.
 func ValidReservedAuthorityOrigin(value Item) bool {
+	if value.ParentItemID == "harness.cancel.effect" || strings.HasPrefix(value.ParentItemID, "hcanceleffect_") ||
+		strings.HasPrefix(value.ID, "hcanceleffect_") || strings.HasPrefix(value.ID, "hcanceleffectdone_") {
+		return false // Retired Host effect authority; native protocols own admission and receipts.
+	}
 	if value.ParentItemID == RootRetryTransitionParentItemID || strings.HasPrefix(value.ID, "hrootretry_") {
 		return false // Only the original Store Retry transaction may write this fact.
 	}

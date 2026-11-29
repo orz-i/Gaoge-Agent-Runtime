@@ -28,7 +28,7 @@ func TestNativeRootRejectsIndependentKernelComposition(t *testing.T) {
 	}
 }
 
-func TestNativeRootCustomCancellationDoesNotElectHostStart(t *testing.T) {
+func TestNativeRootDoesNotElectHostStart(t *testing.T) {
 	rt, err := kernel.New(kernel.Dependencies{Store: memory.NewStore(), Clock: fixedClock{}})
 	if err != nil {
 		t.Fatal(err)
@@ -38,8 +38,7 @@ func TestNativeRootCustomCancellationDoesNotElectHostStart(t *testing.T) {
 		t.Fatal(err)
 	}
 	store := harness.NewMemoryStore()
-	canceller := &customPreflightCancellationRecorder{runtime: rt}
-	host, err := harness.NewRunner(harness.Dependencies{Runtime: rt, Agent: native, Cancellation: canceller, Store: store, Clock: fixedClock{}})
+	host, err := harness.NewRunner(harness.Dependencies{Runtime: rt, Agent: native, Store: store, Clock: fixedClock{}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -55,8 +54,5 @@ func TestNativeRootCustomCancellationDoesNotElectHostStart(t *testing.T) {
 		if item.ParentItemID == harness.ExecutionDispatchParentItemID {
 			t.Fatal("custom canceller changed native Start into Host dispatch")
 		}
-	}
-	if canceller.calls.Load() != 0 {
-		t.Fatal("Start invoked independent cancellation cleanup")
 	}
 }

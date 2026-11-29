@@ -155,13 +155,12 @@ func (runner *Runner) verifiedLocalRelation(ctx context.Context, candidate kerne
 		switch candidate.Run.Kind {
 		case handoff.RemoteAgentRunKind:
 			if !coordinator.ObservesRemoteShadow(ctx, runner.runtime, frozen, candidate) ||
-				(control && !runner.remoteHandoffCancellerOwnsDelegation(ctx, frozen, candidate)) {
+				(control && runner.standardRemoteCoordinator() == nil) {
 				return unverified(nil)
 			}
 		case agent.RunKind:
 			if !coordinator.ObservesLocalDelegation(runner.runtime, frozen) || control &&
-				(!runner.localRelationCancellerOwnsKernel(agent.RunKind) ||
-					!frozen.NativeLocal && !coordinator.VerifiedLocalDelegationControl(ctx, runner.runtime, frozen, candidate)) {
+				!frozen.NativeLocal && !coordinator.VerifiedLocalDelegationControl(ctx, runner.runtime, frozen, candidate) {
 				return unverified(nil)
 			}
 			if control && frozen.NativeLocal {

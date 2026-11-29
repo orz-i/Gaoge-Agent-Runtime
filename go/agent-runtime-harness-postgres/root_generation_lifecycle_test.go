@@ -35,14 +35,28 @@ type generationModel struct {
 
 var generationBackends = []string{"memory", "sql", "native-sqlite"}
 
-func generationNativeSQLite(t *testing.T) *nativesqlite.Store {
+func generationNativeSQLite(t *testing.T, reopen ...*func() kernel.Store) *nativesqlite.Store {
 	t.Helper()
 	dir := testprofile.Dir(t)
-	s, err := nativesqlite.CreateNew(t.Context(), filepath.Join(dir, "kernel.sqlite"))
+	path := filepath.Join(dir, "kernel.sqlite")
+	s, err := nativesqlite.CreateNew(t.Context(), path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = s.Close() })
+	if len(reopen) != 0 {
+		*reopen[0] = func() kernel.Store {
+			if err := s.Close(); err != nil {
+				t.Fatal(err)
+			}
+			next, err := nativesqlite.OpenExisting(t.Context(), path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			s = next
+			return s
+		}
+	}
 	return s
 }
 
@@ -107,8 +121,14 @@ func newGenerationHarnessBackend(t *testing.T, backend string, m *generationMode
 		relationStore = postgres.NewRunRelationStore(db)
 	}
 	if backend == "native-sqlite" {
-		s := generationNativeSQLite(t)
+		var reopen func() kernel.Store
+		s := generationNativeSQLite(t, &reopen)
 		ks, relationStore = s, nativesqlite.NewRunRelationStore(s)
+		defer func() {
+			if capture, ok := hs.(interface{ setGenerationReopen(func() kernel.Store) }); ok {
+				capture.setGenerationReopen(reopen)
+			}
+		}()
 	}
 	for _, wrap := range wrappers {
 		hs = wrap(hs)
@@ -149,7 +169,13 @@ func newGenerationHarnessBackend(t *testing.T, backend string, m *generationMode
 	if err != nil {
 		t.Fatal(err)
 	}
-	c, err := handoff.New(handoff.Config{Local: original, PrepareLocal: true})
+	var remote handoff.ChildRunnerResolver
+	if capture, ok := hs.(interface {
+		generationRemote(*kernel.Runtime) handoff.ChildRunnerResolver
+	}); ok {
+		remote = capture.generationRemote(rt)
+	}
+	c, err := handoff.New(handoff.Config{Local: original, PrepareLocal: true, Remote: remote})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -159,6 +185,9 @@ func newGenerationHarnessBackend(t *testing.T, backend string, m *generationMode
 		capture.setGenerationBudget(shared)
 	}
 	hd := harness.Dependencies{Runtime: rt, Agent: original, Store: hs, Clock: generationClock{}, Handoffs: c, Relations: relations, Budget: shared, DelegationPolicy: generationPolicy{}}
+	if remote != nil {
+		hd.DelegationPolicy = remoteGenerationPolicy{}
+	}
 	hostOnly, _ := hs.(interface{ hostProtocolFixture() bool })
 	if hostOnly != nil && hostOnly.hostProtocolFixture() {
 		hd.Budget = nil
@@ -183,6 +212,9 @@ func newGenerationHarnessBackend(t *testing.T, backend string, m *generationMode
 	}
 	if hostOnly != nil && hostOnly.hostProtocolFixture() {
 		req.Config.SharedBudget = nil
+	}
+	if remote != nil {
+		req.Config.DelegationPolicy.NamedAgents = []harness.NamedAgentSnapshot{{MemberID: "researcher", MemberRevision: "v3", Remote: true}}
 	}
 	return r, hs, rt, original, req
 }
@@ -229,17 +261,17 @@ func TestRealPostgresRootGenerationLifecycle(t *testing.T) {
 		{"all-cancellation-phases", TestNativeRootCancellationReplaysEveryDurablePhase},
 		{"terminal-independent-child-retry", TestFailedRootRetryPreservesIndependentTerminalChildProjection},
 		{"cancel-effect-exclusivity", TestCancellationProtocolUnknownEffectsNeverReenterOrBorrowNativeProof},
-		{"cancel-effect-terminal-domain", TestCancellationProtocolKernelTerminalDoesNotSignHostReceipt},
-		{"cancel-effect-descendant-domain", TestCancellationProtocolRootBusyCannotRedispatchUnknownDescendant},
+		{"cancel-effect-terminal-domain", TestCancellationProtocolKernelTerminalDoesNotSignRemoteReceipt},
+		{"cancel-effect-descendant-domain", TestCancellationProtocolRootCannotRedispatchUnknownDescendant},
 		{"cancel-effect-owner-reconciliation", TestCancellationProtocolOriginalOwnerReconcilesWithoutRedispatch},
-		{"cancel-effect-durable-cuts", TestCancellationProtocolHostDurableCutRecovery},
+		{"cancel-effect-durable-cuts", TestCancellationProtocolNativeDurableCutRecovery},
 		{"cancel-waiting-durable-cuts", TestCancellationProtocolWaitingNoDispatchAllDurableCuts},
 		{"cancel-initial-root-durable-cuts", TestCancellationProtocolInitialRootNoDispatchAllDurableCuts},
 		{"cancel-prepared-child-controls", TestCancellationProtocolPreparedHandoffNoDispatchRecoversBothControls},
 		{"cancel-frozen-before-invocation", TestCancellationProtocolFrozenStartedBeforeInvocationIsNoDispatch},
 		{"cancel-effect-public-append-denied", TestCancellationProtocolPublicAppendCannotMintClaimsOrReceipts},
 		{"cancel-legacy-quarantine", TestCancellationProtocolLegacyIntentCannotInheritCurrentNativeCustody},
-		{"cancel-terminal-projection-race", TestCancellationProtocolTerminalProjectionCompetesWithLateEffectClaim},
+		{"cancel-terminal-projection-race", TestCancellationProtocolTerminalCompetesWithNativeAdmission},
 		{"cancel-waiting-started-admission-history", TestCancellationProtocolWaitingToStartedNoInvocationRetainsHistory},
 		{"cancel-nested-waiting-attempt", TestCancellationProtocolHistoricalNestedWaitingRejectsBeforeElection},
 	} {

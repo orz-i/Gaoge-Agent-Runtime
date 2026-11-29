@@ -25,6 +25,20 @@ func cancellationSettlementContext(ctx context.Context) (context.Context, contex
 // Turn lock. No independent cancellation state or SQL schema is introduced.
 const CancellationFenceParentItemID = "harness.cancel.fence"
 
+type cancellationElectionKey struct{}
+
+func withCancellationElection(ctx context.Context, intent Item) context.Context {
+	if intent.ID == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, cancellationElectionKey{}, cloneItem(intent))
+}
+
+func cancellationProtocol(intent Item) (string, bool) {
+	f, ok := authorityStringFields(intent.Payload, "boundary", "runID", "protocol", "canceller")
+	return f["canceller"], ok && f["protocol"] == "effects_v1" && f["canceller"] == "native"
+}
+
 // VerifiedCancellationFenceReceipt is the only durable settlement proof
 // accepted by Memory, PostgreSQL/SQLite, and cancellation recovery. Merely
 // finding a Completed Item with the same ParentItemID is insufficient: its
@@ -42,7 +56,7 @@ func ValidCancellationFenceIntentAdmission(intent Item) bool {
 	admission, ok := authorityStringFields(intent.Payload, "boundary", "runID")
 	if !ok {
 		admission, ok = authorityStringFields(intent.Payload, "boundary", "runID", "protocol", "canceller")
-		ok = ok && admission["protocol"] == cancellationEffectProtocol && (admission["canceller"] == "native" || admission["canceller"] == "host")
+		ok = ok && admission["protocol"] == "effects_v1" && admission["canceller"] == "native"
 	}
 	return ok && admission["boundary"] == "cancel_scope_pending" &&
 		admission["runID"] == intent.RunID
@@ -81,7 +95,7 @@ func ActiveCancellationFence(items []Item) bool {
 	receipts := cancellationFenceReceipts(items)
 	for _, intent := range items {
 		if intent.ParentItemID == CancellationFenceParentItemID &&
-			(!VerifiedCancellationFenceReceipt(intent, receipts[intent.ID]) || !CancellationEffectsSettled(intent, items)) {
+			!VerifiedCancellationFenceReceipt(intent, receipts[intent.ID]) {
 			// Invalid original intent status/kind is not absence of an
 			// intent. Damaged historical rows retain the physical fence.
 			return true
@@ -108,7 +122,7 @@ func (runner *Runner) beginCancellationFence(ctx context.Context, turn Turn, run
 		RunID     string `json:"runID"`
 		Protocol  string `json:"protocol"`
 		Canceller string `json:"canceller"`
-	}{"cancel_scope_pending", runID, cancellationEffectProtocol, cancellationSource(runner.cancellation)})
+	}{"cancel_scope_pending", runID, "effects_v1", "native"})
 	if err != nil {
 		return Item{}, false, err
 	}
@@ -158,11 +172,8 @@ func (runner *Runner) resumeCommittedCancellationFence(ctx context.Context, turn
 		elected = item
 	}
 	source, protocol := cancellationProtocol(elected)
-	if elected.ID == "" || !protocol || source != cancellationSource(runner.cancellation) {
+	if elected.ID == "" || !protocol || source != "native" {
 		return Item{}, ErrCancellationOutcomeUnknown
-	}
-	if err = runner.reconcileCancellationEffects(ctx, elected, items); err != nil {
-		return Item{}, err
 	}
 	snapshot, err := runner.runtime.Load(ctx, runID)
 	terminal := err == nil && terminalRuntimeStatus(snapshot.Run.Status)
@@ -181,7 +192,7 @@ func (runner *Runner) resumeCommittedCancellationFence(ctx context.Context, turn
 		return Item{}, err
 	}
 	receipts = cancellationFenceReceipts(items)
-	if !terminal && source != "host" && !runner.quiescentDelegationCancellationReady(ctx, runID, snapshot) &&
+	if !terminal && !runner.quiescentDelegationCancellationReady(ctx, runID, snapshot) &&
 		!runner.nativeRootCancellationReady(ctx, turn, runID, snapshot) {
 		return runner.resumeDeferredChildGrantCancellation(ctx, turn, runID, snapshot, items, receipts)
 	}
@@ -205,16 +216,9 @@ func (runner *Runner) finishCancellationFenceAfterRequest(ctx context.Context, i
 }
 
 func (runner *Runner) finishCancellationFence(ctx context.Context, intent Item) error {
-	items, err := runner.loadGlobalPhysicalEvidence(ctx, intent.TurnID)
-	if err != nil {
-		return err
-	}
-	if !CancellationEffectsSettled(intent, items) {
-		return ErrCancellationOutcomeUnknown
-	}
 	now := runner.clock.Now().UTC()
 	payload := json.RawMessage(`{"boundary":"cancel_scope_settled"}`)
-	_, _, err = runner.store.AppendItem(ctx, Item{
+	_, _, err := runner.store.AppendItem(ctx, Item{
 		ID: stableID("hcancelclosed", intent.ID), TurnID: intent.TurnID,
 		Kind: ItemDiagnostic, Status: ItemCompleted,
 		RunID: intent.RunID, ParentItemID: intent.ID,
@@ -233,9 +237,53 @@ func (runner *Runner) cancelPreflightWithIntent(
 	if err := inspect(); err != nil {
 		return Item{}, err
 	}
-	host, err := runner.needsHostCancellation(ctx, turn, rootRunID)
+	owners, targets, _, err := runner.collectCancellationScope(ctx, turn, rootRunID)
 	if err != nil {
 		return Item{}, err
+	}
+	// Native Agent and persisted remote protocols own their admission CAS.
+	// Only actual external Host callbacks or a not-yet-created opaque start
+	// still need the existing external adapter fence. Product state does not
+	// issue another claim over a persisted protocol operation.
+	items, err := runner.loadGlobalPhysicalEvidence(ctx, turn.ID)
+	if err != nil {
+		return Item{}, err
+	}
+	host := ActiveCancellationFence(items) || PendingExecutionDispatch(items, "")
+	interactions, err := runner.store.ListInteractions(ctx, turn.ID)
+	if err != nil {
+		return Item{}, err
+	}
+	for _, interaction := range interactions {
+		if _, selected := targets[interaction.InvocationID]; selected {
+			host = true
+		}
+	}
+	for _, owner := range owners {
+		if _, selected := targets[owner.ID]; !selected || owner.ParentItemID == "" {
+			continue
+		}
+		if !isHandoffDelegationInvocation(owner) {
+			proven, e := runner.missingRunCancellation(ctx, turn, owner.ExecutionRefID, nil)
+			if e != nil {
+				return Item{}, e
+			}
+			host = host || !proven
+			continue
+		}
+		d, e := decodeFrozenHandoffDelegation(owner.Input)
+		if e != nil || !d.NativeLocal && !d.Remote {
+			host = true
+			continue
+		}
+		if d.Remote {
+			_, e = runner.runtime.Load(ctx, owner.ExecutionRefID)
+			if errors.Is(e, kernel.ErrNotFound) {
+				host = true
+			} else if e != nil {
+				return Item{}, e
+			}
+		}
 	}
 	if !host {
 		_, err = runner.bindCancellationAttempt(ctx, turn, rootRunID, original...)

@@ -117,10 +117,14 @@ type ChildRunner interface {
 	LoadRun(context.Context, string) (kernel.Snapshot, error)
 }
 
-// RemoteShadowObserver is a first-party, read-only route-binding proof.
+// RemoteShadowObserver owns the native durable lifecycle of one remote protocol.
 // A generic ChildRunner or a same-ID remote Kernel twin cannot implement this
 // contract accidentally: the plugin must verify its original Kernel instance,
 // frozen target revision and persisted remote discovery before accepting it.
+// StartRun and CancelRemote MUST admit each physical request in that protocol's
+// persistent CAS before wire I/O. An admitted request with an unknown outcome
+// may only observe its original receipt, never dispatch again. Host Items,
+// local Run terminal status and lease expiry cannot supply a remote receipt.
 type RemoteShadowObserver interface {
 	ChildRunner
 	// A single original executor owns the frozen binding, its Kernel, and

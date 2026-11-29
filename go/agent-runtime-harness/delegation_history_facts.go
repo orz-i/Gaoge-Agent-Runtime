@@ -239,9 +239,6 @@ func delegationNoInvocationSource(root Invocation, runID string, byID, byRun map
 					!slices.ContainsFunc(ancestors.Parents, func(p childAttemptBinding) bool { return p.ExecutionRefID == intent.RunID })) {
 				continue
 			}
-			if !CancellationEffectsSettled(intent, items) {
-				return selected, Item{}, false
-			}
 			r := receipts[intent.ID]
 			if len(r) != 0 && !VerifiedCancellationFenceReceipt(intent, r) {
 				return selected, Item{}, false

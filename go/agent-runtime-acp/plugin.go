@@ -132,23 +132,6 @@ func (p *Plugin) Cancel(ctx context.Context, id string, revision uint64, _ strin
 	return child.(*ShadowRunner).CancelRemote(ctx, id, revision)
 }
 
-// OwnsRemoteDelegation is the read-only proof required by the Harness
-// RuntimeCanceller: the Host's exact Kernel, admitted member revision and
-// signed ACP session state must match before any cancellation is dispatched.
-func (p *Plugin) OwnsRemoteDelegation(
-	ctx context.Context, rt *kernel.Runtime, d handoff.Delegation, snapshot kernel.Snapshot,
-) bool {
-	if p == nil || p.runtime != rt || !handoff.RemoteGoalOnly(d) {
-		return false
-	}
-	child, err := p.ResolveChild(ctx, d)
-	if err != nil {
-		return false
-	}
-	observer, ok := child.(handoff.RemoteShadowObserver)
-	return ok && observer.ObservesFrozenRemoteShadow(rt, d, snapshot)
-}
-
 func validID(id string) bool {
 	if id == "" || len(id) > 128 {
 		return false
