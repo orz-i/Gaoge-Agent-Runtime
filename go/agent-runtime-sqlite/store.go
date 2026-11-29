@@ -364,7 +364,7 @@ func (s *Store) Commit(ctx context.Context, id string, rev uint64, m kernel.Stor
 		revoked = epoch > 0
 	} else if !a.ReceiptOnly() {
 		if a.Lease == nil {
-			if epoch > 0 || m.Ledger != nil || len(m.Effects) > 0 {
+			if epoch > 0 || m.Ledger != nil || len(m.Effects) > 0 && !a.AllowsRemoteEffects(current.Run.Kind) {
 				return kernel.Snapshot{}, false, kernel.ErrExecutionRequired
 			}
 		} else if uint64(epoch) != a.Lease.Epoch || owner != a.Lease.OwnerID || token != a.Lease.LeaseID || expiry <= now {
@@ -373,7 +373,7 @@ func (s *Store) Commit(ctx context.Context, id string, rev uint64, m kernel.Stor
 		if quarantine != 0 {
 			return kernel.Snapshot{}, false, kernel.ErrExecutionQuarantined
 		}
-		if current.Run.Status != kernel.RunStatusRunning {
+		if current.Run.Status != kernel.RunStatusRunning && !a.AllowsRemoteEffects(current.Run.Kind) {
 			return kernel.Snapshot{}, false, kernel.ErrExecutionRequired
 		}
 		if _, e = sqliteValidateLiveRunOwners(ctx, tx, current.Run); e != nil {
@@ -396,6 +396,9 @@ func (s *Store) Commit(ctx context.Context, id string, rev uint64, m kernel.Stor
 	e = rows.Err()
 	_ = rows.Close()
 	if e != nil {
+		return kernel.Snapshot{}, false, e
+	}
+	if e = kernel.PlanStoppedEffects(&m, a, effects); e != nil {
 		return kernel.Snapshot{}, false, e
 	}
 	seen := map[string]bool{}

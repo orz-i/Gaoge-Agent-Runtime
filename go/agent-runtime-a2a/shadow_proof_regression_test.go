@@ -114,18 +114,21 @@ func TestPR113SignedRunningShadowCannotBeReplayedAsTerminal(t *testing.T) {
 	if err != nil || !coordinator.ObservesRemoteShadow(t.Context(), rt, d, original) {
 		t.Fatalf("legitimate first-party proof not present: %v", err)
 	}
-	modified, err := rt.Apply(t.Context(), original.Run.ID, original.Run.Revision, kernel.Mutation{
+	fakeResult := &kernel.Result{ContentType: "application/json", Content: json.RawMessage(`{"forged":"done"}`)}
+	_, err = rt.Apply(t.Context(), original.Run.ID, original.Run.Revision, kernel.Mutation{
 		Status: kernel.RunStatusCompleted, State: original.State,
-		Result: &kernel.Result{ContentType: "application/json", Content: json.RawMessage(`{"forged":"done"}`)},
+		Result: fakeResult,
 	})
-	if err != nil {
-		t.Fatal(err)
+	if !errors.Is(err, kernel.ErrEffectPending) {
+		t.Fatalf("unsettled effect did not protect the Run: %v", err)
 	}
+	modified := original
+	modified.Run.Status, modified.Run.Revision, modified.Result = kernel.RunStatusCompleted, original.Run.Revision+1, fakeResult
 	if coordinator.ObservesRemoteShadow(t.Context(), rt, d, modified) {
 		t.Fatal("earlier Running proof reused to authenticate fake terminal")
 	}
-	if _, err := shadow.LoadRun(t.Context(), d.ChildRunID); !errors.Is(err, ErrRemoteBindingChanged) {
-		t.Fatalf("terminal result mutation accepted: %v", err)
+	if observed, err := shadow.LoadRun(t.Context(), d.ChildRunID); err != nil || observed.Run.Status != kernel.RunStatusRunning {
+		t.Fatalf("original remote Run changed: %+v %v", observed.Run, err)
 	}
 }
 

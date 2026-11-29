@@ -5,13 +5,12 @@ import (
 	"errors"
 
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/agent"
-	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/handoff"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/runrelation"
 )
 
-// VerifyExternalToolControlScope reads the already elected native cancellation
-// and the original frozen delegation chain. targetRunID is its actual target.
+// VerifyExternalToolControlScope checks the original pending operation and
+// the Host-authorized target in the frozen delegation chain.
 // The external owner must separately bind its own ControlID and operation receipt.
 func (r *Runner) VerifyExternalToolControlScope(ctx context.Context, turnID, targetRunID string, c agent.ExternalToolControl) error {
 	if r == nil || ctx == nil || r.runtime == nil || r.store == nil || targetRunID == "" || c.ControlID == "" {
@@ -19,9 +18,6 @@ func (r *Runner) VerifyExternalToolControlScope(ctx context.Context, turnID, tar
 	}
 	turn, err := r.store.GetTurn(ctx, turnID)
 	if err != nil {
-		return err
-	}
-	if err := r.verifyExternalCancellationElection(ctx, turn, targetRunID); err != nil {
 		return err
 	}
 	root, err := loadTopLevelInvocation(ctx, r.store, turn.ID)
@@ -42,6 +38,11 @@ func (r *Runner) VerifyExternalToolControlScope(ctx context.Context, turnID, tar
 		if err != nil || s.Run.Actor != c.Actor || s.Run.Kind != agent.RunKind || s.Run.ParentRunID != "" {
 			return errors.Join(ErrConflict, err)
 		}
+		if id == c.RunID {
+			if err := r.agent.VerifyExternalToolControlWait(ctx, s.Run.Revision, c); err != nil {
+				return err
+			}
+		}
 		if owner.ID == root.ID {
 			if validateRootRuntimeOwnership(root, s) != nil || !seen[targetRunID] || id == c.RunID && c.ParentRunID != "" {
 				return ErrConflict
@@ -58,9 +59,9 @@ func (r *Runner) VerifyExternalToolControlScope(ctx context.Context, turnID, tar
 }
 
 func (r *Runner) externalToolDelegationParent(ctx context.Context, owner Invocation, s kernel.Snapshot) (string, error) {
-	coordinator, ok := r.handoffs.(*handoff.Coordinator)
+	coordinator := r.handoffs
 	original := r.agent
-	if !ok || r.relationReader == nil || !isHandoffDelegationInvocation(owner) {
+	if coordinator == nil || r.relationReader == nil || !isHandoffDelegationInvocation(owner) {
 		return "", ErrRuntimeCancellationUnverified
 	}
 	d, parent, err := r.localHandoffCancellationAuthority(ctx, owner, s)
@@ -72,41 +73,4 @@ func (r *Runner) externalToolDelegationParent(ctx context.Context, owner Invocat
 		return "", errors.Join(ErrConflict, err)
 	}
 	return parent.ID, nil
-}
-
-func (r *Runner) verifyExternalCancellationElection(ctx context.Context, turn Turn, target string) error {
-	items, err := r.loadGlobalPhysicalEvidence(ctx, turn.ID)
-	if err != nil {
-		return err
-	}
-	receipts := cancellationFenceReceipts(items)
-	count := 0
-	var elected Item
-	for _, item := range items {
-		if item.ParentItemID != CancellationFenceParentItemID || VerifiedCancellationFenceReceipt(item, receipts[item.ID]) {
-			continue
-		}
-		source, ok := cancellationProtocol(item)
-		if len(receipts[item.ID]) != 0 || !ok || source != "native" || item.RunID != target || item.TurnID != turn.ID || item.Seq == 0 || !ValidCancellationFenceIntentAdmission(item) {
-			return ErrConflict
-		}
-		count++
-		elected = item
-	}
-	if count != 1 {
-		return ErrConflict
-	}
-	ledger, err := r.loadTurnBudget(ctx, turn)
-	if err != nil || ledger != nil && !ledger.RunCancelled(target) && !r.nativeBudget() {
-		return errors.Join(ErrConflict, err)
-	}
-	if r.nativeBudget() && (ledger == nil || !ledger.RunCancelled(target)) {
-		for _, item := range items {
-			if validDeferredChildGrantCancellation(item, elected) {
-				return nil
-			}
-		}
-		return ErrConflict
-	}
-	return nil
 }

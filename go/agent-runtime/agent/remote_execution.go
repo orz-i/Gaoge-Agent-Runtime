@@ -15,5 +15,5 @@ func SupportsRemoteGoalOnly(request StartRequest) bool {
 		len(request.RequiredToolKeys) == 0 && len(request.HostedToolGrants) == 0 &&
 		request.WorkingStateSummary == nil && request.CallAllowance == nil &&
 		request.ParentRunID == "" &&
-		request.OriginFingerprint == "" && request.LogicalParentRunID == "" && request.DeadlineAt == nil
+		request.OriginFingerprint == "" && request.DeadlineAt == nil
 }

@@ -2,61 +2,7 @@ package harness
 
 import (
 	"context"
-
-	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/budget"
 )
-
-// retryBudgetAdmission is private to the original Harness Runner. SQL and
-// Memory Stores may read its exact binding, but ordinary Store callers
-// cannot mint it from public Invocation fields or an existing ledger row.
-type retryBudgetAdmission struct {
-	turnID, invocationID, previousRunID, nextRunID string
-	attempt                                        int
-	ledger                                         budget.Ledger
-}
-type retryBudgetAdmissionKey struct{}
-
-// withNativeRetryBudget preflights the original native ledger without writing
-// it. Host CAS selects the Attempt; Kernel creation alone admits its budget.
-func (runner *Runner) withNativeRetryBudget(ctx context.Context, turn Turn, original Invocation, nextRunID string) (context.Context, error) {
-	l, err := runner.frozenTurnBudget(ctx, turn)
-	if err != nil || l == nil {
-		return ctx, err
-	}
-	if !runner.nativeBudget() {
-		return ctx, ErrConflict
-	}
-	if _, err = budget.PlanRootRetry(*l, original.ID, original.ExecutionRefID, nextRunID, original.Attempt+1); err != nil {
-		return ctx, err
-	}
-	return context.WithValue(ctx, retryBudgetAdmissionKey{}, retryBudgetAdmission{
-		turnID: turn.ID, invocationID: original.ID,
-		previousRunID: original.ExecutionRefID, nextRunID: nextRunID,
-		attempt: original.Attempt + 1, ledger: budget.CloneLedger(*l),
-	}), nil
-}
-
-// RetryBudgetForStore supplies only the original native observation for the
-// exact Host selection. No Store retry transaction writes accounting facts.
-func RetryBudgetForStore(ctx context.Context, original Invocation, nextRunID string, budgetRequired bool) (*budget.Ledger, error) {
-	value, exists := ctx.Value(retryBudgetAdmissionKey{}).(retryBudgetAdmission)
-	if !exists {
-		if budgetRequired {
-			return nil, ErrConflict
-		}
-		return nil, nil
-	}
-	if !budgetRequired {
-		return nil, ErrConflict
-	}
-	if value.turnID != original.TurnID || value.invocationID != original.ID ||
-		value.previousRunID != original.ExecutionRefID || value.nextRunID != nextRunID ||
-		value.attempt != original.Attempt+1 || original.Attempt < 1 || original.ParentItemID != "" {
-		return nil, ErrConflict
-	}
-	ledger := budget.CloneLedger(value.ledger)
-	return &ledger, nil
-}
 
 // nativeRetrySelection returns the original Store-owned Host selection.
 // The immutable transition already exists; never derive a new RunID here.

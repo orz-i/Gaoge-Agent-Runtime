@@ -18,14 +18,6 @@ import (
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/tools"
 )
 
-type HandoffStarter interface {
-	StartOrLoad(context.Context, kernel.Snapshot, handoff.Delegation) (handoff.Delegation, error)
-}
-
-// DelegateRequest names a Host-authorized ChildRunner route. The model-visible
-// fields select only a member and a task. Agent carries a trusted Host-selected
-// Agent execution request, not a second role catalog or model-writable authority.
-// JSON Tool input cannot grant its own Model, Tool, Skills or physical identity.
 type DelegateRequest struct {
 	MemberID       string             `json:"memberID"`
 	Goal           string             `json:"goal"`
@@ -178,89 +170,17 @@ func (runner *Runner) delegate(ctx context.Context, turn Turn, invocation Invoca
 	if err != nil {
 		return DelegationResult{}, err
 	}
-	startedItemID, admitted, err := runner.admitOriginalDelegation(ctx, turn, invocation, delegation)
-	if errors.Is(err, budget.ErrWaiting) {
-		if _, e := runner.recordDelegationItem(ctx, turn, invocation, delegation, ItemWaiting, "", request.callHash); e != nil {
-			return DelegationResult{}, e
-		}
-		snapshot, e := runner.Load(ctx, turn.ID)
-		return DelegationResult{Delegation: delegation, Snapshot: snapshot}, e
-	}
+	startedItemID, err := runner.freezeDelegationCommand(ctx, turn, invocation, delegation)
 	if err != nil {
 		return DelegationResult{}, err
 	}
-	if !admitted {
-		return runner.verifiedTerminalDelegationReplay(ctx, turn, delegation, startedItemID)
-	}
-
 	return runner.executeDelegation(ctx, turn, invocation, parent, delegation, startedItemID, request.callHash)
 }
 
-// Both an ordinary Start and an original capacity wakeup admit the same
-// immutable child. A known prior Start is read before budget mutation;
-// only the original native rejection can re-enter its existing identity.
-func (runner *Runner) admitOriginalDelegation(ctx context.Context, turn Turn, owner Invocation, d handoff.Delegation) (string, bool, error) {
-	id := stableID("hid", turn.ID, d.ID, string(ItemStarted))
-	started, err := runner.store.GetItem(ctx, id)
-	retry := err == nil
-	if retry {
-		p, valid := frozenDelegationAdmissionPayload(owner, started)
-		if !valid || started.Status != ItemStarted || started.ID != id || started.InvocationID != owner.ID ||
-			started.RunID != d.ChildRunID || p.ParentRunID != owner.ExecutionRefID || !sameHandoffFrozenExecution(d, *p.Execution) {
-			return id, false, ErrConflict
-		}
-		ready, e := runner.retryNativeDelegation(ctx, turn, d, id)
-		if e != nil || !ready {
-			return id, false, e
-		}
-	} else if !errors.Is(err, ErrNotFound) {
-		return id, false, err
-	}
-	if err = runner.admitDelegationChild(ctx, turn, owner, d); err != nil {
-		return id, false, err
-	}
-	if retry {
-		return id, true, nil
-	}
-	return runner.recordDelegationItemWithAdmission(ctx, turn, owner, d, ItemStarted, "")
-}
-
-// verifiedTerminalDelegationReplay is read-only. It cannot run the original
-// Tool/Model, issue a ChildRunner Start, or turn a matching Run ID into a
-// terminal receipt. Both the original physical-grant return and original
-// immutable ancestor/child proof must agree with the live physical owner.
-func (runner *Runner) verifiedTerminalDelegationReplay(
-	ctx context.Context, turn Turn, frozen handoff.Delegation, startedItemID string,
-) (DelegationResult, error) {
-	unknown := func() (DelegationResult, error) {
-		return DelegationResult{}, ErrExecutionOutcomeUnknown
-	}
-	childOwner, err := runner.store.GetInvocationByExecutionRefID(ctx, frozen.ChildRunID)
-	if err != nil || !isHandoffDelegationInvocation(childOwner) ||
-		childOwner.ParentItemID != startedItemID || childOwner.TurnID != turn.ID {
-		return unknown()
-	}
-	root, err := loadTopLevelInvocation(ctx, runner.store, turn.ID)
-	if err != nil {
-		return unknown()
-	}
-	items, err := runner.loadGlobalPhysicalEvidence(ctx, turn.ID)
-	if err != nil {
-		return unknown()
-	}
-	status, valid := verifiedTerminalHandoffProjection(root, childOwner, items)
-	if !valid {
-		return unknown()
-	}
-	result, _, err := runner.terminalDelegationOutcome(ctx, childOwner, frozen)
-	if err != nil || status != delegationItemStatus(result.Status) {
-		return unknown()
-	}
-	snapshot, err := runner.Load(ctx, turn.ID)
-	if err != nil {
-		return DelegationResult{}, err
-	}
-	return DelegationResult{Delegation: result, Snapshot: snapshot}, nil
+// Persist the immutable Host selection before forwarding the command. A
+// replay uses the same parent, child and input; Create arbitrates execution.
+func (runner *Runner) freezeDelegationCommand(ctx context.Context, turn Turn, owner Invocation, d handoff.Delegation) (string, error) {
+	return runner.recordDelegationItem(ctx, turn, owner, d, ItemStarted, "")
 }
 
 func (runner *Runner) canDelegate(invocation Invocation) bool {
@@ -428,67 +348,6 @@ func (runner *Runner) prepareDelegation(
 	return delegation, parent, err
 }
 
-// Retry only the immutable same child after an actual native no-effect
-// rejection. The Store's original dispatch fence still elects the next
-// caller, including a concurrent cancellation or an already returned Start.
-func (runner *Runner) retryNativeDelegation(ctx context.Context, turn Turn, d handoff.Delegation, startedID string) (bool, error) {
-	if !d.NativeLocal {
-		return false, nil
-	}
-	owner, e := verifiedRunInvocation(ctx, runner.store, d.ChildRunID)
-	if errors.Is(e, ErrNotFound) {
-		return false, nil
-	}
-	if e != nil {
-		return false, e
-	}
-	if owner.TurnID != turn.ID || owner.ParentItemID != startedID {
-		return false, ErrConflict
-	}
-	frozen, e := decodeFrozenHandoffDelegation(owner.Input)
-	if e != nil || !sameHandoffFrozenExecution(frozen, d) {
-		return false, ErrConflict
-	}
-	items, e := runner.loadGlobalPhysicalEvidence(ctx, turn.ID)
-	if e != nil {
-		return false, e
-	}
-	if d.NativeLocal {
-		// Only a recorded original Waiting admission can attempt the same
-		// identity after a budget-capacity rejection. Create still elects.
-		native, err := runner.nativeHandoff(ctx, turn.ID, d)
-		if err != nil || native == nil || owner.Status != InvocationAccepted || ActiveCancellationFence(items) || PendingExecutionDispatch(items, owner.ID) {
-			return false, err
-		}
-		waiting, e := runner.store.GetItem(ctx, stableID("hid", turn.ID, d.ID, string(ItemWaiting)))
-		if errors.Is(e, ErrNotFound) {
-			return false, nil
-		}
-		if e != nil {
-			return false, e
-		}
-		root, e := loadTopLevelInvocation(ctx, runner.store, turn.ID)
-		if e != nil {
-			return false, e
-		}
-		payload, valid := frozenDelegationAdmissionPayload(root, waiting)
-		if !valid || !sameHandoffFrozenExecution(*payload.Execution, d) {
-			return false, ErrConflict
-		}
-		if _, e = runner.runtime.LoadCreationDecision(ctx, d.ChildRunID); !errors.Is(e, kernel.ErrNotFound) {
-			if e == nil || errors.Is(e, kernel.ErrAlreadyExists) {
-				return false, nil
-			}
-			return false, e
-		}
-	}
-	_, e = runner.runtime.Load(ctx, d.ChildRunID)
-	if errors.Is(e, kernel.ErrNotFound) {
-		return true, nil
-	}
-	return false, e
-}
-
 func (runner *Runner) executeDelegation(
 	ctx context.Context,
 	turn Turn,
@@ -507,41 +366,17 @@ func (runner *Runner) executeDelegation(
 		return DelegationResult{}, err
 	}
 	returned, delegateErr := runner.dispatchHandoff(ctx, turn, parent, delegation, startedItemID)
-	if isDispatchProvenNoEffect(delegateErr) {
-		if errors.Is(delegateErr, budget.ErrWaiting) {
-			if _, e := runner.recordDelegationItem(ctx, turn, invocation, delegation, ItemWaiting, "", callHash); e != nil {
-				return DelegationResult{}, errors.Join(ErrExecutionOutcomeUnknown, e)
-			}
-			snapshot, e := runner.Load(ctx, turn.ID)
-			return DelegationResult{Delegation: delegation, Snapshot: snapshot}, e
+	if errors.Is(delegateErr, budget.ErrWaiting) {
+		if _, err := runner.recordDelegationItem(ctx, turn, invocation, delegation, ItemWaiting, "", callHash); err != nil {
+			return DelegationResult{}, err
 		}
-		// Project the original rejected Host selection, not a synthetic
-		// terminal Kernel Run. Never let it block a parent's known no-effect
-		// Tool receipt or grant another Attempt.
-		child, e := verifiedRunInvocation(ctx, runner.store, delegation.ChildRunID)
-		if e != nil || child.ParentItemID != startedItemID {
-			return DelegationResult{}, errors.Join(ErrExecutionOutcomeUnknown, e)
-		}
-		witness, e := withOriginalNoEffectTerminalWitness(ctx, child, delegateErr)
-		if e != nil {
-			return DelegationResult{}, e
-		}
-		_, e = runner.syncInvocationStatus(witness, child, InvocationFailed, agentStartFailedCode, delegateErr.Error())
-		if e != nil {
-			return DelegationResult{}, errors.Join(ErrExecutionOutcomeUnknown, e)
-		}
-		return DelegationResult{}, delegateErr
+		snapshot, err := runner.Load(ctx, turn.ID)
+		return DelegationResult{Delegation: delegation, Snapshot: snapshot}, err
 	}
 	if returned.ID == "" {
 		return DelegationResult{}, delegateErr
 	}
 	delegation = returned
-	status := delegationItemStatus(delegation.Status)
-	if status != ItemStarted && !delegation.NativeLocal {
-		if _, itemErr := runner.recordDelegationItem(ctx, turn, invocation, delegation, status, startedItemID); itemErr != nil {
-			return DelegationResult{}, errors.Join(delegateErr, itemErr)
-		}
-	}
 	snapshot, loadErr := runner.Load(ctx, turn.ID)
 	if errors.Is(delegateErr, handoff.ErrChildPending) && !errors.Is(delegateErr, ErrExecutionOutcomeUnknown) {
 		delegateErr = nil
@@ -549,9 +384,6 @@ func (runner *Runner) executeDelegation(
 	return DelegationResult{Delegation: delegation, Snapshot: snapshot}, errors.Join(delegateErr, loadErr)
 }
 
-// dispatchHandoff uses the native Feature dispatch grant for every delegated
-// child, owned by its frozen child Invocation rather than its parent Agent.
-// Only a matching Handoff-observed Run outcome can settle that grant.
 func (runner *Runner) dispatchHandoff(
 	ctx context.Context, turn Turn, parent kernel.Snapshot,
 	delegation handoff.Delegation, parentItemID string,
@@ -562,35 +394,28 @@ func (runner *Runner) dispatchHandoff(
 		!validInvocationExecutionAuthority(child) || !isHandoffDelegationInvocation(child) {
 		return handoff.Delegation{}, errors.Join(ErrConflict, err)
 	}
-	// The hashed child Input, not the caller's slice-backed Delegation, is
-	// the immutable execution authority. A ChildRunner can mutate a passed
-	// ToolKeys/HostedToolGrants backing array in place; comparing its reply
-	// with the original Go value would silently compare the same mutation.
-	frozen, decodeErr := decodeFrozenHandoffDelegation(child.Input)
-	if decodeErr != nil || !sameHandoffFrozenExecution(frozen, delegation) {
-		return handoff.Delegation{}, ErrConflict
+	frozen, err := decodeFrozenHandoffDelegation(child.Input)
+	if err != nil || !sameHandoffFrozenExecution(frozen, delegation) {
+		return handoff.Delegation{}, errors.Join(ErrConflict, err)
 	}
 	if frozen.NativeLocal {
 		return runner.dispatchNativeHandoff(ctx, turn, parent, child, frozen)
 	}
-	// Unlike a native Feature Start, Handoff may route to an independent
-	// child Runner. Its own observed outcome, not a fabricated local Kernel
-	// snapshot, is the only evidence that its StartOrLoad finished.
-	grant, err := runner.beginExternalHandoff(ctx, child)
-	if err != nil {
+	if !frozen.Remote || runner.standardRemoteCoordinator() == nil {
+		return handoff.Delegation{}, ErrHandoffCancellationUnverified
+	}
+	if err := runner.originalNativeCommand(ctx, child); err != nil {
 		return handoff.Delegation{}, err
 	}
-	started, startErr := runner.handoffs.StartOrLoad(withoutContextCheckpoint(ctx), parent, delegation)
-	if !sameHandoffFrozenExecution(frozen, started) ||
-		(started.Status != handoff.StatusRunning && !terminalDelegationStatus(started.Status)) {
-		// The call may already have reached an external ChildRunner. Keep
-		// the open grant/Attempt for explicit, read-only reconciliation.
-		return handoff.Delegation{}, errors.Join(ErrExecutionOutcomeUnknown, startErr)
+	_, startErr := runner.handoffs.StartOrLoad(withoutContextCheckpoint(ctx), parent, frozen)
+	current, original, err := runner.delegationObservation(ctx, child.ExecutionRefID)
+	if err != nil {
+		return handoff.Delegation{}, errors.Join(ErrExecutionOutcomeUnknown, startErr, err)
 	}
-	if receiptErr := runner.finishPhysicalDispatchGrant(ctx, grant, "handoff_start_returned"); receiptErr != nil {
-		return started, errors.Join(ErrExecutionOutcomeUnknown, startErr, receiptErr)
+	if _, err = runner.syncChildInvocationSnapshot(ctx, turn, child, current); err != nil {
+		return handoff.Delegation{}, errors.Join(startErr, err)
 	}
-	return started, startErr
+	return handoff.ProjectChild(original, current), startErr
 }
 
 // Compare the exact persisted execution envelope, excluding only product
@@ -654,22 +479,6 @@ func (runner *Runner) recordDelegationItem(
 	parentItemID string,
 	originalCallHash ...string,
 ) (string, error) {
-	id, _, err := runner.recordDelegationItemWithAdmission(ctx, turn, invocation, delegation, status, parentItemID, originalCallHash...)
-	return id, err
-}
-
-// A trusted waiting-child continuation may dispatch only the first Store
-// writer of its original stable Started Item; duplicate admission is not
-// a physical execution grant.
-func (runner *Runner) recordDelegationItemWithAdmission(
-	ctx context.Context,
-	turn Turn,
-	invocation Invocation,
-	delegation handoff.Delegation,
-	status ItemStatus,
-	parentItemID string,
-	originalCallHash ...string,
-) (string, bool, error) {
 	// Only the original Tool Handler writes a model-arguments hash to a
 	// Waiting Item. Older or synthetic records lack this admission proof
 	// and cannot be resumed by the new autonomous continuation.
@@ -684,16 +493,16 @@ func (runner *Runner) recordDelegationItemWithAdmission(
 		Execution:   frozenDelegationExecution(delegation), OriginalCallHash: callHash,
 	})
 	if err != nil {
-		return "", false, err
+		return "", err
 	}
 	itemID := stableID("hid", turn.ID, delegation.ID, string(status))
 	now := runner.clock.Now().UTC()
-	_, created, err := appendItemFactWithAdmission(ctx, runner.store, runner.turnFeed, Item{
+	_, err = appendItemFact(ctx, runner.store, runner.turnFeed, Item{
 		ID: itemID, TurnID: turn.ID, Kind: ItemDelegation, Status: status,
 		RunID: delegation.ChildRunID, InvocationID: invocation.ID, ParentItemID: parentItemID,
 		Payload: payload, CreatedAt: now, UpdatedAt: now,
 	})
-	return itemID, created, err
+	return itemID, err
 }
 
 func delegationItemStatus(status handoff.Status) ItemStatus {

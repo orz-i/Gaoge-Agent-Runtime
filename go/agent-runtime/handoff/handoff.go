@@ -266,6 +266,9 @@ func (coordinator *Coordinator) StartOrLoad(
 	}
 	request := childStartRequest(parent.Run, delegation)
 	request.DeadlineAt = childDeadline
+	if delegation.Remote {
+		request.LogicalParentRunID = parent.Run.ID
+	}
 	child, err = start(childCtx, request)
 	if child.Run.ID == "" && err != nil {
 		return Delegation{}, err
@@ -376,7 +379,8 @@ func VerifiedChildRun(delegation Delegation, parent kernel.Run, child kernel.Sna
 		(child.Run.Kind != agent.RunKind && child.Run.Kind != RemoteAgentRunKind) {
 		return false
 	}
-	if child.Run.Kind == RemoteAgentRunKind && !RemoteGoalOnly(delegation) {
+	if child.Run.Kind == RemoteAgentRunKind && (!RemoteGoalOnly(delegation) ||
+		child.Run.LogicalParentRunID != parent.ID || child.Run.ParentRunID != "") {
 		return false // Remote protocol cannot attest local sampling or structured output.
 	}
 	if delegation.NativeLocal && (child.Run.Kind != agent.RunKind || child.Run.ParentRunID != "" || child.Run.LogicalParentRunID != parent.ID) {

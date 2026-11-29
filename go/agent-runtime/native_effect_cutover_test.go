@@ -188,6 +188,72 @@ func TestNativeToolNoSendCanRequeue(t *testing.T) {
 	}
 }
 
+func TestNativeExternalInputRetainsUnknownUntilOriginalEvidence(t *testing.T) {
+	for _, backend := range []string{"memory", "sqlite", "postgres"} {
+		t.Run(backend, func(t *testing.T) {
+			base, reopen := nativeBackend(t, backend)
+			newRunner := func(store kernel.Store) (*kernel.Runtime, *agent.Runner) {
+				rt, err := kernel.New(kernel.Dependencies{Store: store})
+				if err != nil {
+					t.Fatal(err)
+				}
+				runner, err := agent.NewRunner(agent.Dependencies{Runtime: rt, Model: nativeModel(func(context.Context, model.Request) (model.Response, error) {
+					t.Error("unknown external input advanced Agent loop")
+					return model.Response{}, errors.New("unexpected model dispatch")
+				})})
+				if err != nil {
+					t.Fatal(err)
+				}
+				return rt, runner
+			}
+			rt, runner := newRunner(base)
+			source, err := runner.PrepareRun(t.Context(), nativeRequest("external-input"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			input := json.RawMessage(`{"selected":"confirmed"}`)
+			calls := 0
+			apply := func(context.Context) (json.RawMessage, bool, error) {
+				calls++
+				return nil, false, errors.New("original response unavailable")
+			}
+			_, settled, err := runner.ResolveExternalInput(t.Context(), source.Run.ID, "original", input, apply)
+			if !errors.Is(err, kernel.ErrEffectPending) || settled || calls != 1 {
+				t.Fatalf("unknown response: settled=%t calls=%d err=%v", settled, calls, err)
+			}
+			base = reopen()
+			rt, runner = newRunner(base)
+			observed, err := rt.Load(t.Context(), source.Run.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err = runner.Resume(t.Context(), observed.Run.ID, observed.Run.Revision); !errors.Is(err, kernel.ErrEffectPending) {
+				t.Fatalf("Resume crossed unresolved external work: %v", err)
+			}
+			if _, err = rt.Cancel(t.Context(), observed.Run.ID, observed.Run.Revision, "stop"); !errors.Is(err, kernel.ErrEffectPending) {
+				t.Fatalf("Cancel erased unresolved external work: %v", err)
+			}
+			if _, _, err = runner.ResolveExternalInput(t.Context(), source.Run.ID, "original", input, apply); !errors.Is(err, kernel.ErrEffectPending) || calls != 1 {
+				t.Fatalf("resubmission dispatched again: calls=%d err=%v", calls, err)
+			}
+			receipt := json.RawMessage(`{"confirmation":"recorded_by_original_adapter"}`)
+			resolved, settled, err := runner.ReconcileExternalInput(t.Context(), source.Run.ID, "original", input,
+				func(context.Context) (json.RawMessage, error) { return receipt, nil })
+			if err != nil || !settled {
+				t.Fatalf("original reconciliation: %+v %v", resolved.Run, err)
+			}
+			fact, err := base.LoadEffect(t.Context(), observed.Run.Frontier)
+			if err != nil || fact.Phase != kernel.EffectConsumed || string(fact.Outcome) != string(receipt) {
+				t.Fatalf("authoritative original result did not persist: %+v %v", fact, err)
+			}
+			cancelled, err := rt.Cancel(t.Context(), resolved.Run.ID, resolved.Run.Revision, "stop")
+			if err != nil || cancelled.Run.Status != kernel.RunStatusCancelled {
+				t.Fatalf("stop after settlement: %+v %v", cancelled.Run, err)
+			}
+		})
+	}
+}
+
 func TestNativeEffectCommitBoundaries(t *testing.T) {
 	for _, backend := range []string{"memory", "sqlite", "postgres"} {
 		for _, tc := range []struct {

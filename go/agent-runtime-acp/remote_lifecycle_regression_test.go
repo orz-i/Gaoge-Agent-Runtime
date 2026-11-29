@@ -71,7 +71,7 @@ type auditPromptCommitFence struct {
 }
 
 func (s *auditPromptCommitFence) Commit(commitCtx context.Context, commitID string, commitRev uint64, commitMutation kernel.StoreMutation, commitAuth kernel.CommitAuthority) (kernel.Snapshot, bool, error) {
-	if commitAuth.Lease == nil && commitAuth.Control == nil && commitAuth.Recovery == nil {
+	if commitAuth.Lease == nil && commitAuth.Control == nil {
 		snap, _, err := s.Store.Commit(commitCtx, commitID, commitRev, commitMutation, commitAuth)
 		if err == nil && commitRev == 3 && strings.Contains(string(commitMutation.Record.State), "\"promptPending\":true") {
 			s.committed <- snap

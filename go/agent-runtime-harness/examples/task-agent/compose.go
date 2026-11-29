@@ -238,6 +238,14 @@ type observedModelClient struct {
 	state  *taskState
 }
 
+func (client observedModelClient) Capabilities(ctx context.Context, modelID string) (model.Capabilities, error) {
+	capable, ok := client.client.(model.CapabilityProvider)
+	if !ok {
+		return model.Capabilities{}, model.ErrCapabilityUnavailable
+	}
+	return capable.Capabilities(ctx, modelID)
+}
+
 // Only the example's private instrumentation is wrapped. A named Provider
 // keeps its real request-bound identity, and an anonymous fixture stays anonymous.
 func observeTaskModel(client model.Client, state *taskState) model.Client {

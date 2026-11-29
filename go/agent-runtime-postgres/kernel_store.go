@@ -316,7 +316,7 @@ func (s *KernelStore) Commit(ctx context.Context, id string, rev uint64, m kerne
 			revoked = row.ExecutionEpoch > 0
 		} else if !a.ReceiptOnly() {
 			if a.Lease == nil {
-				if row.ExecutionEpoch > 0 || m.Ledger != nil || len(m.Effects) > 0 {
+				if row.ExecutionEpoch > 0 || m.Ledger != nil || len(m.Effects) > 0 && !a.AllowsRemoteEffects(current.Run.Kind) {
 					return kernel.ErrExecutionRequired
 				}
 			} else if !pgLeaseMatches(row, *a.Lease, now) {
@@ -325,7 +325,7 @@ func (s *KernelStore) Commit(ctx context.Context, id string, rev uint64, m kerne
 			if row.ExecutionQuarantineRevision != 0 {
 				return kernel.ErrExecutionQuarantined
 			}
-			if current.Run.Status != kernel.RunStatusRunning {
+			if current.Run.Status != kernel.RunStatusRunning && !a.AllowsRemoteEffects(current.Run.Kind) {
 				return kernel.ErrExecutionRequired
 			}
 		}
@@ -337,6 +337,9 @@ func (s *KernelStore) Commit(ctx context.Context, id string, rev uint64, m kerne
 		for _, r := range rows {
 			v := pgEffect(r)
 			effects[v.ID] = v
+		}
+		if e = kernel.PlanStoppedEffects(&m, a, effects); e != nil {
+			return e
 		}
 		seen := map[string]bool{}
 		for _, c := range m.Effects {

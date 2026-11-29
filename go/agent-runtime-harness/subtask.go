@@ -11,6 +11,7 @@ import (
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/agent"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/budget"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
+	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/plugin"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/runrelation"
 )
 
@@ -285,98 +286,37 @@ func (runner *Runner) findSubtask(ctx context.Context, turnID, taskID string) (T
 	return turn, Subtask{}, ErrNotFound
 }
 
-// CancelSubtask keeps cancellation intent/failure visible while a remote or
-// local canceller acknowledges cleanup. Retrying does not cancel siblings.
-func (runner *Runner) CancelSubtask(ctx context.Context, turnID, taskID, reason string) (snapshot Snapshot, err error) {
+// CancelSubtask sends the command to the original child Invocation.
+func (runner *Runner) CancelSubtask(ctx context.Context, turnID, taskID, reason string) (Snapshot, error) {
 	turn, task, err := runner.findSubtask(ctx, turnID, taskID)
 	if err != nil {
 		return Snapshot{}, err
 	}
-	// Only original Handoff Delegation subtasks may reach physical control.
-	// A stored relation kind is metadata, not permission to cancel a Run.
 	if task.Kind != string(runrelation.KindDelegation) {
 		return Snapshot{}, ErrConflict
 	}
-	// CancelSubtask is another physical Runtime cancellation entrypoint. It
-	// must compete with any already-resolved business callback BEFORE
-	// revoking the shared budget or cancelling the target Run.
-	intent, err := runner.cancelPreflightWithIntent(ctx, turn, task.RunID,
-		func() error {
-			_, checkErr := runner.inspectRelatedCancellation(ctx, turn, task.RunID)
-			return checkErr
-		},
-	)
-	if err != nil {
-		return Snapshot{}, err
+	owner, err := verifiedRunInvocation(ctx, runner.store, task.RunID)
+	if err != nil || owner.TurnID != turn.ID {
+		return Snapshot{}, errors.Join(ErrConflict, err)
 	}
-	settled := false
-	defer func() {
-		if settled && err == nil {
-			err = runner.finishCancellationFenceAfterRequest(ctx, intent)
-		}
-	}()
-	ctx = withCancellationElection(ctx, intent)
-	task.CancelStatus, task.CancelError = "requested", ""
 	task.CancelAttempt++
-	if err = runner.recordSubtaskItem(ctx, turn.ID, task); err != nil {
-		return Snapshot{}, err
-	}
-	target, found, cancelErr := runner.cancelRuntimeRun(ctx, turn, task.RunID, reason, nil)
-	// Only conflicts from the TARGET cancellation itself can prove that no
-	// physical cancellation began. A later descendant-cleanup conflict may
-	// follow already committed effects; it must retain the intent.
-	targetCancelErr := cancelErr
-	if cancelErr == nil {
-		var descendants map[string]kernel.Snapshot
-		descendants, cancelErr = runner.cancelOwnedDescendants(ctx, turn, task.RunID, reason)
-		if cancelErr == nil {
-			// Project the target from its verified cancellation outcome, not
-			// a speculative Invocation status written before Kernel control.
-			if found {
-				descendants[task.RunID] = target
-			}
-			cancelErr = runner.syncInvocationRuns(ctx, turn, descendants)
+	snapshot, err := runner.CancelInvocation(ctx, owner.ID, reason)
+	if err != nil {
+		task.CancelStatus, task.CancelError = "failed", err.Error()
+	} else {
+		observed, readErr := runner.store.GetInvocation(ctx, owner.ID)
+		if readErr != nil || !sameFrozenInvocationAuthority(owner, observed) || !terminalInvocationStatus(observed.Status) {
+			return Snapshot{}, errors.Join(ErrRuntimeCancellationUnverified, readErr)
 		}
-		if cancelErr == nil {
-			cancelErr = runner.syncTerminalDelegations(ctx, turn, descendants)
-		}
+		task.Status, task.CancelStatus, task.CancelError = string(observed.Status), "confirmed", ""
 	}
-	if cancelErr != nil {
-		task.CancelStatus, task.CancelError = "failed", cancelErr.Error()
-		// Keep the failed Subtask fact bounded even when the request has
-		// disconnected. A timeout or lost acknowledgement is not a
-		// no-effect receipt and must preserve the cancellation intent.
-		settlementCtx, stopSettlement := cancellationSettlementContext(ctx)
-		recordErr := runner.recordSubtaskItem(settlementCtx, turn.ID, task)
-		recordErr = errors.Join(recordErr, settlementCtx.Err())
-		stopSettlement()
-		if recordErr != nil {
-			return Snapshot{}, errors.Join(cancelErr, recordErr)
-		}
-		// The requested/failed Subtask timeline facts are observational:
-		// a proven no-effect Kernel CAS conflict, without budget or Host
-		// Interaction mutation, can release this attempt's admission
-		// intent and let the next cancellation compete normally.
-		if targetCancelErr != nil {
-			return Snapshot{}, runner.releaseNoEffectCancellation(ctx, turn, intent, task.RunID, targetCancelErr)
-		}
-		return Snapshot{}, cancelErr
+	settleCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer stop()
+	err = errors.Join(err, runner.recordSubtaskItem(settleCtx, turn.ID, task))
+	if err != nil {
+		return snapshot, err
 	}
-	// Only successful target AND descendant verification may confirm cleanup.
-	// An absent target reaches here only with affirmative no-effect proof.
-	if !found {
-		task.Status = "cancelled"
-	}
-	task.CancelStatus, task.CancelError = "confirmed", ""
-	if err = runner.recordSubtaskItem(ctx, turn.ID, task); err != nil {
-		return Snapshot{}, err
-	}
-	if err = runner.syncSubtaskItems(ctx, turn); err != nil {
-		return Snapshot{}, err
-	}
-	snapshot, err = runner.loadSnapshot(ctx, turn, nil)
-	settled = err == nil
-	return snapshot, err
+	return runner.loadSnapshot(ctx, turn, nil)
 }
 
 // ResolveSubtaskApproval requires the exact checkpoint shown to the user, so an
@@ -419,34 +359,13 @@ func (runner *Runner) ResolveSubtaskApproval(ctx context.Context, turnID, taskID
 	if decodeErr != nil {
 		return Snapshot{}, decodeErr
 	}
-	a := kernel.ApprovalDecision{CheckpointID: checkpointID, Decision: string(request.Decision), Comment: strings.TrimSpace(request.Comment)}
-	ctx, nativeApproval, err := runner.prepareApprovalDispatch(ctx, turn, invocation, snapshot, a)
-	if err != nil {
-		return Snapshot{}, err
+	if !frozen.NativeLocal {
+		return Snapshot{}, ErrConflict
 	}
-	resolve := runner.approvalCallback(snapshot, decision, a.Comment)
-	var resolved kernel.Snapshot
-	var resolveErr error
-	if frozen.NativeLocal {
-		native, e := runner.nativeHandoff(ctx, turn.ID, frozen)
-		if e != nil || native == nil || !nativeApproval {
-			return Snapshot{}, errors.Join(ErrConflict, e)
-		}
-		resolved, resolveErr = runner.resolveNativeApproval(ctx, native, turn, invocation, snapshot, a, resolve)
-	} else {
-		resolved, resolveErr = runner.withPhysicalSubtaskApprovalDispatch(ctx, invocation, task.RunID, snapshot.Run.Revision, checkpointID, resolve)
-	}
+	resolved, resolveErr := runner.resolveNativeApproval(ctx, turn, invocation, snapshot,
+		plugin.ApprovalResponse{Decision: decision, Comment: strings.TrimSpace(request.Comment)})
 	if resolveErr != nil {
 		return Snapshot{}, resolveErr
-	}
-	pending, _, err := approvalRequestFromSnapshot(snapshot)
-	if err != nil {
-		return Snapshot{}, err
-	}
-	if !nativeApproval {
-		if err = runner.recordApprovalDecisionItem(ctx, turn, invocation, pending, request); err != nil {
-			return Snapshot{}, err
-		}
 	}
 	return runner.syncChildInvocationSnapshot(ctx, turn, invocation, resolved)
 }

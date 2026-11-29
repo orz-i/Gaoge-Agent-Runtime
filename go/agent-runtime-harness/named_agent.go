@@ -18,7 +18,7 @@ func selectNamedAgents(options *AgentSessionOptions) error {
 		return nil
 	}
 	cfg := &options.Session.Config
-	if options.DelegationPolicy != nil || options.Handoffs != nil || options.Relations == nil {
+	if options.DelegationPolicy != nil || options.Relations == nil {
 		return ErrInvalidRequest
 	}
 	names := make([]NamedAgentSnapshot, 0, len(options.NamedAgents))

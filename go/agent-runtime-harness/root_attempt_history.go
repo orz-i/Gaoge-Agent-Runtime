@@ -62,33 +62,3 @@ func historicalRetryRootBound(current Invocation, frozen childRootBinding, ledge
 	}
 	return bound == frozen.attempt()
 }
-
-// historicalHandoffRoot is shared by terminal projection, no-Run cancellation
-// and descendant cleanup. Current and prior Attempts use the same frozen source;
-// only an exact Store-owned transition chain may cross an Attempt boundary.
-func historicalHandoffRoot(current, child Invocation, items []Item, ledger *budget.Ledger) (Invocation, childRootBinding, bool) {
-	binding, err := frozenChildRoot(child)
-	if err != nil {
-		return Invocation{}, childRootBinding{}, false
-	}
-	original := current
-	if binding.attempt() != invocationAttempt(current) {
-		if !historicalRetryRootBound(current, binding, ledger, items) {
-			return Invocation{}, childRootBinding{}, false
-		}
-		original.Attempt, original.ExecutionRefID = binding.Attempt, binding.ExecutionRefID
-	}
-	_, verified, ok := verifiedTerminalHandoffFrozenSource(original, child)
-	return original, verified, ok
-}
-
-func historicalHandoffSettled(original, child Invocation, items []Item) bool {
-	switch child.Status {
-	case InvocationAccepted, InvocationCompleted, InvocationFailed, InvocationCancelled:
-	case InvocationRunning, InvocationWaitingInput, InvocationPausedBudget:
-		return false
-	default:
-		return false
-	}
-	return !acceptedChildPhysicalEffectPossible(items, child) || VerifiedTerminalHandoffChild(original, child, items)
-}

@@ -2,7 +2,6 @@ package a2a
 
 import (
 	"context"
-	"encoding/json"
 	"sync"
 	"testing"
 	"time"
@@ -114,18 +113,15 @@ func TestBlockedA2AShadowGetTaskCannotStarveUnrelatedContinuationProjection(t *t
 	case <-time.After(2 * time.Second):
 		t.Fatal("remote A2A reconciliation did not enter GetTask")
 	}
-	unrelated, err := runtime.Create(t.Context(), kernel.CreateRequest{
-		ID: "local-independent-agent", Kind: agent.RunKind,
-		Actor:  kernel.ActorRef{TenantID: testShadowTenantID, ActorID: testShadowActorID},
-		Thread: kernel.ThreadRef{Kind: testShadowThreadKind, ID: testShadowThreadID},
-		Goal:   "unrelated local Agent continuation", State: json.RawMessage(`{}`),
-	})
+	local, err := agent.NewRunner(agent.Dependencies{Runtime: runtime, Model: shadowProofNoopModel{}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	committed, err := runtime.Apply(t.Context(), unrelated.Run.ID, unrelated.Run.Revision, kernel.Mutation{
-		Status: kernel.RunStatusRunning, State: json.RawMessage(`{}`),
-		Events: []kernel.EventDraft{{Type: "agent.unrelated_ready", Wakeup: true}},
+	committed, err := local.PrepareRun(t.Context(), agent.StartRequest{
+		ID:     "local-independent-agent",
+		Actor:  kernel.ActorRef{TenantID: testShadowTenantID, ActorID: testShadowActorID},
+		Thread: kernel.ThreadRef{Kind: testShadowThreadKind, ID: testShadowThreadID},
+		Goal:   "unrelated local Agent continuation",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -135,9 +131,9 @@ func TestBlockedA2AShadowGetTaskCannotStarveUnrelatedContinuationProjection(t *t
 	for {
 		select {
 		case item := <-delivered:
-			if item.RunID == unrelated.Run.ID {
+			if item.RunID == committed.Run.ID {
 				if item.ExpectedRevision != committed.Run.Revision || item.Trigger != continuation.TriggerRunReady ||
-					item.SourceRunID != unrelated.Run.ID || item.SourceRevision != committed.Run.Revision {
+					item.SourceRunID != committed.Run.ID || item.SourceRevision != committed.Run.Revision {
 					t.Fatalf("unrelated continuation lost committed authority: %+v", item)
 				}
 				// A2A GetTask remains blocked at the point this unrelated

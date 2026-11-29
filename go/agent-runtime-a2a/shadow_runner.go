@@ -168,7 +168,8 @@ func (runner *ShadowRunner) StartRun(ctx context.Context, request agent.StartReq
 	// but its source must still be authenticated on every later read.
 	initial := kernel.Snapshot{Run: kernel.Run{
 		ID: runID, Kind: RunKind, Actor: request.Actor, Thread: request.Thread,
-		RequestID: strings.TrimSpace(request.RequestID), Goal: goal,
+		LogicalParentRunID: request.LogicalParentRunID,
+		RequestID:          strings.TrimSpace(request.RequestID), Goal: goal,
 		Revision: 1, Status: kernel.RunStatusRunning,
 	}}
 	proof, err := runner.proofMAC(initial, state, initial.Run.Revision,
@@ -183,7 +184,8 @@ func (runner *ShadowRunner) StartRun(ctx context.Context, request agent.StartReq
 	}
 	snapshot, err := runner.runtime.Create(ctx, kernel.CreateRequest{
 		ID: runID, Kind: RunKind, Actor: request.Actor, Thread: request.Thread,
-		RequestID: request.RequestID, Goal: goal, State: encoded,
+		LogicalParentRunID: request.LogicalParentRunID,
+		RequestID:          request.RequestID, Goal: goal, State: encoded,
 		Events: []kernel.EventDraft{{Type: "a2a.remote_started", Message: "A2A remote child started"}},
 	})
 	if err != nil {
@@ -195,6 +197,11 @@ func (runner *ShadowRunner) StartRun(ctx context.Context, request agent.StartReq
 	// A delayed Create success cannot authorize a physical Send after caller
 	// cancellation. The original signed CAS elects the first dispatch; its
 	// reservation is never re-sent during read-only recovery.
+	send := SendRequest{MessageID: state.MessageID, Text: goal}
+	input, err := json.Marshal(send)
+	if err != nil {
+		return snapshot, err
+	}
 	snapshot, err = handoff.AdmitRemoteFirstDispatch(ctx, runner.runtime, snapshot,
 		func(candidate kernel.Snapshot) bool {
 			candidateState, decodeErr := runner.decodeState(candidate)
@@ -205,14 +212,12 @@ func (runner *ShadowRunner) StartRun(ctx context.Context, request agent.StartReq
 		func(callCtx context.Context, current kernel.Snapshot) (kernel.Snapshot, error) {
 			return runner.applyAttested(callCtx, current, state, kernel.Mutation{Status: kernel.RunStatusRunning,
 				Events: []kernel.EventDraft{{Type: "a2a.remote_first_dispatch_admitted",
-					Message: "Original A2A SendMessage dispatch claimed"}}})
+					Message: "Original A2A SendMessage dispatch claimed"}}}, input)
 		})
 	if err != nil {
 		return snapshot, errors.Join(ErrRemoteOutcomeUnknown, err)
 	}
-	interaction, sendErr := runner.client.SendMessage(ctx, runner.discovery, SendRequest{
-		MessageID: state.MessageID, Text: goal,
-	})
+	interaction, sendErr := runner.client.SendMessage(ctx, runner.discovery, send)
 	if sendErr != nil {
 		// The provider may have accepted the message before the HTTP reply
 		// was lost. Signed terminal failure would strand a live remote task

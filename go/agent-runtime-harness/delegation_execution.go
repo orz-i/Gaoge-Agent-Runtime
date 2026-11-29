@@ -11,7 +11,6 @@ import (
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/budget"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/handoff"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
-	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/plugin"
 )
 
 func nonAssignableRuntimeTool(key string) bool {
@@ -115,8 +114,8 @@ func (runner *Runner) frozenDelegation(ctx context.Context, turnID, id string, o
 // from a same-ID local Run.
 func (runner *Runner) nativeLocalDelegation(d handoff.Delegation) *agent.Runner {
 	native := runner.agent
-	c, bound := runner.handoffs.(*handoff.Coordinator)
-	if !bound || d.Remote || native == nil || c.LocalAgent(runner.runtime) != native {
+	c := runner.handoffs
+	if c == nil || d.Remote || native == nil || c.LocalAgent(runner.runtime) != native {
 		return nil
 	}
 	return native
@@ -125,8 +124,8 @@ func (runner *Runner) nativeLocalDelegation(d handoff.Delegation) *agent.Runner 
 // Only a fixed, scoped local Agent in this exact Runtime may replace
 // Host Dispatch. The selected route is frozen with the original Delegation.
 func (runner *Runner) nativeHandoff(ctx context.Context, turnID string, d handoff.Delegation) (*agent.Runner, error) {
-	c, ok := runner.handoffs.(*handoff.Coordinator)
-	if !ok || d.Remote {
+	c := runner.handoffs
+	if c == nil || d.Remote {
 		return nil, nil
 	}
 	if err := runner.checkNativeTurnBudget(ctx, turnID); err != nil {
@@ -143,43 +142,6 @@ func delegationBudgetLimits(d handoff.Delegation) budget.Limits {
 		return *d.SubtreeLimits
 	}
 	return d.Limits
-}
-
-func (runner *Runner) admitDelegationChild(ctx context.Context, turn Turn, parent Invocation, delegation handoff.Delegation) error {
-	config, err := loadSealedConfig(ctx, runner.store, turn.ConfigSnapshotID)
-	if err != nil || config.SharedBudget == nil {
-		return err
-	}
-	// Historical frozen Waiting envelopes cannot bypass the current meter
-	// contract. Reject unsupported hard limits before any ledger mutation.
-	childLimits := delegationBudgetLimits(delegation)
-	if !enforceableHarnessBudgetLimits(childLimits) {
-		return ErrInvalidRequest
-	}
-	if runner.budgets == nil {
-		return ErrInvalidRequest
-	}
-	if delegation.Remote || !delegation.NativeLocal && runner.nativeLocalDelegation(delegation) == nil {
-		// Opaque children have no native accounting contract. Neither a
-		// same-ID local snapshot nor a returned remote result can meter them.
-		if *config.SharedBudget != (budget.Limits{}) || childLimits != (budget.Limits{}) {
-			return budget.ErrUnmetered
-		}
-		return nil
-	}
-	ledger, err := runner.budgets.bindRun(ctx, parent.ExecutionRefID)
-	if err != nil {
-		return err
-	}
-	binding := budget.RunBudget{ParentRunID: parent.ExecutionRefID, Limits: childLimits}
-	// Capacity preview only. Kernel Create owns admission and terminal commit
-	// owns lifetime settlement; Host never repairs or releases reservations.
-	if ledger.ID != turn.ID {
-		return budget.ErrLedgerConflict
-	}
-	draft := budget.LedgerMap{ledger.ID: budget.CloneLedger(ledger)}
-	_, err = (budget.Coordinator{Store: draft}).RegisterRun(ctx, ledger.ID, delegation.ChildRunID, binding)
-	return err
 }
 
 // prepareHandoffChild persists one exact Host-selected Child Attempt before
@@ -264,12 +226,17 @@ func isHandoffDelegationInvocation(invocation Invocation) bool {
 // for Create, definitive rejection and cancellation. No Host grant is needed.
 func (r *Runner) nativeChildSelection(ctx context.Context, turn Turn, owner Invocation, status kernel.RunStatus, reason string) (handoff.Delegation, Invocation, kernel.RunCreationDecision, *agent.Runner, error) {
 	d, parent, e := r.originalHandoffParent(ctx, owner)
-	if e != nil || !d.NativeLocal || owner.TurnID != turn.ID || owner.Attempt != 1 {
+	if e != nil || !d.NativeLocal && !d.Remote || owner.TurnID != turn.ID || owner.Attempt != 1 {
 		return d, parent, kernel.RunCreationDecision{}, nil, errors.Join(ErrConflict, e)
 	}
-	native, err := r.nativeHandoff(ctx, turn.ID, d)
-	if err != nil || native == nil {
-		return d, parent, kernel.RunCreationDecision{}, nil, errors.Join(ErrConflict, err)
+	var native *agent.Runner
+	if d.NativeLocal {
+		native, e = r.nativeHandoff(ctx, turn.ID, d)
+		if e != nil || native == nil {
+			return d, parent, kernel.RunCreationDecision{}, nil, errors.Join(ErrConflict, e)
+		}
+	} else if r.standardRemoteCoordinator() == nil {
+		return d, parent, kernel.RunCreationDecision{}, nil, ErrHandoffCancellationUnverified
 	}
 	q, e := r.nativeChildCreationSelection(ctx, turn, d, parent.ExecutionRefID, owner.Input, status, reason)
 	return d, parent, q, native, e
@@ -336,39 +303,21 @@ func (r *Runner) dispatchNativeHandoff(ctx context.Context, turn Turn, parent ke
 	decision, e := r.readNativeCreationDecision(ctx, q)
 	var startErr error
 	if errors.Is(e, kernel.ErrNotFound) {
-		c := r.handoffs.(*handoff.Coordinator)
+		c := r.handoffs
 		var snap kernel.Snapshot
-		var outcome agent.PhysicalCallOutcome
-		snap, outcome, startErr = native.ObservePhysicalDispatch(withoutContextCheckpoint(ctx), child.ExecutionRefID, plugin.RunStart, child.ID, func(cctx context.Context) (kernel.Snapshot, error) {
-			return c.StartNative(cctx, r.runtime, native, parent, d, child.Input)
-		})
-		if snap.Run.ID != "" {
+		snap, startErr = c.StartNative(withoutContextCheckpoint(ctx), r.runtime, native, parent, d, child.Input)
+		if snap.Run.ID != "" || errors.Is(startErr, kernel.ErrAlreadyExists) {
 			current, original, err := r.localDelegationObservation(ctx, child.ExecutionRefID)
-			if err != nil || kernel.Digest(current) != kernel.Digest(snap) {
+			if err != nil {
 				return handoff.Delegation{}, errors.Join(ErrExecutionOutcomeUnknown, startErr, err)
-			}
-			// An original retained grant qualifies only a pending wait, not
-			// a returned effect. No second election or terminal projection.
-			if outcome.Kind() == agent.PhysicalCallUnknown && snap.Run.Status == kernel.RunStatusRunning && errors.Is(startErr, agent.ErrRootOutcomeUnknown) {
-				if g, err := r.runtime.LookupChildExecution(ctx, child.ExecutionRefID); err == nil && g.IsOwned() && g.AdmissionOperation == "start" {
-					return handoff.ProjectChild(original, current), handoff.ErrChildPending
-				}
-			}
-			if !outcome.Matches(child.ExecutionRefID, plugin.RunStart) || outcome.Kind() == agent.PhysicalCallNotEntered ||
-				(outcome.Kind() == agent.PhysicalCallCreated && (!c.PreparesLocal() || snap.Run.Status != kernel.RunStatusRunning || startErr != nil)) {
-				return handoff.Delegation{}, errors.Join(ErrExecutionOutcomeUnknown, startErr)
 			}
 			if _, err = r.syncChildInvocationSnapshot(ctx, turn, child, current); err != nil {
 				return handoff.Delegation{}, errors.Join(ErrExecutionOutcomeUnknown, err)
 			}
-			result := handoff.ProjectChild(original, current)
-			if result.Status == handoff.StatusFailed || result.Status == handoff.StatusCancelled {
-				startErr = errors.Join(startErr, handoff.ErrChildFailed)
-			}
-			return result, startErr
+			return handoff.ProjectChild(original, current), startErr
 		}
 		if agent.IsNativeStartNoEffect(startErr) && errors.Is(startErr, budget.ErrWaiting) {
-			return handoff.Delegation{}, dispatchProvenNoEffect{cause: startErr}
+			return handoff.Delegation{}, startErr
 		}
 		decision, e = r.resolveNativeStartDecision(ctx, q, startErr)
 	}

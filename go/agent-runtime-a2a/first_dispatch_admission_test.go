@@ -71,7 +71,7 @@ type independentA2AClaimAckFence struct {
 }
 
 func (s *independentA2AClaimAckFence) Commit(commitCtx context.Context, commitID string, commitRev uint64, commitMutation kernel.StoreMutation, commitAuth kernel.CommitAuthority) (kernel.Snapshot, bool, error) {
-	if commitAuth.Lease == nil && commitAuth.Control == nil && commitAuth.Recovery == nil {
+	if commitAuth.Lease == nil && commitAuth.Control == nil {
 		snap, _, err := s.Store.Commit(commitCtx, commitID, commitRev, commitMutation, commitAuth)
 		if err == nil && commitRev == 1 && len(commitMutation.Events) != 0 &&
 			commitMutation.Events[0].Type == "a2a.remote_first_dispatch_admitted" {

@@ -27,8 +27,8 @@ func (runner *Runner) verifyLocalApprovalRun(ctx context.Context, candidate kern
 	}
 	if frozen.ID != "" {
 		original := runner.agent
-		coordinator, bound := runner.handoffs.(*handoff.Coordinator)
-		if !bound || frozen.Remote || coordinator.LocalAgent(runner.runtime) != original {
+		coordinator := runner.handoffs
+		if coordinator == nil || frozen.Remote || coordinator.LocalAgent(runner.runtime) != original {
 			return ErrRuntimeCancellationUnverified
 		}
 	}
@@ -143,8 +143,8 @@ func (runner *Runner) verifiedLocalRelation(ctx context.Context, candidate kerne
 		return unverified(nil)
 	}
 	if isHandoffDelegationInvocation(owner) {
-		coordinator, ok := runner.handoffs.(*handoff.Coordinator)
-		if !ok {
+		coordinator := runner.handoffs
+		if coordinator == nil {
 			return unverified(nil)
 		}
 		var proofErr error

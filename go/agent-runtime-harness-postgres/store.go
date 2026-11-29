@@ -105,9 +105,6 @@ func (store *Store) CreateInvocation(ctx context.Context, value harness.Invocati
 		if !errors.Is(loadErr, gorm.ErrRecordNotFound) {
 			return loadErr
 		}
-		if checkErr := checkCancellationFenceTx(tx, value.TurnID); checkErr != nil {
-			return checkErr
-		}
 		// A standalone Invocation may precede its Turn. The unique insert and
 		// any replay still share the same transaction as the admission check.
 		saved, fresh, err = createOrReplay(ctx, tx, &record, value,
@@ -150,62 +147,23 @@ func (store *Store) UpdateInvocation(ctx context.Context, value harness.Invocati
 	}
 	record.Revision = expectedRevision + 1
 	err = store.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if value.Status == harness.InvocationRunning || value.Status == harness.InvocationFailed ||
-			value.Status == harness.InvocationCompleted || value.Status == harness.InvocationCancelled {
-			// Failed projection must not outrun a new physical Start after
-			// the prior attempt's no-effect receipt closes its grant.
-			if lockErr := lockAdmissionTurn(tx, value.TurnID); lockErr != nil {
-				return lockErr
+		if value.Status == harness.InvocationFailed || value.Status == harness.InvocationCompleted || value.Status == harness.InvocationCancelled {
+			if err := lockAdmissionTurn(tx, value.TurnID); err != nil {
+				return err
 			}
-			if value.Status == harness.InvocationRunning {
-				if checkErr := checkCancellationFenceTx(tx, value.TurnID); checkErr != nil {
-					return checkErr
+			var existing invocationRecord
+			if err := tx.Where("id = ?", value.ID).Take(&existing).Error; err != nil {
+				return interactionOwnerLockError(err)
+			}
+			if existing.Status != string(value.Status) {
+				original, err := invocationFromRecord(existing)
+				if err != nil {
+					return err
 				}
-			} else {
-				pending, checkErr := pendingExecutionDispatchTx(tx, value.TurnID, value.ID, "")
-				if checkErr != nil {
-					return checkErr
+				if !harness.ValidInvocationTerminalTransition(ctx, original, value) {
+					return harness.ErrConflict
 				}
-				if pending {
-					// Native Kernel cancellation can be authoritative even
-					// while the original Start receipt is unknown, but only
-					// when the owning Turn has already sealed its durable
-					// cancellation intent. The fence remains active until
-					// physical/descendant cleanup is independently proven.
-					if value.Status != harness.InvocationCancelled {
-						return harness.ErrConflict
-					}
-					active, activeErr := pendingCancellationFenceTx(tx, value.TurnID)
-					if activeErr != nil {
-						return activeErr
-					}
-					if !active {
-						return harness.ErrConflict
-					}
-				}
-				// A terminal status is a new authority fact. Compare the
-				// original Store state and durable Host continuation facts
-				// under the same Turn row lock as competing Claim append.
-				var existing invocationRecord
-				if checkErr := tx.Where("id = ?", value.ID).Take(&existing).Error; checkErr != nil {
-					return interactionOwnerLockError(checkErr)
-				}
-				if existing.Status != string(value.Status) &&
-					(value.Status == harness.InvocationCompleted || value.Status == harness.InvocationFailed ||
-						value.Status == harness.InvocationCancelled) {
-					original, conversionErr := invocationFromRecord(existing)
-					if conversionErr != nil {
-						return conversionErr
-					}
-					if !harness.ValidInvocationTerminalTransition(ctx, original, value) {
-						return harness.ErrConflict
-					}
-					if value.Status == harness.InvocationCompleted || value.Status == harness.InvocationFailed {
-						if checkErr := checkTerminalProjectionTx(ctx, tx, value.TurnID, value.ID); checkErr != nil {
-							return checkErr
-						}
-					}
-				}
+
 			}
 		}
 		result := tx.Model(&invocationRecord{}).
@@ -261,41 +219,8 @@ func (store *Store) RetryInvocation(
 		if lockErr := lockAdmissionTurn(tx, current.TurnID); lockErr != nil {
 			return lockErr
 		}
-		if checkErr := checkCancellationFenceTx(tx, current.TurnID); checkErr != nil {
-			return checkErr
-		}
-		// A failed projection cannot rotate a Run identity whose physical
-		// Start/Resume is still outcome-unknown. The Turn lock serializes this
-		// check with grant append and completion on every SQL connection.
-		// A child's unfinished physical grant must also fence an intermediate
-		// parent's Attempt rotation. Turn-wide is intentionally conservative;
-		// the grant alone does not freeze transitive ancestor ownership.
-		pending, pendingErr := pendingExecutionDispatchTx(tx, current.TurnID, "", "")
-		if pendingErr != nil {
-			return pendingErr
-		}
-		if pending {
+		if !harness.VerifiedInvocationTerminalWitness(ctx, current, current.Status) {
 			return harness.ErrConflict
-		}
-		if err := originalRetryEffectTx(ctx, tx, current); err != nil {
-			return err
-		}
-		// The completed Start receipt proves dispatch, not child termination.
-		// The same Turn lock serializes this nonterminal-child check with
-		// Accepted->Running claims and grant admission on every SQL connection.
-		// Accepted children without grants remain crash-recoverable, while an
-		// Accepted Handoff/native child with an effectful grant still fences retry.
-		// Check the immutable Host selection under the original Turn lock.
-		budgetRequired, budgetErr := retryBudgetRequiredTx(ctx, tx, current.TurnID)
-		if budgetErr != nil {
-			return budgetErr
-		}
-		ledger, budgetErr := harness.RetryBudgetForStore(ctx, current, nextExecutionRefID, budgetRequired)
-		if budgetErr != nil {
-			return budgetErr
-		}
-		if err := retryChildEffectFenceTx(tx, current.TurnID, current, ledger); err != nil {
-			return err
 		}
 		if strings.TrimSpace(current.ParentItemID) == "" {
 			result := tx.Model(&turnRecord{}).
@@ -425,9 +350,6 @@ func createInteractionTransaction(
 	if err = lockInteractionOwners(tx, value, expectedTurnRevision, expectedInvocationRevision); err != nil {
 		return harness.Interaction{}, false, err
 	}
-	if err = checkCancellationFenceTx(tx, value.TurnID); err != nil {
-		return harness.Interaction{}, false, err
-	}
 	if err = ensureNoWaitingInteraction(tx, value.TurnID); err != nil {
 		return harness.Interaction{}, false, err
 	}
@@ -552,9 +474,6 @@ func resolveInteractionTransaction(
 		tx, value, expectedRevision,
 	)
 	if err != nil {
-		return harness.InteractionResolution{}, err
-	}
-	if err = checkCancellationFenceTx(tx, value.TurnID); err != nil {
 		return harness.InteractionResolution{}, err
 	}
 	current, err := interactionFromRecord(currentRow)
@@ -782,33 +701,16 @@ func rejectRetiredHostExecutionFacts(db *gorm.DB) error {
 		return fmt.Errorf("%w: obsolete Host budget table; initialize a fresh profile", harness.ErrConflict)
 	}
 	if db.Migrator().HasTable(&itemRecord{}) {
-		var n int64
-		if err := db.Model(&itemRecord{}).Where("parent_item_id = ? OR substr(id,1,14) = ? OR substr(id,1,18) = ?",
-			"harness.cancel.effect", "hcanceleffect_", "hcanceleffectdone_").Count(&n).Error; err != nil {
+		var rows []itemRecord
+		if err := db.Select("id", "parent_item_id", "payload_json").Find(&rows).Error; err != nil {
 			return err
 		}
-		if n != 0 {
-			return fmt.Errorf("%w: retired Host cancellation effects; retain original protocol obligations with the old writer", harness.ErrConflict)
+		for _, row := range rows {
+			if harness.IsRetiredAuthorityItem(harness.Item{ID: row.ID, ParentItemID: row.ParentItemID, Payload: json.RawMessage(row.PayloadJSON)}) {
+				return fmt.Errorf("%w: retired Host execution facts; retain the original profile", harness.ErrConflict)
+			}
 		}
-		if err := db.Model(&itemRecord{}).Where("substr(id,1,11) = ? OR substr(id,1,10) = ?", "hcontclaim_", "hcontdone_").Count(&n).Error; err != nil {
-			return err
-		}
-		if n != 0 {
-			return fmt.Errorf("%w: retired Host continuation facts", harness.ErrConflict)
-		}
-		// Retain old Profiles untouched; only external Handoff grants
-		// survive the cut. Reject retired command facts before writes.
-		phase := "json_extract(payload_json, '$.phase')"
-		if db.Name() == "postgres" {
-			phase = "payload_json::jsonb->>'phase'"
-		}
-		if err := db.Model(&itemRecord{}).Where("parent_item_id = ? AND COALESCE("+phase+", '') <> ?",
-			harness.ExecutionDispatchParentItemID, "handoff-start").Count(&n).Error; err != nil {
-			return err
-		}
-		if n != 0 {
-			return fmt.Errorf("%w: retired first-party Host dispatch facts", harness.ErrConflict)
-		}
+
 	}
 	return nil
 }
@@ -945,58 +847,10 @@ func (store *Store) UpdateTurn(ctx context.Context, value harness.Turn, expected
 				if rootErr != nil {
 					return rootErr
 				}
-				// All child statuses are read under the same owning Turn
-				// lock as their terminal UpdateInvocation CAS. A terminal
-				// root cannot hide a still-running Application/SubAgent child.
-				var ownerRows []invocationRecord
-				if loadErr := tx.Where("turn_id = ?", value.ID).Find(&ownerRows).Error; loadErr != nil {
-					return loadErr
-				}
-				owners := make([]harness.Invocation, 0, len(ownerRows))
-				for _, row := range ownerRows {
-					candidate, conversionErr := invocationFromRecord(row)
-					if conversionErr != nil {
-						return conversionErr
-					}
-					owners = append(owners, candidate)
-				}
-				// An accepted Handoff child may have a separately observed
-				// terminal ChildRunner result. Verify its original Item chain
-				// and physical Start return under this Turn's CAS lock.
-				handoffFacts, handoffErr := terminalHandoffChildEvidenceTx(tx, value.ID, owners)
-				if handoffErr != nil {
-					return handoffErr
-				}
-				if !harness.ValidTurnTerminalDescendants(root, owners, handoffFacts) {
-					return harness.ErrConflict
-				}
 				if !harness.ValidTurnTerminalTransition(ctx, turnFromRecord(current), value, root) {
 					return harness.ErrConflict
 				}
-				// Host callback completion is a separate authority from
-				// native Kernel cancellation. Cancelled retains its own
-				// proven control semantics.
-				if value.Status == harness.TurnCompleted || value.Status == harness.TurnFailed {
-					if checkErr := checkTerminalProjectionTx(ctx, tx, value.ID, ""); checkErr != nil {
-						return checkErr
-					}
-				}
-				// This single pure predicate is also used by Memory. Read
-				// exact physical claims and cancellation intents with the
-				// SAME owning Turn lock as grant/intent AppendItem.
-				active, activeErr := pendingCancellationFenceTx(tx, value.ID)
-				if activeErr != nil {
-					return activeErr
-				}
-				pending, pendingErr := pendingExecutionDispatchTx(tx, value.ID, "", "")
-				if pendingErr != nil {
-					return pendingErr
-				}
-				if !harness.ValidTurnTerminalEffectProjection(
-					ctx, value.ID, value.Status, pending, active,
-				) {
-					return harness.ErrConflict
-				}
+
 			}
 			return update(tx)
 		})
@@ -1475,64 +1329,8 @@ func appendItemTx(tx *gorm.DB, value harness.Item, outcome *itemAppendOutcome) e
 	if err = lockTurn(tx, value.TurnID); err != nil {
 		return err
 	}
-	if harness.IsRetiredAuthorityItem(value) {
+	if harness.IsRetiredAuthorityItem(value) || value.ParentItemID == harness.RootRetryTransitionParentItemID || strings.HasPrefix(value.ID, "hrootretry_") {
 		return harness.ErrConflict
-	}
-	// The original authority namespace and its completion identity are
-	// validated for ALL Item kinds, not only the expected Diagnostic kind.
-	// Otherwise a malformed original or orphan completion can reserve the
-	// immutable ID before any legitimate physical operation commits.
-	if !harness.ValidReservedAuthorityOrigin(value) {
-		return harness.ErrConflict
-	}
-	if harness.IsCancellationCompletionID(value.ID) || harness.IsExecutionDispatchCompletionID(value.ID) {
-		parent, found, loadErr := findItem(tx, value.ParentItemID)
-		if loadErr != nil {
-			return loadErr
-		}
-		if !harness.ValidReservedAuthorityCompletion(value, parent, found) {
-			return harness.ErrConflict
-		}
-	}
-	if value.Kind == harness.ItemDiagnostic && value.Status == harness.ItemStarted {
-		switch value.ParentItemID {
-		case harness.CancellationFenceParentItemID:
-			var target harness.Invocation
-			if expectedRoot, _, bound := harness.CancellationAttemptForStore(tx.Statement.Context); bound {
-				var rootRow invocationRecord
-				if err = tx.Where("id = ?", expectedRoot.ID).Take(&rootRow).Error; err != nil {
-					return harness.ErrConflict
-				}
-				root, decodeErr := invocationFromRecord(rootRow)
-				if decodeErr != nil {
-					return decodeErr
-				}
-				var targets []invocationRecord
-				if err = tx.Where("execution_ref_id = ?", value.RunID).Limit(1).Find(&targets).Error; err != nil {
-					return err
-				}
-				if len(targets) != 0 {
-					target, err = invocationFromRecord(targets[0])
-					if err != nil {
-						return err
-					}
-				}
-				if !harness.ValidCancellationAttemptAdmission(tx.Statement.Context, value, root, target) {
-					return harness.ErrConflict
-				}
-			}
-			if _, _, bound := harness.CancellationAttemptForStore(tx.Statement.Context); !bound &&
-				!harness.ValidCancellationAttemptAdmission(tx.Statement.Context, value, harness.Invocation{}, target) {
-				return harness.ErrConflict
-			}
-			if err = checkCancellationFenceTx(tx, value.TurnID); err != nil {
-				return err
-			}
-		case harness.ExecutionDispatchParentItemID:
-			if err = checkExecutionDispatchGrantTx(tx, value); err != nil {
-				return err
-			}
-		}
 	}
 	// The first lookup happened before the Turn lock. A competing append
 	// may have committed while we waited; inspect the ID again before
@@ -1548,29 +1346,11 @@ func appendItemTx(tx *gorm.DB, value harness.Item, outcome *itemAppendOutcome) e
 		outcome.item = existing
 		return nil
 	}
-	if value.Kind == harness.ItemDelegation && value.Status == harness.ItemCancelled {
-		var count int64
-		if err = tx.Model(&invocationRecord{}).Where("execution_ref_id = ?", value.RunID).Count(&count).Error; err != nil {
-			return err
-		}
-		if !harness.ValidNativeNoRunProjection(tx.Statement.Context, value, count != 0) {
-			return harness.ErrConflict
-		}
-	}
 	seq, err := nextItemSeq(tx, value.TurnID)
 	if err != nil {
 		return err
 	}
 	value.Seq = seq
-	if err := checkExecutionDispatchCompletionTx(tx, value); err != nil {
-		return err
-	}
-	if err := checkCancellationFenceCompletionTx(tx, value); err != nil {
-		return err
-	}
-	if err := checkInteractionAuthorityAppendTx(tx, value); err != nil {
-		return err
-	}
 	record, err := itemToRecord(value)
 	if err != nil {
 		return err
@@ -1619,38 +1399,6 @@ func (store *Store) GetItem(ctx context.Context, id string) (harness.Item, error
 	return item, nil
 }
 
-// ListItemChildren uses the global idx_harness_item_parent B-tree index.
-// No Turn/Kind/Status filter is legal: a foreign-Turn historical sibling
-// conflicts with the one-and-only physical Dispatch receipt.
-func (store *Store) ListItemChildren(ctx context.Context, parentItemID string, scope harness.ItemChildProofScope) ([]harness.Item, error) {
-	parentItemID = strings.TrimSpace(parentItemID)
-	if store == nil || store.db == nil || parentItemID == "" ||
-		(scope != harness.ItemChildProofAll && scope != harness.ItemChildProofHostAuthority && scope != harness.ItemChildProofDelegation) {
-		return nil, harness.ErrInvalidRequest
-	}
-	// Share the identical bounded SQL predicate with terminal Host
-	// projection. Every lookup uses the existing global parent B-tree.
-	var records []itemRecord
-	var err error
-	if scope == harness.ItemChildProofDelegation {
-		err = store.db.WithContext(ctx).Where("parent_item_id = ? AND kind = ?", parentItemID, string(harness.ItemDelegation)).Limit(2).Find(&records).Error
-	} else {
-		records, err = boundedInteractionAuthorityChildrenTx(store.db.WithContext(ctx), parentItemID, scope == harness.ItemChildProofHostAuthority)
-	}
-	if err != nil {
-		return nil, err
-	}
-	result := make([]harness.Item, 0, len(records))
-	for _, record := range records {
-		item, err := itemFromRecord(record)
-		if err != nil {
-			return nil, err
-		}
-		result = append(result, item)
-	}
-	return result, nil
-}
-
 func (store *Store) ListItems(ctx context.Context, turnID string, afterSeq uint64, limit int) ([]harness.Item, error) {
 	turnID = strings.TrimSpace(turnID)
 	if turnID == "" || limit < 0 {
@@ -1679,6 +1427,15 @@ func lockTurn(tx *gorm.DB, turnID string) error {
 	var record turnRecord
 	err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("id").Where("id = ?", turnID).Take(&record).Error
 	return mapError(err)
+}
+
+// A standalone Invocation can be created before its Turn projection.
+func lockAdmissionTurn(tx *gorm.DB, turnID string) error {
+	err := lockTurn(tx, turnID)
+	if errors.Is(err, harness.ErrNotFound) {
+		return nil
+	}
+	return err
 }
 
 func nextItemSeq(tx *gorm.DB, turnID string) (uint64, error) {

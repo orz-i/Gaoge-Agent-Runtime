@@ -73,8 +73,19 @@ func TestShadowRunnerSatisfiesHandoffWithoutA2AImportsInParent(t *testing.T) {
 	started := startShadowDelegation(t, coordinator, parent, delegation)
 	assertShadowRemoteRequest(t, remote, delegation)
 	assertShadowChildRunning(t, runner, delegation.ChildRunID)
+	pending, err := runtime.LoadEffect(t.Context(), "remote:"+delegation.ChildRunID)
+	if err != nil || pending.Phase != kernel.EffectPending {
+		t.Fatalf("original remote Start was not durably admitted: %+v %v", pending, err)
+	}
+	if _, err := runtime.Cancel(t.Context(), parent.Run.ID, parent.Run.Revision, "stop"); !errors.Is(err, kernel.ErrEffectPending) {
+		t.Fatalf("local parent cancellation forged a remote ACK: %v", err)
+	}
 	remote.task = completedTask()
 	assertShadowDelegationCompleted(t, coordinator, parent, started)
+	completed, err := runtime.LoadEffect(t.Context(), pending.ID)
+	if err != nil || completed.Phase != kernel.EffectConsumed || !json.Valid(completed.Outcome) {
+		t.Fatalf("terminal peer outcome did not settle the original remote Start: %+v %v", completed, err)
+	}
 }
 
 func TestShadowRunnerRejectsUnnegotiatedModelOutputCeilingBeforeEffects(t *testing.T) {

@@ -49,24 +49,21 @@ type interruptStore struct {
 
 func (store *interruptStore) Commit(commitCtx context.Context, commitID string, commitRev uint64, commitMutation kernel.StoreMutation, commitAuth kernel.CommitAuthority) (kernel.Snapshot, bool, error) {
 	if commitAuth.Lease != nil {
-		lease := *commitAuth.Lease
-
-		snapshot, _, err := store.Store.Commit(commitCtx, commitID, commitRev, commitMutation, commitAuth)
-		if err != nil {
-			return snapshot, false, err
-		}
 		for _, event := range commitMutation.Events {
 			if event.Type == "tool.completed" && event.Message == "committed" && store.fired.CompareAndSwap(false, true) {
+				snapshot, err := store.Load(commitCtx, commitID)
+				if err != nil {
+					return snapshot, false, err
+				}
 				store.hits.Add(1)
 				if store.observe != nil {
-					if observationErr := store.observe(commitCtx, lease, snapshot); observationErr != nil {
+					if observationErr := store.observe(commitCtx, *commitAuth.Lease, snapshot); observationErr != nil {
 						return snapshot, false, errors.Join(errInterrupted, observationErr)
 					}
 				}
 				return snapshot, false, errInterrupted
 			}
 		}
-		return snapshot, false, nil
 	}
 	return store.Store.Commit(commitCtx, commitID, commitRev, commitMutation, commitAuth)
 }
@@ -332,9 +329,13 @@ func runTask(ctx context.Context, config settings, newModel func() (model.Client
 	if err != nil {
 		return report, err
 	}
-	// Known whole-callback settlement must retire the scope before fresh Resume.
-	if _, scopeErr := base.LookupChildExecution(ctx, runID); !errors.Is(scopeErr, kernel.ErrNotFound) {
-		return report, taskFailed("known_scope_not_retired", scopeErr)
+	observed, err := base.Load(ctx, runID)
+	if err != nil {
+		return report, err
+	}
+	effect, err := base.LoadEffect(ctx, observed.Run.Frontier)
+	if err != nil || effect.RunID != runID || effect.Kind != "tool" || effect.Phase != kernel.EffectRecorded {
+		return report, taskFailed("original_tool_receipt_missing", err)
 	}
 	before := state.counts()
 	committedBefore := state.committedExecutions()
@@ -468,7 +469,7 @@ func verifyTask(ctx context.Context, state *taskState, config settings, snapshot
 	return answer, nil
 }
 
-// Observe AFTER the original receipt commit but BEFORE its ACK failure returns.
+// Observe after recording the original Tool receipt and before its consumption.
 // This is a read/control probe, never a second Resume or physical dispatch.
 func observeDraftOwnerExclusion(ctx context.Context, base *memory.Store, state *taskState, lease kernel.ExecutionLease, committed kernel.Snapshot) error {
 	fail := func(cause error) error { return taskFailed("lease_fence_failed", cause) }
@@ -483,12 +484,9 @@ func observeDraftOwnerExclusion(ctx context.Context, base *memory.Store, state *
 	if before.Run.Status != kernel.RunStatusRunning || !reflect.DeepEqual(before, committed) {
 		return fail(errors.New("draft receipt source mismatch"))
 	}
-	grant, err := base.LookupChildExecution(ctx, lease.RunID)
-	if err != nil {
-		return fail(err)
-	}
-	if !grant.IsOwned() || !grant.MatchesExecution(lease) {
-		return fail(errors.New("draft receipt has no original owned scope"))
+	effect, err := base.LoadEffect(ctx, before.Run.Frontier)
+	if err != nil || effect.RunID != lease.RunID || effect.Phase != kernel.EffectRecorded {
+		return fail(errors.Join(errors.New("draft receipt is not recorded"), err))
 	}
 	if err = base.CheckExecution(ctx, lease.RunID, &lease); err != nil {
 		return fail(err)
@@ -496,21 +494,21 @@ func observeDraftOwnerExclusion(ctx context.Context, base *memory.Store, state *
 	counts := state.counts()
 	executions := state.committedExecutions()
 	acquired, denied := rt.AcquireExecution(ctx, kernel.ExecutionAcquireRequest{RunID: lease.RunID, OwnerID: "task-owner-inflight-probe", LeaseDuration: leaseDuration})
-	if !errors.Is(denied, kernel.ErrChildExecutionBusy) || acquired != (kernel.ExecutionLease{}) {
-		return fail(errors.New("competitor was not denied by original physical scope"))
+	if !errors.Is(denied, kernel.ErrExecutionConflict) || acquired != (kernel.ExecutionLease{}) {
+		return fail(errors.New("competitor was not denied by the active computation lease"))
 	}
 	after, err := rt.Load(ctx, lease.RunID)
 	if err != nil {
 		return fail(err)
 	}
-	afterGrant, err := base.LookupChildExecution(ctx, lease.RunID)
+	afterEffect, err := base.LoadEffect(ctx, after.Run.Frontier)
 	if err != nil {
 		return fail(err)
 	}
 	if err = base.CheckExecution(ctx, lease.RunID, &lease); err != nil {
 		return fail(err)
 	}
-	if !reflect.DeepEqual(before, after) || grant != afterGrant || counts != state.counts() || !reflect.DeepEqual(executions, state.committedExecutions()) {
+	if !reflect.DeepEqual(before, after) || !reflect.DeepEqual(effect, afterEffect) || counts != state.counts() || !reflect.DeepEqual(executions, state.committedExecutions()) {
 		return fail(errors.New("competitor probe changed original execution evidence"))
 	}
 	return nil

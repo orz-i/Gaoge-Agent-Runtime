@@ -11,7 +11,7 @@ import (
 	harness "github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-harness"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/memory"
-	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/model"
+	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/tools"
 )
 
 func TestTaskDraftReceiptScopeKnown(t *testing.T) {
@@ -21,7 +21,7 @@ func TestTaskDraftReceiptScopeKnown(t *testing.T) {
 	fault := &interruptStore{Store: base}
 	var actual kernel.Snapshot
 	var originalLease kernel.ExecutionLease
-	var originalGrant kernel.ChildExecutionGrant
+	var originalReceipt kernel.Effect
 	observations := 0
 	fault.observe = func(ctx context.Context, lease kernel.ExecutionLease, snapshot kernel.Snapshot) error {
 		if err := observeDraftOwnerExclusion(ctx, base, state, lease, snapshot); err != nil {
@@ -31,7 +31,7 @@ func TestTaskDraftReceiptScopeKnown(t *testing.T) {
 		actual = snapshot
 		originalLease = lease
 		var err error
-		originalGrant, err = base.LookupChildExecution(ctx, lease.RunID)
+		originalReceipt, err = base.LoadEffect(ctx, snapshot.Run.Frontier)
 		return err
 	}
 	first, err := compose(fault, state, scriptedModel{}, config, "original-owner", harness.TranscriptSourceFunc(initialTranscript))
@@ -39,12 +39,12 @@ func TestTaskDraftReceiptScopeKnown(t *testing.T) {
 		t.Fatal(err)
 	}
 	initial, startErr := first.Prompt(t.Context(), hostTurnID, taskPrompt)
-	if !fault.fired.Load() || fault.hits.Load() != 1 || observations != 1 || actual.Run.Status != kernel.RunStatusRunning || !originalGrant.MatchesExecution(originalLease) {
+	if !fault.fired.Load() || fault.hits.Load() != 1 || observations != 1 || actual.Run.Status != kernel.RunStatusRunning || originalReceipt.Phase != kernel.EffectRecorded {
 		t.Fatalf("receipt/fence cut missed: hits=%d observations=%d err=%v", fault.hits.Load(), observations, startErr)
 	}
 	// The actual third Model and non-idempotent handler have already returned.
-	// Check the persisted Tool message against that handler's saved full answer,
-	// original CallID and committed-event disposition, not just a call count.
+	// Check the original receipt against the handler's saved full answer,
+	// CallID and disposition before the Agent consumes it.
 	state.mu.Lock()
 	drafts := append([]taskAnswer(nil), state.drafts...)
 	executions := append([]toolExecution(nil), state.executions...)
@@ -52,26 +52,21 @@ func TestTaskDraftReceiptScopeKnown(t *testing.T) {
 	if len(drafts) != 1 || len(executions) != 3 || executions[2].key != draftKey || !executions[2].committed {
 		t.Fatal("missing original physical draft execution")
 	}
-	var persisted struct {
-		Messages []model.Message `json:"messages"`
-	}
-	if err = json.Unmarshal(actual.State, &persisted); err != nil {
+	var persisted struct{ Result tools.ExecutionResult }
+	if err = json.Unmarshal(originalReceipt.Outcome, &persisted); err != nil {
 		t.Fatal(err)
 	}
-	if len(persisted.Messages) == 0 {
-		t.Fatal("missing durable Tool message")
-	}
-	message := persisted.Messages[len(persisted.Messages)-1]
 	expectedContent, err := json.Marshal(drafts[0])
 	if err != nil {
 		t.Fatal(err)
 	}
-	expected := model.Message{Role: model.RoleTool, Content: model.TextParts(string(expectedContent)), ToolCallID: executions[2].callID}
-	if !reflect.DeepEqual(message, expected) {
-		t.Fatalf("durable full Tool result/source differs: %+v", message)
+	if string(persisted.Result.Content) != string(expectedContent) ||
+		persisted.Result.Receipt.ExecutionID != executions[2].callID ||
+		persisted.Result.Receipt.Disposition != "committed" {
+		t.Fatalf("durable full Tool result/source differs: %+v", persisted)
 	}
 	events, err := base.ListEvents(t.Context(), actual.Run.ID, actual.EventHead-1, 1)
-	if err != nil || len(events) != 1 || events[0].Type != "tool.completed" || events[0].Message != "committed" {
+	if err != nil || len(events) != 1 || events[0].Type != "tool.receipt_recovered" || events[0].Message != executions[2].callID {
 		t.Fatalf("wrong fault journal: %v", err)
 	}
 	before := state.counts()
@@ -82,8 +77,8 @@ func TestTaskDraftReceiptScopeKnown(t *testing.T) {
 	if !onlyExpectedDraftInterruption(startErr, 0) {
 		t.Fatalf("bounded interruption not precise: %v", startErr)
 	}
-	if _, err = base.LookupChildExecution(t.Context(), actual.Run.ID); !errors.Is(err, kernel.ErrNotFound) {
-		t.Fatalf("known callback scope not retired: %v", err)
+	if err = base.CheckExecution(t.Context(), actual.Run.ID, &originalLease); !errors.Is(err, kernel.ErrExecutionConflict) {
+		t.Fatalf("old computation lease was not released: %v", err)
 	}
 	reopened, err := compose(base, state, scriptedModel{}, config, "fresh-owner", nil)
 	if err != nil {
@@ -99,6 +94,10 @@ func TestTaskDraftReceiptScopeKnown(t *testing.T) {
 	}
 	if _, err = verifyTask(t.Context(), state, config, completed); err != nil {
 		t.Fatal(err)
+	}
+	consumed, err := base.LoadEffect(t.Context(), originalReceipt.ID)
+	if err != nil || consumed.Phase != kernel.EffectConsumed || !reflect.DeepEqual(consumed.Outcome, originalReceipt.Outcome) {
+		t.Fatalf("original receipt was not consumed exactly once: %+v %v", consumed, err)
 	}
 	after := state.counts()
 	if after.models != 4 || after.tools != before.tools || after.drafts != 1 || !reflect.DeepEqual(committed, state.committedExecutions()) {

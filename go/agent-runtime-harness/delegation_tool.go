@@ -275,8 +275,8 @@ func (runner *Runner) delegationObservation(ctx context.Context, runID string) (
 // Read the original owner once and select the observer from the frozen route,
 // never from a coincidentally matching local or remote RunID.
 func (runner *Runner) observeDelegation(ctx context.Context, runID string, allowRemote bool) (kernel.Snapshot, handoff.Delegation, error) {
-	coordinator, ok := runner.handoffs.(*handoff.Coordinator)
-	if !ok || (!allowRemote && !coordinator.ObservesLocalKernelRunner(runner.runtime)) {
+	coordinator := runner.handoffs
+	if coordinator == nil || (!allowRemote && !coordinator.ObservesLocalKernelRunner(runner.runtime)) {
 		return kernel.Snapshot{}, handoff.Delegation{}, ErrHandoffCancellationUnverified
 	}
 	owner, err := runner.store.GetInvocationByExecutionRefID(ctx, runID)
@@ -295,46 +295,16 @@ func (runner *Runner) observeDelegation(ctx context.Context, runID string, allow
 		if !allowRemote || !coordinator.ObservesRemoteShadow(ctx, runner.runtime, frozen, child) {
 			return kernel.Snapshot{}, handoff.Delegation{}, ErrHandoffCancellationUnverified
 		}
-	} else if !runner.observesLocalChild(ctx, owner.TurnID, coordinator, frozen, child) {
+	} else if !runner.observesLocalChild(coordinator, frozen, child) {
 		return kernel.Snapshot{}, handoff.Delegation{}, ErrHandoffCancellationUnverified
 	}
 	return child, frozen, nil
 }
 
-// The caller has authenticated the original frozen Handoff and child. A
-// completed result needs the executing callbacks' acknowledged custody even
-// when the reader has Host approval hooks and cannot take physical control.
-func (runner *Runner) observesLocalChild(ctx context.Context, turnID string, coordinator *handoff.Coordinator, frozen handoff.Delegation, child kernel.Snapshot) bool {
-	rt := runner.runtime
-	if !coordinator.ObservesLocalDelegation(rt, frozen) {
-		return false
-	}
-	if frozen.NativeLocal && terminalRuntimeStatus(child.Run.Status) {
-		native, err := runner.nativeHandoff(ctx, turnID, frozen)
-		if err != nil || native == nil || !agent.TerminalPhysicalEffectsSettled(child) {
-			return false
-		}
-		if _, e := rt.LookupChildExecution(ctx, child.Run.ID); !errors.Is(e, kernel.ErrNotFound) {
-			return false
-		}
-		receipt, e := rt.LookupOwnedRetirementForRun(ctx, child.Run.ID)
-		if e != nil && !errors.Is(e, kernel.ErrNotFound) {
-			return false
-		}
-		if e == nil && receipt.Evidence.Completion.HostCompleted && kernel.Digest(receipt.Evidence.Snapshot) == kernel.Digest(child) {
-			return true
-		}
-		return rt.VerifyExecutionCustody(ctx, child, kernel.CustodyRetired) == nil ||
-			child.Run.Status == kernel.RunStatusCancelled && (native.VerifiedDeferredRootControl(ctx, rt, child) || errors.Is(e, kernel.ErrNotFound) && child.Run.Revision == 2)
-	}
-	if !terminalRuntimeStatus(child.Run.Status) || !coordinator.PreparesLocal() {
-		return true
-	}
-	if child.Run.Status == kernel.RunStatusCompleted {
-		return agent.TerminalPhysicalEffectsSettled(child) && (rt.VerifyExecutionCustody(ctx, child, kernel.CustodyRetired) == nil ||
-			coordinator.VerifiedLocalToolResult(ctx, rt, frozen, child))
-	}
-	return coordinator.VerifiedLocalDelegationControl(ctx, rt, frozen, child)
+// The caller has authenticated the frozen owner against the original Run.
+func (runner *Runner) observesLocalChild(coordinator *handoff.Coordinator, frozen handoff.Delegation, child kernel.Snapshot) bool {
+	return coordinator.ObservesLocalDelegation(runner.runtime, frozen) &&
+		(!terminalRuntimeStatus(child.Run.Status) || child.Run.Frontier == "")
 }
 
 // Error details from a Child Run are untrusted provider text. Return a

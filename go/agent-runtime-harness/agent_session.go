@@ -80,9 +80,6 @@ type AgentSessionOptions struct {
 	HostedTools   agent.HostedToolCatalog
 	ToolDiscovery agent.ToolDiscovery
 	// Relations and DelegationPolicy select and authorize named SubAgents.
-	// Handoffs may explicitly supply a child route when no SharedBudget is used;
-	// otherwise one original Agent loop is shared across root and children.
-	Handoffs         HandoffStarter
 	Relations        RunRelationSource
 	DelegationPolicy DelegationToolPolicy
 	// ExploreReads opts Host-certified nonterminal read tools (including an
@@ -116,7 +113,7 @@ func OpenAgentSession(options AgentSessionOptions) (*SessionClient, error) {
 	}
 	delegated := options.DelegationPolicy != nil
 	if (delegated && options.Relations == nil) ||
-		(!delegated && (options.Handoffs != nil || options.RemoteChildren != nil || options.Relations != nil || len(options.MemberTools) != 0 || len(config.DelegationPolicy.LocalToolGrants) != 0)) {
+		(!delegated && (options.RemoteChildren != nil || options.Relations != nil || len(options.MemberTools) != 0 || len(config.DelegationPolicy.LocalToolGrants) != 0)) {
 		return nil, ErrInvalidRequest
 	}
 	if options.ExploreReads && len(options.LocalTools) == 0 && !options.Context.ReadArtifacts {
@@ -220,7 +217,7 @@ func OpenAgentSession(options AgentSessionOptions) (*SessionClient, error) {
 		if options.Runtime.BudgetStore() == nil {
 			return nil, ErrInvalidRequest
 		}
-		if delegated && (options.Handoffs != nil || options.RemoteChildren != nil) {
+		if delegated && (options.RemoteChildren != nil) {
 			// External Agents cannot prove their Model/Tool calls join this ledger.
 			return nil, ErrInvalidRequest
 		}
@@ -322,8 +319,8 @@ func OpenAgentSession(options AgentSessionOptions) (*SessionClient, error) {
 	if err != nil {
 		return nil, err
 	}
-	routes := options.Handoffs
-	if routes == nil && options.DelegationPolicy != nil {
+	var routes *handoff.Coordinator
+	if options.DelegationPolicy != nil {
 		// Native children use this exact Agent loop. RemoteChildren are
 		// resolved only for explicitly frozen remote NamedAgent members.
 		routes, err = handoff.New(handoff.Config{Local: loop, Remote: options.RemoteChildren})

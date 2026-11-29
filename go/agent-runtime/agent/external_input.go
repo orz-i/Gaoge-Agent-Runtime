@@ -1,0 +1,132 @@
+package agent
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"strings"
+	"time"
+
+	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
+)
+
+const externalInputKind = "interaction"
+
+var unsentExternalInput = json.RawMessage(`{"disposition":"not_sent"}`)
+
+// LoadExternalInput returns the current attempt for an immutable Host response.
+// Only a committed no-send disposition permits moving to a new attempt.
+func (r *Runner) LoadExternalInput(ctx context.Context, runID, responseID string, input json.RawMessage) (kernel.Effect, error) {
+	if r == nil || runID == "" || responseID == "" || !json.Valid(input) {
+		return kernel.Effect{}, ErrInvalidRequest
+	}
+	id := externalInputKind + ":" + kernel.Digest([2]string{runID, responseID})
+	for {
+		effect, err := r.runtime.LoadEffect(ctx, id)
+		if errors.Is(err, kernel.ErrNotFound) {
+			return kernel.Effect{ID: id, RunID: runID, Kind: externalInputKind, Input: input}, err
+		}
+		if err != nil {
+			return kernel.Effect{}, err
+		}
+		if effect.RunID != runID || effect.Kind != externalInputKind || !bytes.Equal(effect.Input, input) {
+			return kernel.Effect{}, kernel.ErrConflict
+		}
+		if effect.Phase != kernel.EffectConsumed || !bytes.Equal(effect.Outcome, unsentExternalInput) {
+			return effect, nil
+		}
+		id = externalInputKind + ":" + kernel.Digest(id)
+	}
+}
+
+// ResolveExternalInput forwards a Host-authorized response exactly once.
+// apply may certify no send only for its original attempt.
+func (r *Runner) ResolveExternalInput(ctx context.Context, runID, responseID string, input json.RawMessage, apply func(context.Context) (json.RawMessage, bool, error)) (kernel.Snapshot, bool, error) {
+	effect, err := r.LoadExternalInput(ctx, runID, responseID, input)
+	if err != nil && !errors.Is(err, kernel.ErrNotFound) {
+		return kernel.Snapshot{}, false, err
+	}
+	source, err := r.runtime.Load(ctx, runID)
+	if err != nil {
+		return source, false, err
+	}
+	switch effect.Phase {
+	case kernel.EffectConsumed:
+		return source, false, nil
+	case kernel.EffectPending:
+		return source, false, kernel.ErrEffectPending
+	}
+	if apply == nil || source.Run.Kind != RunKind || source.Run.Status != kernel.RunStatusRunning || source.Run.Frontier != "" {
+		return source, false, kernel.ErrConflict
+	}
+	next, err := r.withNativeSegment(ctx, source, "interaction", func(ctx context.Context, owner *Runner, source kernel.Snapshot) (kernel.Snapshot, error) {
+		effect.Phase = kernel.EffectPending
+		admitted, err := owner.applyOperationChanges(ctx, source, externalInputMutation(source, "interaction.admitted"), []kernel.EffectChange{{After: effect}}, effect.ID, false)
+		if err != nil {
+			return source, errors.Join(kernel.ErrEffectPending, err)
+		}
+		var outcome json.RawMessage
+		if err = owner.requireNativeAdmission(ctx, admitted.Run); err == nil {
+			var noSend bool
+			outcome, noSend, err = apply(ctx)
+			if err != nil && !noSend {
+				return admitted, errors.Join(kernel.ErrEffectPending, err)
+			}
+			if err == nil && bytes.Equal(outcome, unsentExternalInput) {
+				return admitted, kernel.ErrEffectPending
+			}
+		}
+		if err != nil {
+			outcome = unsentExternalInput
+		}
+		next, commitErr := owner.finishExternalInput(ctx, admitted, effect, outcome)
+		return next, errors.Join(err, commitErr)
+	})
+	return next, err == nil, err
+}
+
+// ReconcileExternalInput asks the original application for its authoritative
+// result. verify cannot create or retry the corresponding external effect.
+func (r *Runner) ReconcileExternalInput(ctx context.Context, runID, responseID string, input json.RawMessage, verify func(context.Context) (json.RawMessage, error)) (kernel.Snapshot, bool, error) {
+	effect, err := r.LoadExternalInput(ctx, runID, responseID, input)
+	if err != nil {
+		return kernel.Snapshot{}, false, err
+	}
+	source, err := r.runtime.Load(ctx, runID)
+	if err != nil || effect.Phase == kernel.EffectConsumed {
+		return source, false, err
+	}
+	if source.Run.Kind != RunKind || source.Run.Frontier != effect.ID || effect.Phase != kernel.EffectPending || verify == nil {
+		return source, false, kernel.ErrEffectPending
+	}
+	outcome, err := verify(ctx)
+	if err != nil || bytes.Equal(outcome, unsentExternalInput) {
+		return source, false, errors.Join(kernel.ErrEffectPending, err)
+	}
+	next, err := r.finishExternalInput(ctx, source, effect, outcome)
+	return next, err == nil, err
+}
+
+func (r *Runner) finishExternalInput(ctx context.Context, source kernel.Snapshot, original kernel.Effect, outcome json.RawMessage) (kernel.Snapshot, error) {
+	if !json.Valid(outcome) {
+		return source, kernel.ErrEffectPending
+	}
+	settleCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer stop()
+	finished := original
+	finished.Phase = kernel.EffectConsumed
+	finished.Outcome = outcome
+	return r.applyOperationChanges(settleCtx, source, externalInputMutation(source, "interaction.resolved"), []kernel.EffectChange{{Before: &original, After: finished}}, "", true)
+}
+
+func externalInputMutation(s kernel.Snapshot, event string) kernel.Mutation {
+	return kernel.Mutation{
+		Status: s.Run.Status, State: s.State, Checkpoint: s.Checkpoint,
+		Events: []kernel.EventDraft{{Type: event}},
+	}
+}
+
+func externalInputPending(s kernel.Snapshot) bool {
+	return strings.HasPrefix(s.Run.Frontier, externalInputKind+":")
+}

@@ -10,6 +10,7 @@ import (
 
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/agent"
 	runtimecontext "github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/context"
+	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/handoff"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/plugin"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/runrelation"
@@ -272,32 +273,20 @@ func (runner *Runner) ResolveApproval(
 	if err != nil {
 		return Snapshot{}, err
 	}
-	a := kernel.ApprovalDecision{CheckpointID: request.CheckpointID, Decision: string(request.Decision), Comment: strings.TrimSpace(request.Comment)}
-	if err = runner.recordApprovalRequestItem(ctx, turn, invocation, runtimeSnapshot); err != nil {
-		return Snapshot{}, err
-	}
 	if err = runner.checkNativeTurnBudget(ctx, turn.ID); err != nil {
 		return Snapshot{}, err
 	}
 	if err = validateRootRuntimeOwnership(invocation, runtimeSnapshot); err != nil {
 		return Snapshot{}, err
 	}
-	resolve := runner.approvalCallback(runtimeSnapshot, decision, a.Comment)
-	resolved, resolveErr := runner.resolveNativeApproval(runCtx, runner.agent, turn, invocation, runtimeSnapshot, a, resolve)
+	resolved, resolveErr := runner.resolveNativeApproval(runCtx, turn, invocation, runtimeSnapshot,
+		plugin.ApprovalResponse{Decision: decision, Comment: strings.TrimSpace(request.Comment)})
 	if resolved.Run.ID == "" {
 		return Snapshot{}, resolveErr
 	}
 	if errors.Is(resolveErr, agent.ErrRootOutcomeUnknown) {
 		snapshot, loadErr := runner.loadSnapshot(ctx, turn, &resolved)
 		return snapshot, errors.Join(resolveErr, loadErr)
-	}
-	// An acknowledged no-entry (or any failed call still showing the same
-	// pending gate) has not resolved the user decision. Preserve the original
-	// approval request and let a fresh authorized action resolve it.
-	if isDispatchProvenNoEffect(resolveErr) || (resolveErr != nil && resolved.Checkpoint != nil &&
-		resolved.Checkpoint.ID == pending.CheckpointID && resolved.Checkpoint.Status == kernel.CheckpointPending) {
-		snapshot, syncErr := runner.syncRuntimeSnapshot(ctx, turn, invocation, resolved)
-		return snapshot, errors.Join(resolveErr, syncErr)
 	}
 	snapshot, syncErr := runner.syncRuntimeSnapshot(ctx, turn, invocation, resolved)
 	return snapshot, errors.Join(resolveErr, syncErr)
@@ -593,7 +582,7 @@ type Dependencies struct {
 	TurnFeed     *TurnFeed
 	Context      *runtimecontext.Manager
 	Catalog      tools.Catalog
-	Handoffs     HandoffStarter
+	Handoffs     *handoff.Coordinator
 	Relations    RunRelationSource
 	Interactions InteractionResponseHandler
 	Budget       *BudgetAuthority
@@ -623,7 +612,7 @@ type Runner struct {
 	turnFeed         *TurnFeed
 	context          *runtimecontext.Manager
 	catalog          tools.Catalog
-	handoffs         HandoffStarter
+	handoffs         *handoff.Coordinator
 	relations        runrelation.Recorder
 	relationReader   RunRelationSource
 	interactions     InteractionResponseHandler
@@ -656,7 +645,8 @@ func NewRunner(dependencies Dependencies) (*Runner, error) {
 		return nil, ErrInvalidRequest
 	}
 	native := dependencies.Agent
-	if !native.ObservesKernelRuntime(dependencies.Runtime) {
+	if !native.ObservesKernelRuntime(dependencies.Runtime) ||
+		dependencies.Handoffs != nil && dependencies.Handoffs.LocalAgent(dependencies.Runtime) != native {
 		return nil, ErrInvalidRequest
 	}
 
@@ -859,17 +849,7 @@ func (runner *Runner) refreshTurn(ctx context.Context, turnID string, expected *
 			return Snapshot{}, errors.Join(ErrConflict, rootErr)
 		}
 	}
-	// Refresh is observation, not the owner of an admitted cancellation.
-	// Check its durable fence after caller ownership validation but before
-	// any subtask/start-item repair, even while the root remains Running.
-	physicalEvidence, evidenceErr := runner.loadGlobalPhysicalEvidence(ctx, turn.ID)
-	if evidenceErr != nil {
-		return Snapshot{}, evidenceErr
-	}
-	if ActiveCancellationFence(physicalEvidence) {
-		return Snapshot{}, ErrConflict
-	}
-	if err = runner.recoverReturnedChildDispatches(ctx, turn); err != nil {
+	if err = runner.projectChildRuns(ctx, turn); err != nil {
 		return Snapshot{}, err
 	}
 	if err = runner.refreshStandardRemoteChildren(ctx, turn); err != nil {
@@ -941,165 +921,30 @@ func (runner *Runner) refreshTurn(ctx context.Context, turnID string, expected *
 	return runner.syncRuntimeSnapshotWithRetry(ctx, turn, invocation, runtimeSnapshot)
 }
 
-// Cancel cancels the active top-level Invocation and persists the resulting
-// Harness Turn state. C2 extends dispatch to the other explicit Feature adapters.
-func (runner *Runner) Cancel(ctx context.Context, turnID string, reason string) (snapshot Snapshot, err error) {
-	turnID = strings.TrimSpace(turnID)
-	// A protective stop must not depend on Config or Session presentation
-	// reads. The exact Turn key and Host derivation remain mandatory; the
-	// frozen root Invocation and physical Run are checked below before effect.
-	turn, err := loadVerifiedTurnIdentity(ctx, runner.store, turnID)
+// Cancel stops the original Run using its owning Runtime and projects its outcome.
+func (runner *Runner) Cancel(ctx context.Context, turnID string, reason string) (Snapshot, error) {
+	turn, err := loadVerifiedTurnIdentity(ctx, runner.store, strings.TrimSpace(turnID))
 	if err != nil {
 		return Snapshot{}, err
 	}
-	// A terminal Harness Turn is not evidence that all RunRelation children
-	// stopped. Even a Failed/Completed root may have a still-running
-	// delegated SubAgent or remote ChildRunner; reconcile its descendants under the
-	// standard durable cancellation fence before returning success.
 	invocation, err := loadTopLevelInvocation(ctx, runner.store, turn.ID)
-	if err != nil || !validInvocationExecutionAuthority(invocation) || invocation.TurnID != turn.ID ||
-		strings.TrimSpace(invocation.ParentItemID) != "" || strings.TrimSpace(invocation.ExecutionRefID) == "" {
-		return Snapshot{}, errors.Join(ErrConflict, err)
+	if err != nil {
+		return Snapshot{}, err
 	}
 	if _, err = verifyProtectiveInvocation(ctx, runner.store, invocation); err != nil {
 		return Snapshot{}, err
 	}
-	if terminalTurnStatus(turn.Status) && turn.Status != TurnCancelled {
-		// A Failed admission may have been rejected before its Kernel Run
-		// existed. Preserve the original no-effect terminal replay, but only
-		// when no child Invocation, RunRelation or delegation can be left
-		// running. A terminal Turn backed by a real Kernel Run must instead
-		// enter the normal descendant cleanup protocol below.
-		_, loadErr := runner.runtime.Load(ctx, invocation.ExecutionRefID)
-		if errors.Is(loadErr, kernel.ErrNotFound) && missingRuntimeSnapshotAllowed(turn, invocation) {
-			children, childErr := runner.relatedChildRunIDs(ctx, invocation.ExecutionRefID)
-			if childErr != nil {
-				return Snapshot{}, childErr
-			}
-			invocations, invErr := runner.store.ListInvocations(ctx, turn.ID)
-			if invErr != nil {
-				return Snapshot{}, invErr
-			}
-			delegated, delegationErr := runner.delegatedRunIDs(ctx, turn.ID, nil)
-			if delegationErr != nil {
-				return Snapshot{}, delegationErr
-			}
-			pending, pendingErr := runner.pendingExecutionDispatch(ctx, turn.ID, nil, nil)
-			if pendingErr != nil {
-				return Snapshot{}, pendingErr
-			}
-			if len(children) > 0 || len(invocations) != 1 || len(delegated) > 0 || pending {
-				return Snapshot{}, ErrRuntimeCancellationUnverified
-			}
-			if d, native, e := runner.readUncreatedRootDecision(ctx, turn, invocation); native || e != nil {
-				if e != nil || d.Status != kernel.RunStatusFailed {
-					return Snapshot{}, errors.Join(ErrRuntimeCancellationUnverified, e)
-				}
-				items, e := runner.loadGlobalPhysicalEvidence(ctx, turn.ID)
-				if e != nil {
-					return Snapshot{}, e
-				}
-				if ActiveCancellationFence(items) {
-					intent, e := runner.resumeCommittedCancellationFence(ctx, turn, invocation.ExecutionRefID)
-					if e != nil {
-						return Snapshot{}, e
-					}
-					if e = runner.finishCancellationFenceAfterRequest(ctx, intent); e != nil {
-						return Snapshot{}, e
-					}
-				}
-			}
-			return runner.loadSnapshot(ctx, turn, nil)
-		}
-		if loadErr != nil {
-			return Snapshot{}, loadErr
-		}
+	if snapshot, decided, err := runner.cancelUndispatchedRoot(ctx, turn, invocation, reason); decided {
+		return snapshot, err
 	}
-
-	intent, err := runner.cancelPreflightWithIntent(ctx, turn, invocation.ExecutionRefID,
-		func() error {
-			if checkErr := runner.checkInteractionCancellation(ctx, turn, ""); checkErr != nil {
-				return checkErr
-			}
-			pending, checkErr := runner.pendingExecutionDispatch(ctx, turn.ID, nil, nil)
-			if checkErr != nil {
-				return checkErr
-			}
-			if pending {
-				return ErrConflict
-			}
-			return nil
-		},
-		invocation,
-	)
+	current, err := runner.cancelSelectedRun(ctx, turn, invocation, reason)
 	if err != nil {
 		return Snapshot{}, err
 	}
-	settled := false
-	defer func() {
-		if settled && err == nil {
-			err = runner.finishCancellationFenceAfterRequest(ctx, intent)
-		}
-	}()
-	ctx = withCancellationElection(ctx, intent)
-	// Both initial Accepted and replacement Roots can be frozen before any
-	// physical Start. Their original Store atomically closes both records and
-	// budget generation; an absent Run is never a synthetic Kernel outcome.
-	if cancelled, recognized, cancelErr := runner.cancelUndispatchedRoot(ctx, turn, invocation, reason); recognized {
-		settled = cancelErr == nil
-		return cancelled, cancelErr
-	}
-	runtimeSnapshot, found, err := runner.cancelRuntimeRun(ctx, turn, invocation.ExecutionRefID, reason, &invocation)
-	if err != nil {
-		if errors.Is(err, kernel.ErrChildExecutionBusy) && kernel.IsControlNoEffect(err) {
-			attempted, cleanupErr := runner.cleanupReturnedRootChildren(ctx, turn, intent, invocation, reason)
-			if attempted {
-				// Once the original cleanup election has written or dispatched,
-				// the earlier root-only no-effect proof cannot retire its fence.
-				if cleanupErr != nil {
-					return Snapshot{}, errors.Join(err, cleanupErr)
-				}
-				runtimeSnapshot, found, err = runner.cancelRuntimeRun(ctx, turn, invocation.ExecutionRefID, reason, &invocation)
-				if err != nil {
-					return Snapshot{}, err
-				}
-			} else if cleanupErr != nil {
-				// Preserve the direct Kernel proof while the original release
-				// protocol evaluates it. A wrapper is not a new private proof.
-				released := runner.releaseNoEffectCancellation(ctx, turn, intent, invocation.ExecutionRefID, err)
-				return Snapshot{}, errors.Join(released, cleanupErr)
-			}
-		}
-		if err != nil {
-			return Snapshot{}, runner.releaseNoEffectCancellation(ctx, turn, intent, invocation.ExecutionRefID, err)
-		}
-	}
-	if !found || !terminalRuntimeStatus(runtimeSnapshot.Run.Status) {
-		// A custom Canceller cannot turn a nonterminal Kernel outcome into a
-		// successful cancellation receipt. Keep the intent for reconciliation.
-		return Snapshot{}, ErrRuntimeCancellationUnverified
-	}
-	// A root may have completed or failed in the physical Kernel before
-	// Harness projected it. This is not proof that its descendants stopped;
-	// run the same child cleanup before releasing the cancellation fence.
-	// Otherwise a newly committed intent deadlocks ordinary root Refresh.
-	descendants, err := runner.cancelOwnedDescendants(ctx, turn, invocation.ExecutionRefID, reason)
-	if err != nil {
+	if err = runner.projectChildRuns(ctx, turn); err != nil {
 		return Snapshot{}, err
 	}
-	if err = runner.syncInvocationRuns(ctx, turn, descendants); err != nil {
-		return Snapshot{}, err
-	}
-	if err = runner.syncTerminalDelegations(ctx, turn, descendants); err != nil {
-		return Snapshot{}, err
-	}
-	// Only this completed cancellation path has verified its descendants.
-	// The root may be Cancelled, Failed or Completed; preserve its actual
-	// Kernel status instead of fabricating a successful Cancelled outcome.
-	// Other callers (especially Refresh) cannot bypass unresolved cleanup.
-	snapshot, err = runner.syncRuntimeSnapshotWithRetryAfterCancellation(ctx, turn, invocation, runtimeSnapshot)
-	settled = err == nil
-	return snapshot, err
+	return runner.syncRuntimeSnapshotWithRetry(ctx, turn, invocation, current)
 }
 
 func (runner *Runner) syncRuntimeSnapshotWithRetry(
@@ -1108,45 +953,20 @@ func (runner *Runner) syncRuntimeSnapshotWithRetry(
 	invocation Invocation,
 	runtimeSnapshot kernel.Snapshot,
 ) (Snapshot, error) {
-	return runner.syncRuntimeSnapshotWithRetryProof(ctx, turn, invocation, runtimeSnapshot, false)
-}
-
-// This path is reserved for Cancel after ALL descendants and delegation
-// receipts have been verified, including when the root was already Failed
-// or Completed before cancellation. Never use it for read-only Refresh.
-func (runner *Runner) syncRuntimeSnapshotWithRetryAfterCancellation(
-	ctx context.Context, turn Turn, invocation Invocation, runtimeSnapshot kernel.Snapshot,
-) (Snapshot, error) {
-	// Only this completed physical cancellation path has verified Kernel
-	// terminal status AND original descendant cleanup. Carry that proof
-	// through the Store's atomic terminal CAS without allowing a public
-	// Refresh or arbitrary Store caller to mint it.
-	return runner.syncRuntimeSnapshotWithRetryProof(
-		withVerifiedCancellationProjection(ctx, turn.ID),
-		turn, invocation, runtimeSnapshot, true,
-	)
-}
-
-func (runner *Runner) syncRuntimeSnapshotWithRetryProof(
-	ctx context.Context, turn Turn, invocation Invocation, runtimeSnapshot kernel.Snapshot,
-	verifiedCancellation bool,
-) (Snapshot, error) {
 	for range maxRuntimeSyncRetryAttempts {
-		snapshot, err := runner.syncRuntimeSnapshotWithCancellationProof(ctx, turn, invocation, runtimeSnapshot, verifiedCancellation)
-		if errors.Is(err, ErrCancellationOutcomeUnknown) {
-			return snapshot, err
-		}
-		if !errors.Is(err, ErrConflict) {
+		snapshot, err := runner.syncRuntimeSnapshot(ctx, turn, invocation, runtimeSnapshot)
+		if !errors.Is(err, ErrConflict) || errors.Is(err, ErrCancellationOutcomeUnknown) {
 			return snapshot, err
 		}
 		turn, err = loadVerifiedTurn(ctx, runner.store, turn.ID)
 		if err != nil {
 			return Snapshot{}, err
 		}
-		invocation, err = runner.store.GetInvocation(ctx, invocation.ID)
-		if err != nil {
-			return Snapshot{}, err
+		latestOwner, err := runner.store.GetInvocation(ctx, invocation.ID)
+		if err != nil || !sameFrozenInvocationAuthority(invocation, latestOwner) {
+			return Snapshot{}, errors.Join(ErrConflict, err)
 		}
+		invocation = latestOwner
 		runtimeSnapshot, err = runner.runtime.Load(ctx, invocation.ExecutionRefID)
 		if err != nil {
 			return Snapshot{}, err
@@ -1192,34 +1012,12 @@ func (runner *Runner) syncRuntimeSnapshot(
 	invocation Invocation,
 	runtimeSnapshot kernel.Snapshot,
 ) (Snapshot, error) {
-	return runner.syncRuntimeSnapshotWithCancellationProof(ctx, turn, invocation, runtimeSnapshot, false)
-}
-
-func (runner *Runner) syncRuntimeSnapshotWithCancellationProof(
-	ctx context.Context, turn Turn, invocation Invocation, runtimeSnapshot kernel.Snapshot,
-	verifiedCancellation bool,
-) (Snapshot, error) {
-	// A callback claim may win its Invocation CAS after Refresh observes
-	// the Interaction but before the Runtime projection attempts its CAS.
-	// Recheck on *every* synchronization/retry, not only at the Refresh
-	// entrypoint, so a stale Kernel Run cannot reopen the Turn during a
-	// physical host business effect.
 	pending, err := runner.resolvedInteractionClaimPending(ctx, turn.ID, "")
 	if err != nil {
 		return Snapshot{}, err
 	}
-	if pending {
-		// A cancelled native Run may close a response whose external
-		// callback never acquired its claim. The original external fence
-		// excludes a late claim; a Running/unknown response still blocks.
-		intent, _ := ctx.Value(cancellationElectionKey{}).(Item)
-		if !verifiedCancellation || runtimeSnapshot.Run.Status != kernel.RunStatusCancelled ||
-			intent.ID == "" || intent.TurnID != turn.ID || !ValidCancellationFenceIntentAdmission(intent) {
-			return runner.loadSnapshot(ctx, turn, &runtimeSnapshot)
-		}
-		if err = runner.checkInteractionCancellation(ctx, turn, ""); err != nil {
-			return Snapshot{}, err
-		}
+	if pending && runtimeSnapshot.Run.Status != kernel.RunStatusCancelled {
+		return runner.loadSnapshot(ctx, turn, &runtimeSnapshot)
 	}
 	// Every physical root observation can drive status or lifecycle facts,
 	// even with no Result (failed, cancelled, waiting, etc.). Validate its
@@ -1230,52 +1028,20 @@ func (runner *Runner) syncRuntimeSnapshotWithCancellationProof(
 		}
 		// Protective cancellation must remain available independently of model
 		// policy, and an already terminal Turn needs only read-only projection.
-		if !verifiedCancellation && !terminalTurnStatus(turn.Status) {
+		if runtimeSnapshot.Run.Status != kernel.RunStatusCancelled && !terminalTurnStatus(turn.Status) {
 			if err := runner.validateRootModelOutputCeiling(ctx, invocation, runtimeSnapshot); err != nil {
 				return Snapshot{}, err
 			}
 		}
 	}
-	// A terminal same-ID Kernel Run is not proof that a separate Feature
-	// Start/Retry finished its remote effects. Keep unknown physical
-	// dispatch grants unresolved across Refresh and all ordinary terminal
-	// projections. Only the Cancel path, after verifying all descendants
-	// and effect receipts, may use verifiedCancellation to settle them.
-	// An active cancellation intent likewise blocks ordinary projection
-	// until its descendant cleanup has been confirmed.
-	if invocation.ParentItemID == "" && terminalRuntimeStatus(runtimeSnapshot.Run.Status) && !verifiedCancellation {
-		pending, checkErr := runner.pendingExecutionDispatch(ctx, turn.ID, nil, nil)
-		if checkErr != nil {
-			return Snapshot{}, checkErr
-		}
-		if pending {
-			return Snapshot{}, ErrExecutionOutcomeUnknown
-		}
-		items, loadErr := runner.loadGlobalPhysicalEvidence(ctx, turn.ID)
-		if loadErr != nil {
-			return Snapshot{}, loadErr
-		}
-		if ActiveCancellationFence(items) {
-			return Snapshot{}, ErrConflict
-		}
-		// Native retirement is an execution fact, independent of the current
-		// Host composition. A terminal Run alone cannot settle an active callback.
-		if e := runner.reconcileTerminalRootRetirement(ctx, runtimeSnapshot); e != nil {
-			return Snapshot{}, errors.Join(ErrExecutionOutcomeUnknown, e)
+	if terminalRuntimeStatus(runtimeSnapshot.Run.Status) {
+		if err := runner.projectChildRuns(ctx, turn); err != nil {
+			return Snapshot{}, err
 		}
 	}
 	status, err := runner.invocationRuntimeStatus(ctx, invocation, runtimeSnapshot)
 	if err != nil {
 		return Snapshot{}, err
-	}
-	if terminalTurnStatus(status) && !verifiedCancellation {
-		// Local async ChildRunner may become terminal after the original
-		// Handoff Start returned Running. Verify the same physical Kernel
-		// owner read-only, then persist its first-party terminal Handoff
-		// result BEFORE the parent Turn's terminal CAS.
-		if err := runner.recoverReturnedChildDispatches(ctx, turn, true); err != nil {
-			return Snapshot{}, err
-		}
 	}
 	if terminalTurnStatus(status) {
 		// The frozen Kernel owner has already been verified above. Attach
@@ -1655,7 +1421,7 @@ func (runner *Runner) requireInvocationRootModelOutputCeiling(ctx context.Contex
 	if err := checkRootModelPolicy(root, current, config); err != nil {
 		return err
 	}
-	view, viewErr := agent.ViewState(current)
+	_, viewErr := agent.ViewState(current)
 	if viewErr != nil {
 		return ErrInvalidRequest
 	}
@@ -1687,23 +1453,6 @@ func (runner *Runner) recordApprovalRequestItem(ctx context.Context, turn Turn, 
 		Kind: ItemApproval, Status: ItemWaiting, RunID: snapshot.Run.ID, InvocationID: invocation.ID,
 		Payload: payload, CreatedAt: now, UpdatedAt: now,
 	})
-	return err
-}
-
-func (runner *Runner) recordApprovalDecisionItem(
-	ctx context.Context,
-	turn Turn,
-	invocation Invocation,
-	pending approvalRequestItemPayload,
-	request ResolveApprovalRequest,
-) error {
-	item, err := approvalDecisionFact(turn.ID, invocation.ID, invocation.ExecutionRefID, invocation.ParentItemID != "", kernel.ApprovalDecision{
-		CheckpointID: pending.CheckpointID, Decision: string(request.Decision), Comment: strings.TrimSpace(request.Comment),
-	}, runner.clock.Now().UTC())
-	if err != nil {
-		return err
-	}
-	_, err = appendItemFact(ctx, runner.store, runner.turnFeed, item)
 	return err
 }
 

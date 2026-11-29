@@ -20,7 +20,7 @@ func (s auditRejectCancelledStore) Load(ctx context.Context, id string) (kernel.
 }
 
 func (s auditRejectCancelledStore) Commit(commitCtx context.Context, commitID string, commitRev uint64, commitMutation kernel.StoreMutation, commitAuth kernel.CommitAuthority) (kernel.Snapshot, bool, error) {
-	if commitAuth.Lease == nil && commitAuth.Control == nil && commitAuth.Recovery == nil {
+	if commitAuth.Lease == nil && commitAuth.Control == nil {
 		if err := commitCtx.Err(); err != nil {
 			return kernel.Snapshot{}, false, err
 		}

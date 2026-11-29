@@ -99,7 +99,7 @@ func (r *ShadowRunner) decodeState(snap kernel.Snapshot) (remoteState, error) {
 	return state, nil
 }
 func (r *ShadowRunner) apply(ctx context.Context, snap kernel.Snapshot, state remoteState,
-	mutation kernel.Mutation) (kernel.Snapshot, error) {
+	mutation kernel.Mutation, start ...json.RawMessage) (kernel.Snapshot, error) {
 	mutation.ErrorCode = strings.TrimSpace(mutation.ErrorCode)
 	mutation.ErrorDetail = strings.TrimSpace(mutation.ErrorDetail)
 	proof, err := r.signature(snap, state, snap.Run.Revision+1, mutation.Status,
@@ -112,7 +112,11 @@ func (r *ShadowRunner) apply(ctx context.Context, snap kernel.Snapshot, state re
 	if err != nil {
 		return kernel.Snapshot{}, err
 	}
-	return r.runtime.Apply(ctx, snap.Run.ID, snap.Run.Revision, mutation)
+	var input json.RawMessage
+	if len(start) == 1 {
+		input = start[0]
+	}
+	return handoff.CommitRemoteEffect(ctx, r.runtime, snap, mutation, r.key, proofDomain, input)
 }
 
 func (r *ShadowRunner) RemoteRuntime() *kernel.Runtime {
@@ -150,7 +154,8 @@ func (r *ShadowRunner) StartRun(ctx context.Context, req agent.StartRequest) (ke
 		Version: ProtocolVersion, OpenPending: true,
 	}
 	initial := kernel.Snapshot{Run: kernel.Run{ID: id, Kind: RunKind, Actor: req.Actor,
-		Thread: req.Thread, RequestID: strings.TrimSpace(req.RequestID), Goal: goal,
+		LogicalParentRunID: req.LogicalParentRunID,
+		Thread:             req.Thread, RequestID: strings.TrimSpace(req.RequestID), Goal: goal,
 		Revision: 1, Status: kernel.RunStatusRunning}}
 	proof, err := r.signature(initial, state, 1, kernel.RunStatusRunning, nil, nil, "", "")
 	if err != nil {
@@ -162,7 +167,8 @@ func (r *ShadowRunner) StartRun(ctx context.Context, req agent.StartRequest) (ke
 		return kernel.Snapshot{}, err
 	}
 	snap, err := r.runtime.Create(ctx, kernel.CreateRequest{ID: id, Kind: RunKind,
-		Actor: req.Actor, Thread: req.Thread, RequestID: req.RequestID, Goal: goal, State: encoded,
+		LogicalParentRunID: req.LogicalParentRunID,
+		Actor:              req.Actor, Thread: req.Thread, RequestID: req.RequestID, Goal: goal, State: encoded,
 		Events: []kernel.EventDraft{{Type: "acp.remote_started", Message: "ACP remote intent admitted"}}})
 	if err != nil {
 		return kernel.Snapshot{}, err
@@ -173,6 +179,12 @@ func (r *ShadowRunner) StartRun(ctx context.Context, req agent.StartRequest) (ke
 	// The original Create intent is NOT a physical send grant. Another
 	// controller may have cancelled it while its Create ACK was delayed.
 	// Election and cancellation compete in one signed Kernel revision CAS.
+	input, err := json.Marshal(struct {
+		RunID, Cwd, Goal string
+	}{id, r.binding.Cwd, goal})
+	if err != nil {
+		return snap, err
+	}
 	snap, err = handoff.AdmitRemoteFirstDispatch(ctx, r.runtime, snap,
 		func(candidate kernel.Snapshot) bool {
 			state, decodeErr := r.decodeState(candidate)
@@ -182,7 +194,7 @@ func (r *ShadowRunner) StartRun(ctx context.Context, req agent.StartRequest) (ke
 		func(callCtx context.Context, current kernel.Snapshot) (kernel.Snapshot, error) {
 			return r.apply(callCtx, current, state, kernel.Mutation{Status: kernel.RunStatusRunning,
 				Events: []kernel.EventDraft{{Type: "acp.remote_open_dispatch_admitted",
-					Message: "Original ACP session/new dispatch claimed"}}})
+					Message: "Original ACP session/new dispatch claimed"}}}, input)
 		})
 	if err != nil {
 		return snap, errors.Join(ErrOutcomeUnknown, err)

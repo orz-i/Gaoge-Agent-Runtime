@@ -42,6 +42,7 @@ func (runner *ShadowRunner) verifiedProof(snapshot kernel.Snapshot, state shadow
 // a mutable identity claim supplied by a remote response or a generic Feature.
 func (runner *ShadowRunner) applyAttested(
 	ctx context.Context, snapshot kernel.Snapshot, state shadowState, mutation kernel.Mutation,
+	start ...json.RawMessage,
 ) (kernel.Snapshot, error) {
 	if runner == nil || len(runner.attestationKey) < 32 || snapshot.Run.Kind != RunKind {
 		return kernel.Snapshot{}, ErrRemoteBindingChanged
@@ -60,5 +61,9 @@ func (runner *ShadowRunner) applyAttested(
 	if err != nil {
 		return kernel.Snapshot{}, err
 	}
-	return runner.runtime.Apply(ctx, snapshot.Run.ID, snapshot.Run.Revision, mutation)
+	var input json.RawMessage
+	if len(start) == 1 {
+		input = start[0]
+	}
+	return handoff.CommitRemoteEffect(ctx, runner.runtime, snapshot, mutation, runner.attestationKey, shadowProofDomain, input)
 }

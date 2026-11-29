@@ -161,6 +161,35 @@ func ValidateEffectCommit(current Snapshot, m StoreMutation, a CommitAuthority) 
 
 func (a CommitAuthority) ReceiptOnly() bool { return a.receiptOnly }
 
+// AllowsRemoteEffects is limited to a sealed protocol mutation on its shadow.
+// The Store still arbitrates the original Run revision and ancestor bindings.
+func (a CommitAuthority) AllowsRemoteEffects(kind RunKind) bool {
+	return kind == "agent.remote" && a.evidence != nil
+}
+
+// PlanStoppedEffects consumes already recorded outcomes when a stop wins the
+// Run CAS. Pending outcomes still need evidence from their original executor.
+// Store adapters call this only after validating the mutation and stop guard.
+func PlanStoppedEffects(m *StoreMutation, authority CommitAuthority, effects map[string]Effect) error {
+	if authority.Control == nil || authority.Control.Kind != ControlCancel && authority.Control.Kind != ControlDeadline {
+		return nil
+	}
+	for _, effect := range effects {
+		if effect.Phase == EffectPending {
+			return ErrEffectPending
+		}
+		if effect.Phase == EffectRecorded {
+			next := effect
+			next.Phase = EffectConsumed
+			m.Effects = append(m.Effects, EffectChange{Before: &effect, After: next})
+			if m.Record.Run.Frontier == effect.ID {
+				m.Record.Run.Frontier = ""
+			}
+		}
+	}
+	return nil
+}
+
 // ValidateEffectFrontier uses the adapter's locked original operation set.
 func ValidateEffectFrontier(run Run, effects map[string]Effect) error {
 	if run.Frontier != "" {

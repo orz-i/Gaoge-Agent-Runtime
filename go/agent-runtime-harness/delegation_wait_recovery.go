@@ -81,19 +81,9 @@ func (runner *Runner) ResumeWaitingDelegation(
 	if wait.Kind != "" && (wait.OperationID != frozen.ID || wait.ChildRunID != frozen.ChildRunID) {
 		return true, ErrConflict
 	}
-	startedItemID, admitted, err := runner.admitOriginalDelegation(ctx, turn, owner, frozen)
+	startedItemID, err := runner.freezeDelegationCommand(ctx, turn, owner, frozen)
 	if err != nil {
 		return true, err
-	}
-	if !admitted {
-		if frozen.NativeLocal || runner.nativeLocalDelegation(frozen) != nil {
-			if _, e := runner.runtime.Load(ctx, frozen.ChildRunID); e == nil {
-				return false, nil
-			} else if !errors.Is(e, kernel.ErrNotFound) {
-				return true, e
-			}
-		}
-		return true, ErrExecutionOutcomeUnknown
 	}
 	result, err := runner.executeDelegation(ctx, turn, owner, parent, frozen, startedItemID, hashInvocationBytes(call.Arguments))
 	if err == nil && result.Delegation.Status == handoff.StatusQueued {

@@ -1057,6 +1057,9 @@ func (runner *Runner) Resume(ctx context.Context, runID string, expectedRevision
 	if snapshot.Run.Status != kernel.RunStatusRunning {
 		return snapshot, ErrRunTerminal
 	}
+	if externalInputPending(snapshot) {
+		return snapshot, kernel.ErrEffectPending
+	}
 	if state.ToolAdmission != nil && state.ToolAdmission.Phase == toolAdmissionEvaluating {
 		return snapshot, errors.Join(ErrApprovalRequired, ErrRootOutcomeUnknown)
 	}

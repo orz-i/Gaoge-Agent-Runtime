@@ -27,7 +27,7 @@ type pausedA2AAdmissionStore struct {
 }
 
 func (s *pausedA2AAdmissionStore) Commit(commitCtx context.Context, commitID string, commitRev uint64, commitMutation kernel.StoreMutation, commitAuth kernel.CommitAuthority) (kernel.Snapshot, bool, error) {
-	if commitAuth.Lease == nil && commitAuth.Control == nil && commitAuth.Recovery == nil {
+	if commitAuth.Lease == nil && commitAuth.Control == nil {
 		committed, _, err := s.Store.Commit(commitCtx, commitID, commitRev, commitMutation, commitAuth)
 		if err == nil {
 			for _, event := range commitMutation.Events {
@@ -301,7 +301,7 @@ type a2aControlLostStoreACK struct {
 var errA2AControlLostStoreACK = errors.New("test: Store write committed but reply lost")
 
 func (s *a2aControlLostStoreACK) Commit(commitCtx context.Context, commitID string, commitRev uint64, commitMutation kernel.StoreMutation, commitAuth kernel.CommitAuthority) (kernel.Snapshot, bool, error) {
-	if commitAuth.Lease == nil && commitAuth.Control == nil && commitAuth.Recovery == nil {
+	if commitAuth.Lease == nil && commitAuth.Control == nil {
 		committed, _, err := s.Store.Commit(commitCtx, commitID, commitRev, commitMutation, commitAuth)
 		if err != nil {
 			return committed, false, err
@@ -353,8 +353,12 @@ func TestPR113ControlStoreCommittedLostACKPreservesPhysicalFence(t *testing.T) {
 						t.Fatalf("lost resume admission allowed cancel ACK: %v", err)
 					}
 				} else {
-					if _, err := child.CancelRemote(t.Context(), original.Run.ID, shadowRevision(t, child, original.Run.ID)); !errors.Is(err, ErrRemoteOutcomeUnknown) {
-						t.Fatalf("lost Cancel ACK reopened CancelTask: %v", err)
+					observed, err := child.CancelRemote(t.Context(), original.Run.ID, shadowRevision(t, child, original.Run.ID))
+					if phase == "admission" && !errors.Is(err, ErrRemoteOutcomeUnknown) {
+						t.Fatalf("lost admission ACK allowed cancellation: %v", err)
+					}
+					if phase == "callback-return" && (err != nil || observed.Run.Status != kernel.RunStatusCancelled) {
+						t.Fatalf("original returned cancellation did not reconcile: %+v %v", observed.Run, err)
 					}
 				}
 				_, resumes, _, cancels := remote.counts()

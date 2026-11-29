@@ -46,7 +46,7 @@ func (s *Store) Commit(ctx context.Context, id string, rev uint64, m kernel.Stor
 		}
 	} else if !a.ReceiptOnly() {
 		if a.Lease == nil {
-			if native.epoch > 0 || m.Ledger != nil || len(m.Effects) > 0 {
+			if native.epoch > 0 || m.Ledger != nil || len(m.Effects) > 0 && !a.AllowsRemoteEffects(current.Run.Kind) {
 				return kernel.Snapshot{}, false, kernel.ErrExecutionRequired
 			}
 		} else if !activeMemoryLease(native, *a.Lease, s.currentExecutionTime()) {
@@ -55,10 +55,21 @@ func (s *Store) Commit(ctx context.Context, id string, rev uint64, m kernel.Stor
 		if native.quarantineRev != 0 {
 			return kernel.Snapshot{}, false, kernel.ErrExecutionQuarantined
 		}
-		if current.Run.Status != kernel.RunStatusRunning {
+		if current.Run.Status != kernel.RunStatusRunning && !a.AllowsRemoteEffects(current.Run.Kind) {
 			return kernel.Snapshot{}, false, kernel.ErrExecutionRequired
 		}
 		if _, e = s.validateLiveRunOwners(ctx, current.Run); e != nil {
+			return kernel.Snapshot{}, false, e
+		}
+	}
+	if a.Control != nil && terminal(m.Record.Run.Status) {
+		open := make(map[string]kernel.Effect)
+		for _, effect := range s.effects {
+			if effect.RunID == id && effect.Phase != kernel.EffectConsumed {
+				open[effect.ID] = effect
+			}
+		}
+		if e = kernel.PlanStoppedEffects(&m, a, open); e != nil {
 			return kernel.Snapshot{}, false, e
 		}
 	}

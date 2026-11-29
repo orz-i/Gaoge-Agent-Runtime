@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 
-	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/budget"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
 )
 
@@ -42,25 +41,6 @@ func withOriginalKernelTerminalWitness(
 	return withTerminalWitness(ctx, owner, target), nil
 }
 
-// withOriginalNoEffectTerminalWitness is for the physical Start error
-// boundary after the invoked adapter positively proves no effect. It is
-// never a wrapper for an ordinary/ambiguous external error.
-func withOriginalNoEffectTerminalWitness(
-	ctx context.Context, owner Invocation, proofErr error,
-) (context.Context, error) {
-	if !isDispatchProvenNoEffect(proofErr) {
-		return ctx, ErrConflict
-	}
-	return withTerminalWitness(ctx, owner, TurnFailed), nil
-}
-
-// withOriginalWaitingCancellationWitness is issued solely after the
-// selected waiting Invocation wins cancellation admission. It is not
-// transferable to another sibling Invocation, even in the same Turn.
-func withOriginalWaitingCancellationWitness(ctx context.Context, owner Invocation) context.Context {
-	return withTerminalWitness(ctx, owner, TurnCancelled)
-}
-
 // VerifiedInvocationTerminalWitness reads an otherwise unforgeable private
 // admission token. SQL adapters may inspect it but cannot construct it.
 // It binds the *exact* owner Run, Invocation, Turn and terminal outcome.
@@ -92,25 +72,6 @@ func turnStatusFromInvocation(status InvocationStatus) TurnStatus {
 	default:
 		return ""
 	}
-}
-
-// ValidTurnTerminalDescendants checks the original owning Turn's durable
-// child Invocations under the same Turn-serializing Store admission lock.
-// A completed/failed/cancelled root cannot silently declare its Turn final
-// while a separately claimed child is still Accepted, Running, Waiting or
-// Paused. Root Kernel snapshots do not prove descendant completion.
-func ValidTurnTerminalDescendants(root Invocation, owners []Invocation, items []Item) bool {
-	return ValidTurnTerminalDescendantsWithBudget(root, owners, items, nil)
-}
-
-// ValidTurnTerminalDescendantsWithBudget consumes the same immutable Attempt
-// ancestry as cancellation. The optional original ledger is read under the
-// owning Store Turn lock; historical children never bind to the new Root.
-func ValidTurnTerminalDescendantsWithBudget(root Invocation, owners []Invocation, items []Item, ledger *budget.Ledger) bool {
-	if root.ID == "" || root.TurnID == "" || root.ParentItemID != "" {
-		return false
-	}
-	return validateChildEffects(owners, items, root, ledger, true, false) == nil
 }
 
 // ValidTurnTerminalTransition checks original immutable state, intended
@@ -180,18 +141,6 @@ func (runner *Runner) withOriginalRetryAuthority(
 		return ctx, err
 	}
 	return withOriginalKernelRetryWitness(ctx, owner, snapshot)
-}
-
-// Retry accepts the original native Run terminal witness or committed
-// negative creation decision, never a Host dispatch fact.
-func RetryOriginalOperationEvidenceValid(ctx context.Context, items []Item, owner Invocation) bool {
-	// A historical first-party dispatch is not a valid new-profile fact.
-	for _, item := range items {
-		if item.ParentItemID == ExecutionDispatchParentItemID && item.InvocationID == owner.ID {
-			return false
-		}
-	}
-	return retryableInvocationStatus(owner.Status) && VerifiedInvocationTerminalWitness(ctx, owner, owner.Status)
 }
 
 // Product terminal state is a projection of the original Runtime observation.

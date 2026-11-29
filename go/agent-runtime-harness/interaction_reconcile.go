@@ -2,7 +2,6 @@ package harness
 
 import (
 	"context"
-	"errors"
 	"strings"
 )
 
@@ -38,58 +37,12 @@ func (runner *Runner) ReconcileInteraction(
 	if interaction.TurnID != strings.TrimSpace(turnID) || interaction.Status != InteractionResolved || len(interaction.Response) == 0 {
 		return Snapshot{}, ErrConflict
 	}
-	turn, invocation, err := runner.loadResolvedInteractionOwners(ctx, interaction)
+	turn, err := loadVerifiedTurn(ctx, runner.store, interaction.TurnID)
 	if err != nil {
 		return Snapshot{}, err
 	}
-	if err = runner.requireFrozenAdmission(ctx, turn); err != nil {
+	if err := runner.requireFrozenAdmission(ctx, turn); err != nil {
 		return Snapshot{}, err
 	}
-	if terminalTurnStatus(turn.Status) || terminalInvocationStatus(invocation.Status) {
-		// A successful callback may have committed its Invocation but crashed
-		// before Turn/Item projection. Refresh only committed facts. A
-		// This is observation-only. A terminal owner does not authorize
-		// re-entering the Agent or replaying the business callback.
-		refreshed, refreshErr := runner.Refresh(ctx, turn.ID)
-		if refreshErr != nil || terminalTurnStatus(refreshed.Turn.Status) {
-			return refreshed, refreshErr
-		}
-		return refreshed, nil
-	}
-	if invocation.Status != InvocationRunning || (turn.Status != TurnWaitingInput && turn.Status != TurnRunning) {
-		return Snapshot{}, ErrConflict
-	}
-	verified, err := runner.readInteractionResponse(ctx, interaction, invocation)
-	if err != nil {
-		return Snapshot{}, err
-	}
-	if verified {
-		return runner.Refresh(ctx, turn.ID)
-	}
-	reconciler, ok := runner.interactions.(InteractionResponseReconciler)
-	if !ok {
-		return Snapshot{}, ErrInteractionOutcomeUnknown
-	}
-	session, err := loadVerifiedSession(ctx, runner.store, turn.SessionID)
-	if err != nil {
-		return Snapshot{}, err
-	}
-	result, known, reconcileErr := reconciler.ReconcileInteractionResponse(ctx, InteractionResponseContext{
-		Interaction: cloneInteraction(interaction),
-		Invocation:  cloneInvocation(invocation),
-		Session:     session,
-	})
-	if !known || reconcileErr != nil {
-		snapshot, loadErr := runner.loadSnapshot(ctx, turn, nil)
-		return snapshot, errors.Join(ErrInteractionOutcomeUnknown, reconcileErr, loadErr)
-	}
-	if !validInvocationOutputRefs(result.OutputRefs) {
-		return Snapshot{}, ErrConflict
-	}
-	if err = runner.recordInteractionItem(ctx, interaction); err != nil {
-		return Snapshot{}, err
-	}
-	// The persisted Invocation CAS already fenced cancellation and duplicate
-	// dispatch. Reconciliation supplies evidence, not another dispatch grant.
-	return runner.continueConfirmedInteraction(ctx, interaction, turn, invocation, result)
+	return runner.continueResolvedInteraction(ctx, interaction, true)
 }

@@ -26,9 +26,8 @@ func normalizeDeadline(value *time.Time) *time.Time {
 	return &normalized
 }
 
-// Cancel atomically terminates one non-terminal Run while preserving its last feature state.
-// A read or revision check failure before ApplyControl carries a direct
-// no-effect proof; errors from the write-capable Store boundary never do.
+// Cancel applies native cancellation to a Run and its local descendants.
+// The final commit still checks for newly created children and pending effects.
 func (runtime *Runtime) Cancel(
 	ctx context.Context,
 	runID string,
@@ -50,7 +49,10 @@ func (runtime *Runtime) Cancel(
 	if current.Run.Kind == "agent.remote" {
 		return current, controlNoEffectBeforeStore(ErrEffectPending)
 	}
-	children, err := runtime.store.ListChildren(ctx, runID)
+	if terminalStatus(current.Run.Status) {
+		return current, nil
+	}
+	children, err := runtime.ListChildRuns(ctx, runID)
 	if err != nil {
 		return Snapshot{}, controlNoEffectBeforeStore(err)
 	}
@@ -69,6 +71,14 @@ func (runtime *Runtime) Cancel(
 	}
 	cancelled, _, err := controlRuntime.ApplyControl(ctx, runID, expectedRevision, ControlGuard{Kind: ControlCancel}, cancelMutation(current, reason), nil)
 	return cancelled, err
+}
+
+// ListChildRuns reads the original immutable Run edges from the execution store.
+func (runtime *Runtime) ListChildRuns(ctx context.Context, runID string) ([]Snapshot, error) {
+	if runtime == nil || ctx == nil || runID == "" {
+		return nil, ErrInvalidInput
+	}
+	return runtime.store.ListChildren(ctx, runID)
 }
 
 func cancelMutation(current Snapshot, reason string) Mutation {

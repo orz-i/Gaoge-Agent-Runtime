@@ -110,7 +110,7 @@ func (runner *Runner) resumeTurn(ctx context.Context, turnID string, expected *s
 	if err = runner.requireFrozenAdmission(ctx, turn); err != nil {
 		return runner.resumeTurnError(ctx, turn, &runtimeSnapshot, err)
 	}
-	if err = runner.recoverReturnedChildDispatches(ctx, turn); err != nil {
+	if err = runner.projectChildRuns(ctx, turn); err != nil {
 		return runner.resumeTurnError(ctx, turn, &runtimeSnapshot, err)
 	}
 

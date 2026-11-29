@@ -10,8 +10,8 @@ import (
 )
 
 func (runner *Runner) standardRemoteCoordinator() *handoff.Coordinator {
-	c, ok := runner.handoffs.(*handoff.Coordinator)
-	if !ok || !c.OwnsRemoteRoutes(runner.runtime) {
+	c := runner.handoffs
+	if c == nil || !c.OwnsRemoteRoutes(runner.runtime) {
 		return nil
 	}
 	return c
@@ -23,8 +23,8 @@ func (runner *Runner) standardRemoteCoordinator() *handoff.Coordinator {
 // return and the original child/ledger receipt before any consumption.
 func (runner *Runner) standardDelegationReceiptOwner() *agent.Runner {
 	original := runner.agent
-	coordinator, bound := runner.handoffs.(*handoff.Coordinator)
-	if !bound {
+	coordinator := runner.handoffs
+	if coordinator == nil {
 		return nil
 	}
 	if coordinator.LocalAgent(runner.runtime) == original {
@@ -65,18 +65,10 @@ func (runner *Runner) refreshStandardRemoteChildren(ctx context.Context, turn Tu
 	if runner.standardRemoteCoordinator() == nil {
 		return nil
 	}
-	items, err := runner.loadGlobalPhysicalEvidence(ctx, turn.ID)
-	if err != nil {
-		return err
-	}
-	if ActiveCancellationFence(items) {
-		return ErrConflict
-	}
 	children, err := runner.store.ListInvocations(ctx, turn.ID)
 	if err != nil {
 		return err
 	}
-	proven := make(map[string]kernel.Snapshot)
 	for _, child := range children {
 		if !isHandoffDelegationInvocation(child) || terminalInvocationStatus(child.Status) {
 			continue
@@ -85,7 +77,7 @@ func (runner *Runner) refreshStandardRemoteChildren(ctx context.Context, turn Tu
 		if decodeErr != nil {
 			return decodeErr
 		}
-		if !d.Remote || PendingExecutionDispatch(items, child.ID) {
+		if !d.Remote {
 			continue
 		}
 		current, loadErr := runner.runtime.Load(ctx, child.ExecutionRefID)
@@ -99,12 +91,9 @@ func (runner *Runner) refreshStandardRemoteChildren(ctx context.Context, turn Tu
 		if observeErr != nil {
 			return observeErr
 		}
-		if terminalRuntimeStatus(observed.Run.Status) {
-			proven[observed.Run.ID] = observed
+		if _, err = runner.syncChildInvocationSnapshot(ctx, turn, child, observed); err != nil {
+			return err
 		}
-	}
-	if len(proven) != 0 {
-		return runner.syncTerminalDelegations(ctx, turn, proven)
 	}
 	return nil
 }

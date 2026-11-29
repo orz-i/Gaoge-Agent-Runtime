@@ -2,9 +2,65 @@ package handoff
 
 import (
 	"context"
+	"encoding/json"
 
+	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/internal/featurecontrol"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
 )
+
+// CommitRemoteEffect binds a protocol's original Start and signed terminal
+// outcome to its shadow in the same native CAS. Intermediate protocol
+// operations (including Cancel/Prompt) retain their own peer identities.
+func CommitRemoteEffect(ctx context.Context, rt *kernel.Runtime, current kernel.Snapshot, mutation kernel.Mutation, key []byte, domain string, start json.RawMessage) (kernel.Snapshot, error) {
+	if current.Run.Kind != RemoteAgentRunKind || rt == nil {
+		return current, kernel.ErrInvalidInput
+	}
+	frontier := current.Run.Frontier
+	var changes []kernel.EffectChange
+	switch {
+	case len(start) != 0:
+		if frontier != "" || current.Run.Revision != 1 || mutation.Status != kernel.RunStatusRunning {
+			return current, kernel.ErrConflict
+		}
+		frontier = "remote:" + current.Run.ID
+		changes = append(changes, kernel.EffectChange{After: kernel.Effect{ID: frontier, RunID: current.Run.ID, Kind: "remote", Input: start, Phase: kernel.EffectPending}})
+	case frontier != "" && (mutation.Status == kernel.RunStatusCompleted || mutation.Status == kernel.RunStatusFailed || mutation.Status == kernel.RunStatusCancelled):
+		original, err := rt.LoadEffect(ctx, frontier)
+		if err != nil {
+			return current, err
+		}
+		if original.RunID != current.Run.ID || original.Kind != "remote" || original.Phase != kernel.EffectPending {
+			return current, kernel.ErrEffectPending
+		}
+		outcome, err := json.Marshal(mutation)
+		if err != nil {
+			return current, err
+		}
+		settled := original
+		settled.Phase, settled.Outcome = kernel.EffectConsumed, outcome
+		changes = append(changes, kernel.EffectChange{Before: &original, After: settled})
+		frontier = ""
+	}
+	target := current
+	target.Run.Revision++
+	target.Run.Status = mutation.Status
+	target.Run.ErrorCode, target.Run.ErrorDetail = mutation.ErrorCode, mutation.ErrorDetail
+	target.State, target.Checkpoint, target.Result = mutation.State, mutation.Checkpoint, mutation.Result
+	if !signedRemoteState(key, domain, current) || !signedRemoteState(key, domain, target) {
+		return current, ErrChildRunUnverified
+	}
+	proof := featurecontrol.Seal(current.Run.ID, current.Run.Revision, "agent_effect_transition", kernel.Digest(current), mutation.State, kernel.EffectTransitionTarget(mutation, changes, frontier))
+	return rt.ApplyEffects(ctx, current, mutation, changes, frontier, proof, false)
+}
+
+func signedRemoteState(key []byte, domain string, snapshot kernel.Snapshot) bool {
+	var state map[string]json.RawMessage
+	if json.Unmarshal(snapshot.State, &state) != nil {
+		return false
+	}
+	var proof string
+	return json.Unmarshal(state["proof"], &proof) == nil && VerifyRemoteProof(key, domain, snapshot, state, proof)
+}
 
 // AdmitRemoteFirstDispatch is the common, original-executor dispatch election
 // after Kernel.Create. Create is the durable intent, not authorization to

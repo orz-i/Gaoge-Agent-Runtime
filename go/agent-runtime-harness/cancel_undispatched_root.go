@@ -12,18 +12,6 @@ import (
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/tools"
 )
 
-// A missing Run proves nothing. Only its committed negative creation decision
-// can be consumed by read-only cancellation recovery.
-func (runner *Runner) undispatchedRootNoEffect(
-	ctx context.Context, turn Turn, original Invocation, _ bool,
-) (bool, error) {
-	_, native, err := runner.readUncreatedRootDecision(ctx, turn, original)
-	if errors.Is(err, kernel.ErrNotFound) || errors.Is(err, kernel.ErrAlreadyExists) {
-		return false, nil
-	}
-	return native && err == nil, err
-}
-
 // uncreatedRootSelection is the same frozen selection used for Create,
 // either negative disposition, and replay. It does not create a Run.
 func (runner *Runner) uncreatedRootSelection(ctx context.Context, turn Turn, inv Invocation, status kernel.RunStatus, reason string) (kernel.RunCreationDecision, error) {
@@ -187,12 +175,6 @@ func (runner *Runner) cancelUndispatchedRoot(ctx context.Context, turn Turn, ori
 	}
 	if err != nil {
 		return Snapshot{}, true, errors.Join(ErrExecutionOutcomeUnknown, err)
-	}
-	if intent, ok := ctx.Value(cancellationElectionKey{}).(Item); ok && intent.TurnID == turn.ID && intent.RunID == original.ExecutionRefID {
-		// External cleanup still owns its fence. Its settled effects are
-		// rechecked by the product CAS; the negative Runtime identity owns
-		// this root's outcome, not a Host no-effect/settlement receipt.
-		ctx = withVerifiedCancellationProjection(ctx, turn.ID)
 	}
 	projected, err := runner.projectNativeCreationDecision(ctx, turn, original, d)
 	return projected, true, err
