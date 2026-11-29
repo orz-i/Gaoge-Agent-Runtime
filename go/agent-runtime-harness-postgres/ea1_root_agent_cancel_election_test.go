@@ -36,7 +36,7 @@ func (s *ea1CancelNativeCut) Commit(ctx context.Context, id string, rev uint64, 
 	cut := cancel && s.armed && !s.hit && strings.HasPrefix(s.phase, "control-")
 	if cut && s.phase == "control-before" {
 		s.hit = true
-		return kernel.Snapshot{}, false, errCancellationPhaseCut
+		return kernel.Snapshot{}, false, errRemotePhaseCut
 	}
 	out, applied, err := s.generationKernelPorts.Commit(ctx, id, rev, m, a)
 	if cancel && err == nil {
@@ -44,7 +44,7 @@ func (s *ea1CancelNativeCut) Commit(ctx context.Context, id string, rev uint64, 
 	}
 	if cut && err == nil {
 		s.hit = true
-		return kernel.Snapshot{}, false, errCancellationPhaseCut
+		return kernel.Snapshot{}, false, errRemotePhaseCut
 	}
 	return out, applied, err
 }
@@ -59,12 +59,12 @@ func (s *ea1CancelProjectionCut) UpdateInvocation(ctx context.Context, inv harne
 	cut := s.armed && !s.hit && inv.Status == harness.InvocationCancelled && strings.HasPrefix(s.phase, "projection-")
 	if cut && s.phase == "projection-before" {
 		s.hit = true
-		return harness.Invocation{}, errCancellationPhaseCut
+		return harness.Invocation{}, errRemotePhaseCut
 	}
 	out, err := s.generationStore.UpdateInvocation(ctx, inv, rev)
 	if cut && err == nil {
 		s.hit = true
-		return harness.Invocation{}, errCancellationPhaseCut
+		return harness.Invocation{}, errRemotePhaseCut
 	}
 	return out, err
 }
@@ -233,8 +233,16 @@ func ea1NativeCancelMatrix(t *testing.T, persistent bool) {
 				t.Fatal(err)
 			}
 			physical.armed, host.armed = true, true
-			if _, err = first.Cancel(ctx, tid, "original protective stop"); !errors.Is(err, errCancellationPhaseCut) || (!physical.hit && !host.hit) {
+			_, err = first.Cancel(ctx, tid, "original protective stop")
+			if !physical.hit && !host.hit {
 				t.Fatalf("native cut not reached: %v", err)
+			}
+			if phase == "control-ack-loss" {
+				if err != nil {
+					t.Fatalf("committed native cancellation missed by original Run read: %v", err)
+				}
+			} else if !errors.Is(err, errRemotePhaseCut) {
+				t.Fatalf("cancellation cut not returned: %v", err)
 			}
 			afterCut, err := rt.Load(ctx, rid)
 			if err != nil {
@@ -286,7 +294,7 @@ func ea1NativeCancelMatrix(t *testing.T, persistent bool) {
 				t.Fatal(err)
 			}
 			for _, item := range finalItems {
-				if item.ParentItemID == harness.CancellationFenceParentItemID {
+				if item.ParentItemID == "harness.cancel.fence" {
 					t.Fatal("native cancel minted retired Host election")
 				}
 			}

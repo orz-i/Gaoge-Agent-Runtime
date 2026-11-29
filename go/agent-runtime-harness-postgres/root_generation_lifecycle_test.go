@@ -31,6 +31,7 @@ type generationModel struct {
 	failFirst         bool
 	delegateEveryRoot bool
 	continueFirst     bool
+	unknownChild      bool
 }
 
 var generationBackends = []string{"memory", "sql", "native-sqlite"}
@@ -65,6 +66,9 @@ func (*generationModel) PlanTokenAdmission(context.Context, model.Request) (mode
 }
 func (m *generationModel) Generate(_ context.Context, req model.Request) (model.Response, error) {
 	m.calls++
+	if m.unknownChild && req.Model == "specialist-model" {
+		return model.Response{}, agent.ErrModelOutcomeUnknown
+	}
 	response := model.Response{Usage: &model.Usage{InputTokens: 20, OutputTokens: 10}}
 	if m.continueFirst && m.calls == 1 {
 		response.Content, response.Continue = "original continuation", true
@@ -219,7 +223,7 @@ func newGenerationHarnessBackend(t *testing.T, backend string, m *generationMode
 	return r, hs, rt, original, req
 }
 
-// CI's PostgreSQL/Redis integration job sets TEST_POSTGRES_DSN. The exact same
+// TEST_POSTGRES_DSN runs the same
 // lifecycle matrix then exercises isolated real PostgreSQL transactions and
 // durable RunRelations, rather than a separate weaker positive-only scenario.
 func newGenerationSQLStore(t *testing.T) (*harnesspostgres.Store, *gorm.DB) {
@@ -239,8 +243,8 @@ func newGenerationSQLStore(t *testing.T) (*harnesspostgres.Store, *gorm.DB) {
 	return store, db
 }
 
-// scripts/run-integration.mjs deliberately selects TestRealPostgres*, so DSN
-// support in the fixture alone is insufficient to exercise this matrix in CI.
+// scripts/run-integration.mjs selects TestRealPostgres* tests. The DSN
+// exposes this lifecycle matrix to the real backend run.
 func TestRealPostgresRootGenerationLifecycle(t *testing.T) {
 	if strings.TrimSpace(os.Getenv("TEST_POSTGRES_DSN")) == "" {
 		t.Skip("TEST_POSTGRES_DSN is not configured")
@@ -249,88 +253,61 @@ func TestRealPostgresRootGenerationLifecycle(t *testing.T) {
 		name string
 		run  func(*testing.T)
 	}{
-		{"callback-custody", TestGenerationControlRejectsForeignCallbackCustody},
 		{"retry-cancellation", TestRetriedRootCancellationCleansItsDeferredChildren},
+		{"unknown-child-effect", TestUnresolvedChildEffectFencesParentRetry},
 		{"historical-terminal", TestHistoricalHandoffDoesNotBlockReplacementTerminalLifecycle},
 		{"repeated-generations", TestRepeatedRetryCancellationPreservesPriorChildReceipts},
 		{"undispatched-leases", TestPreparedChildCancellationSurvivesLeaseOnlyEpochs},
-		{"cancel-attempt-CAS", TestCancellationAdmissionCompetesWithExactRetryAttempt},
-		{"historical-controls", TestHistoricalChildControlsRejectBeforeIntentAdmission},
 		{"waiting-history-retry", TestWaitingOnlyHistorySurvivesRetryAndNoRunCancellation},
-		{"retirement-frontier", TestRetiredCallbackClosurePrecedesEveryNewGeneration},
-		{"all-cancellation-phases", TestNativeRootCancellationReplaysEveryDurablePhase},
 		{"terminal-independent-child-retry", TestFailedRootRetryPreservesIndependentTerminalChildProjection},
-		{"cancel-effect-exclusivity", TestCancellationProtocolUnknownEffectsNeverReenterOrBorrowNativeProof},
-		{"cancel-effect-terminal-domain", TestCancellationProtocolKernelTerminalDoesNotSignRemoteReceipt},
-		{"cancel-effect-descendant-domain", TestCancellationProtocolRootCannotRedispatchUnknownDescendant},
-		{"cancel-effect-owner-reconciliation", TestCancellationProtocolOriginalOwnerReconcilesWithoutRedispatch},
-		{"cancel-effect-durable-cuts", TestCancellationProtocolNativeDurableCutRecovery},
-		{"cancel-waiting-durable-cuts", TestCancellationProtocolWaitingNoDispatchAllDurableCuts},
-		{"cancel-initial-root-durable-cuts", TestCancellationProtocolInitialRootNoDispatchAllDurableCuts},
-		{"cancel-prepared-child-controls", TestCancellationProtocolPreparedHandoffNoDispatchRecoversBothControls},
-		{"cancel-frozen-before-invocation", TestCancellationProtocolFrozenStartedBeforeInvocationIsNoDispatch},
-		{"cancel-effect-public-append-denied", TestCancellationProtocolPublicAppendCannotMintClaimsOrReceipts},
-		{"cancel-legacy-quarantine", TestCancellationProtocolLegacyIntentCannotInheritCurrentNativeCustody},
-		{"cancel-terminal-projection-race", TestCancellationProtocolTerminalCompetesWithNativeAdmission},
-		{"cancel-waiting-started-admission-history", TestCancellationProtocolWaitingToStartedNoInvocationRetainsHistory},
-		{"cancel-nested-waiting-attempt", TestCancellationProtocolHistoricalNestedWaitingRejectsBeforeElection},
 	} {
 		t.Run(test.name, test.run)
 	}
 }
 
-type detachedGenerationCompletion struct {
-	release  <-chan struct{}
-	finished chan<- struct{}
-}
-
-func (p detachedGenerationCompletion) ValidateCompletion(context.Context, kernel.Run, model.Response) (agent.CompletionCorrection, error) {
-	go func() { <-p.release; close(p.finished) }()
-	return agent.CompletionCorrection{}, nil
-}
-
-func TestGenerationControlRejectsForeignCallbackCustody(t *testing.T) {
+func TestUnresolvedChildEffectFencesParentRetry(t *testing.T) {
 	for _, backend := range generationBackends {
 		t.Run(backend, func(t *testing.T) {
-			m := &generationModel{}
-			r, hs, rt, original, req := newGenerationHarnessBackend(t, backend, m)
-			first, err := r.StartAgentTurn(t.Context(), req)
-			if err != nil || len(first.Subtasks) != 1 {
-				t.Fatalf("delegation fixture: %+v %v", first.Turn, err)
+			m := &generationModel{unknownChild: true}
+			r, hs, rt, native, req := newGenerationHarnessBackend(t, backend, m)
+			started, err := r.StartAgentTurn(t.Context(), req)
+			if err != nil || len(started.Subtasks) != 1 {
+				t.Fatalf("delegation fixture: %+v %v", started.Turn, err)
 			}
-			release, finished := make(chan struct{}), make(chan struct{})
-			// Accounting is the same native Run binding; only the foreign
-			// completion policy differs from the original scoped composition.
-			shared, e := harness.NewBudgetAuthority(harness.BudgetAuthorityDependencies{Runtime: rt, Store: hs, Meter: m, Clock: generationClock{}})
-			if e != nil {
-				t.Fatal(e)
+			root, ok := harness.TopLevelInvocation(started)
+			if !ok {
+				t.Fatal("missing root invocation")
 			}
-			bounded, e := shared.Adapter()
-			if e != nil {
-				t.Fatal(e)
-			}
-			foreign, err := agent.NewRunner(agent.Dependencies{Runtime: rt, Model: m, BoundedBudget: bounded, CompletionPolicies: []agent.CompletionPolicy{detachedGenerationCompletion{release, finished}}})
+			child, err := rt.Load(t.Context(), started.Subtasks[0].RunID)
 			if err != nil {
 				t.Fatal(err)
 			}
-			child, err := rt.Load(t.Context(), first.Subtasks[0].RunID)
-			if err != nil {
-				t.Fatal(err)
+			_, err = native.Resume(t.Context(), child.Run.ID, child.Run.Revision)
+			if !errors.Is(err, agent.ErrModelOutcomeUnknown) {
+				t.Fatalf("expected unknown original child effect: %v", err)
 			}
-			done, err := foreign.Resume(t.Context(), child.Run.ID, child.Run.Revision)
-			if err != nil {
-				t.Fatal(err)
+			occupied, err := rt.Load(t.Context(), child.Run.ID)
+			if err != nil || occupied.Run.Frontier == "" {
+				t.Fatalf("child lost its original frontier: %+v %v", occupied.Run, err)
 			}
-			t.Cleanup(func() { close(release); <-finished })
-			if original.VerifiedDeferredRootControl(t.Context(), rt, done) || foreign.VerifiedDeferredRootControl(t.Context(), rt, done) {
-				t.Fatal("a same-Kernel observer upgraded the executing opaque callback")
+			pending, err := rt.LoadEffect(t.Context(), occupied.Run.Frontier)
+			if err != nil || pending.Phase != kernel.EffectPending {
+				t.Fatalf("child lost its unresolved effect: %+v %v", pending, err)
 			}
-			if _, err = r.CancelSubtask(t.Context(), first.Turn.ID, first.Subtasks[0].ID, "stop foreign callback"); !errors.Is(err, harness.ErrHandoffCancellationUnverified) {
-				t.Fatalf("untracked effect settled cancellation: %v", err)
+			calls := m.calls
+			if _, err = r.Cancel(t.Context(), started.Turn.ID, "never invent the child result"); err == nil {
+				t.Fatal("an unknown child result allowed terminal cancellation")
 			}
-			items, err := hs.ListItems(t.Context(), first.Turn.ID, 0, 500)
-			if err != nil || !harness.ActiveCancellationFence(items) {
-				t.Fatalf("unknown effects lost their original fence: %v", err)
+			if _, err = r.RetryInvocation(t.Context(), root.ID); !errors.Is(err, harness.ErrConflict) {
+				t.Fatalf("an unresolved child allowed Retry: %v", err)
+			}
+			unchanged, err := hs.GetInvocation(t.Context(), root.ID)
+			if err != nil || unchanged.Attempt != root.Attempt || unchanged.ExecutionRefID != root.ExecutionRefID || m.calls != calls {
+				t.Fatalf("rejected Retry changed original root or replayed child: %+v %v calls=%d", unchanged, err, m.calls)
+			}
+			retained, err := rt.LoadEffect(t.Context(), pending.ID)
+			if err != nil || kernel.Digest(retained) != kernel.Digest(pending) {
+				t.Fatalf("rejected controls changed unresolved effect: %+v %v", retained, err)
 			}
 		})
 	}
@@ -375,9 +352,9 @@ func TestRetriedRootCancellationCleansItsDeferredChildren(t *testing.T) {
 				if err != nil || !ok || ledger.Cancelled || !ledger.RunCancelled(current.ExecutionRefID) || ledger.View("").Usage.LLMCalls != 2 {
 					t.Fatalf("changed history or divergent current cancellation: %+v %v", ledger, err)
 				}
-				items, err := hs.ListItems(t.Context(), first.Turn.ID, 0, 500)
-				if err != nil || harness.ActiveCancellationFence(items) {
-					t.Fatalf("stranded original cancellation fence: %v", err)
+				observed, err := hs.GetInvocation(t.Context(), root.ID)
+				if err != nil || observed.Status != harness.InvocationCancelled || observed.ExecutionRefID != current.ExecutionRefID {
+					t.Fatalf("cancelled root did not project to the selected Attempt: %+v %v", observed, err)
 				}
 			})
 		}
@@ -504,7 +481,7 @@ func TestPreparedChildCancellationSurvivesLeaseOnlyEpochs(t *testing.T) {
 				name += "/lease-only-abort"
 			}
 			t.Run(name, func(t *testing.T) {
-				r, hs, rt, _, req := newGenerationHarnessBackend(t, backend, &generationModel{})
+				r, _, rt, _, req := newGenerationHarnessBackend(t, backend, &generationModel{})
 				first, err := r.StartAgentTurn(t.Context(), req)
 				if err != nil || len(first.Subtasks) != 1 {
 					t.Fatalf("delegation fixture: %+v %v", first.Turn, err)
@@ -517,14 +494,13 @@ func TestPreparedChildCancellationSurvivesLeaseOnlyEpochs(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				// A lease without an entered physical Grant carries no effect.
-				// The native Cancel CAS can revoke it; its bearer may not renew.
 				if !cancelWhileHeld {
 					if err = rt.ReleaseExecution(t.Context(), lease); err != nil {
 						t.Fatal(err)
 					}
-					if err = rt.VerifyExecutionCustody(t.Context(), child, kernel.CustodyPrepared); err != nil {
-						t.Fatalf("lease-only epoch invalidated physical history: %v", err)
+					observed, err := rt.Load(t.Context(), child.Run.ID)
+					if err != nil || observed.Run.Revision != child.Run.Revision || observed.Run.Frontier != "" {
+						t.Fatalf("lease-only epoch changed original operation facts: %+v %v", observed, err)
 					}
 				}
 				cancelled, err := r.CancelSubtask(t.Context(), first.Turn.ID, first.Subtasks[0].ID, "stop undispatched child")
@@ -536,9 +512,9 @@ func TestPreparedChildCancellationSurvivesLeaseOnlyEpochs(t *testing.T) {
 				if err != nil || len(cancelled.Subtasks) != 1 || cancelled.Subtasks[0].Status != "cancelled" {
 					t.Fatalf("original prepared cancellation/recovery: %+v %v", cancelled.Subtasks, err)
 				}
-				items, err := hs.ListItems(t.Context(), first.Turn.ID, 0, 500)
-				if err != nil || harness.ActiveCancellationFence(items) {
-					t.Fatalf("lease-only abort stranded the Turn intent: %v", err)
+				observed, err := rt.Load(t.Context(), child.Run.ID)
+				if err != nil || observed.Run.Status != kernel.RunStatusCancelled || observed.Run.Frontier != "" {
+					t.Fatalf("lease-only abort did not cancel the original empty frontier: %+v %v", observed, err)
 				}
 			})
 		}

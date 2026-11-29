@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -62,20 +63,20 @@ type receiptCut struct {
 	*kernelsqlite.Store
 }
 
-func (s receiptCut) FinishChildExecution(ctx context.Context, grant kernel.ChildExecutionGrant, permit kernel.ChildExecutionSettlement) error {
-	err := s.Store.FinishChildExecution(ctx, grant, permit)
-	if err == nil {
+func (s receiptCut) Commit(ctx context.Context, id string, revision uint64, m kernel.StoreMutation, a kernel.CommitAuthority) (kernel.Snapshot, bool, error) {
+	snapshot, committed, err := s.Store.Commit(ctx, id, revision, m, a)
+	if err == nil && m.Record.Run.Status == kernel.RunStatusCompleted {
 		fmt.Println("at-cut")
 		<-ctx.Done()
-		return ctx.Err()
+		return snapshot, committed, ctx.Err()
 	}
-	return err
+	return snapshot, committed, err
 }
 
 func runnerFor(t *testing.T, host harness.Store, runs *kernelsqlite.Store, client localModel) *harness.Runner {
 	t.Helper()
 	var execution kernel.Store = runs
-	if client.phase == "after-receipt" {
+	if client.phase == "before-projection" {
 		execution = receiptCut{runs}
 	}
 	rt, err := kernel.New(kernel.Dependencies{Store: execution})
@@ -117,16 +118,12 @@ func TestCrashWorker(t *testing.T) {
 	t.Fatalf("StartAgentTurn returned before cut: %v", err)
 }
 
-func TestRunnerRecoversOriginalDispatchAfterProcessKill(t *testing.T) {
-	for _, phase := range []string{"in-model", "after-receipt"} {
+func TestRunnerProjectsOriginalOperationAfterProcessKill(t *testing.T) {
+	for _, phase := range []string{"in-model", "before-projection"} {
 		t.Run(phase, func(t *testing.T) {
 			dir := testprofile.Dir(t)
 			hostPath, runPath := filepath.Join(dir, "harness.sqlite"), filepath.Join(dir, "kernel.sqlite")
 			host, err := harnesssqlite.CreateNew(t.Context(), hostPath)
-			if err != nil {
-				t.Fatal(err)
-			}
-			authority, err := host.ManagedRecoveryAuthority(t.Context())
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -184,10 +181,6 @@ func TestRunnerRecoversOriginalDispatchAfterProcessKill(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer func() { _ = runs.Close() }()
-			after, err := host.ManagedRecoveryAuthority(t.Context())
-			if err != nil || after != authority {
-				t.Fatalf("authority changed: %+v %v", after, err)
-			}
 			runner := runnerFor(t, host, runs, localModel{dir: dir})
 			req := request()
 			sessionID, err := harness.SessionID(req.HostThread)
@@ -198,54 +191,46 @@ func TestRunnerRecoversOriginalDispatchAfterProcessKill(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			before, err := host.ListItems(t.Context(), turnID, 0, 100)
-			if err != nil {
-				t.Fatal(err)
-			}
-			for _, item := range before {
-				if item.ParentItemID == harness.ExecutionDispatchParentItemID {
-					t.Fatal("native root acquired Host dispatch")
-				}
-			}
 			owners, err := host.ListInvocations(t.Context(), turnID)
 			if err != nil || len(owners) != 1 {
 				t.Fatalf("original invocation: %v %+v", err, owners)
 			}
 			runID := owners[0].ExecutionRefID
-			grant, grantErr := runs.LookupChildExecution(t.Context(), runID)
-			receipt, receiptErr := runs.LookupOwnedRetirementForRun(t.Context(), runID)
-			returned := phase == "after-receipt"
+			original, err := runs.Load(t.Context(), runID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			view, err := agent.ViewState(original)
+			if err != nil || len(view.ModelInvocations) != 1 {
+				t.Fatalf("original model invocation: %+v %v", view, err)
+			}
+			effect, err := runs.LoadEffect(t.Context(), view.ModelInvocations[0].ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			returned := phase == "before-projection"
+			wantTurn, wantPhase := harness.TurnRunning, kernel.EffectPending
 			if returned {
-				if !errors.Is(grantErr, kernel.ErrNotFound) || receiptErr != nil || !receipt.Valid() ||
-					!receipt.Evidence.Completion.HostCompleted || receipt.Evidence.Snapshot.Run.Status != kernel.RunStatusCompleted {
-					t.Fatalf("original retirement missing: %v %v %+v", grantErr, receiptErr, receipt)
-				}
-			} else if grantErr != nil || !grant.IsOwned() || !errors.Is(receiptErr, kernel.ErrNotFound) {
-				t.Fatalf("unknown original grant: %v %v %+v", grantErr, receiptErr, grant)
+				wantTurn, wantPhase = harness.TurnCompleted, kernel.EffectConsumed
 			}
-			snap, replayErr := runner.StartAgentTurn(t.Context(), req)
-			if returned && (replayErr != nil || snap.Turn.Status != harness.TurnCompleted) {
-				t.Fatalf("recover committed return: %s %v", snap.Turn.Status, replayErr)
+			if effect.Phase != wantPhase || returned != (len(effect.Outcome) != 0) {
+				t.Fatalf("wrong original operation: %+v", effect)
 			}
-			if !returned && (replayErr != nil || snap.Turn.Status != harness.TurnRunning) {
-				t.Fatalf("recover pending dispatch: %s %v", snap.Turn.Status, replayErr)
+			snap, err := runner.Refresh(t.Context(), turnID)
+			if err != nil || snap.Turn.Status != wantTurn {
+				t.Fatalf("project original operation: %s %v", snap.Turn.Status, err)
 			}
-			items, err := host.ListItems(t.Context(), turnID, 0, 100)
-			if err != nil || harness.PendingExecutionDispatch(items, owners[0].ID) {
-				t.Fatalf("replay acquired Host authority: %+v %v", items, err)
+			snap, err = runner.StartAgentTurn(t.Context(), req)
+			if err != nil || snap.Turn.Status != wantTurn {
+				t.Fatalf("replay original Turn: %s %v", snap.Turn.Status, err)
 			}
-			for _, item := range items {
-				if item.ParentItemID == harness.ExecutionDispatchParentItemID {
-					t.Fatal("replay created Host dispatch")
-				}
+			observed, err := runs.Load(t.Context(), runID)
+			if err != nil || !reflect.DeepEqual(observed, original) {
+				t.Fatalf("repair changed original Run: %+v %v", observed.Run, err)
 			}
-			if returned {
-				again, err := runs.LookupOwnedRetirementForRun(t.Context(), runID)
-				if err != nil || kernel.ManagedDigest(again) != kernel.ManagedDigest(receipt) {
-					t.Fatalf("replay changed retirement: %v", err)
-				}
-			} else if again, err := runs.LookupChildExecution(t.Context(), runID); err != nil || again != grant {
-				t.Fatalf("replay changed unknown original grant: %v", err)
+			again, err := runs.LoadEffect(t.Context(), effect.ID)
+			if err != nil || !reflect.DeepEqual(again, effect) {
+				t.Fatalf("repair changed original operation: %+v %v", again, err)
 			}
 			calls, err := os.ReadFile(filepath.Join(dir, "model.calls"))
 			if err != nil || string(calls) != "call\n" {

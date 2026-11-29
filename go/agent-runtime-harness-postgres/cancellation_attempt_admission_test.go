@@ -70,7 +70,7 @@ func TestCancellationAdmissionCompetesWithExactRetryAttempt(t *testing.T) {
 				t.Fatalf("Attempt CAS arbitration: retry=%v status=%s staleCancel=%v", retryErr, next.Turn.Status, staleErr)
 			}
 			items, err := hs.ListItems(t.Context(), first.Turn.ID, 0, 500)
-			if err != nil || harness.ActiveCancellationFence(items) {
+			if err != nil || hasLegacyCancellationItem(items) {
 				t.Fatalf("stale intent escaped atomic owner check: %v", err)
 			}
 			if stopped, err := r.Cancel(t.Context(), first.Turn.ID, "current replacement stop"); err != nil || stopped.Turn.Status != harness.TurnCancelled {
@@ -124,7 +124,7 @@ func TestHistoricalChildControlsRejectBeforeIntentAdmission(t *testing.T) {
 					t.Fatalf("obsolete target was not rejected: %v", err)
 				}
 				after, err := hs.ListItems(t.Context(), first.Turn.ID, 0, 500)
-				if err != nil || len(after) != len(before) || harness.ActiveCancellationFence(after) {
+				if err != nil || len(after) != len(before) || hasLegacyCancellationItem(after) {
 					t.Fatalf("rejected historical control mutated current Turn: %v", err)
 				}
 				if _, err = r.Cancel(t.Context(), first.Turn.ID, "stop current replacement"); err != nil {
@@ -133,4 +133,13 @@ func TestHistoricalChildControlsRejectBeforeIntentAdmission(t *testing.T) {
 			})
 		}
 	}
+}
+
+func hasLegacyCancellationItem(items []harness.Item) bool {
+	for _, item := range items {
+		if item.ParentItemID == "harness.cancel.fence" || item.ParentItemID == "harness.cancel.effect" {
+			return true
+		}
+	}
+	return false
 }

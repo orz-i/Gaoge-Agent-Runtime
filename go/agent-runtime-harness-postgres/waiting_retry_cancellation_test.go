@@ -65,9 +65,17 @@ func TestWaitingOnlyHistorySurvivesRetryAndNoRunCancellation(t *testing.T) {
 					t.Fatalf("no-Run cancellation/replay: %+v %v", cancelled.Turn, cancelErr)
 				}
 			}
+			replacement, err := hs.GetInvocation(t.Context(), root.ID)
+			if err != nil || replacement.Attempt != root.Attempt+1 {
+				t.Fatalf("missing replacement Attempt: %+v %v", replacement, err)
+			}
+			rejected, err := rt.LoadCreationDecision(t.Context(), replacement.ExecutionRefID)
+			if err != nil || rejected.Status != kernel.RunStatusCancelled || rejected.RetryOf != root.ExecutionRefID {
+				t.Fatalf("cancellation lost native predecessor binding: %+v %v", rejected, err)
+			}
 			items, err := hs.ListItems(t.Context(), first.Turn.ID, 0, 500)
-			if err != nil || harness.ActiveCancellationFence(items) {
-				t.Fatalf("retained stale cancellation fence: %v", err)
+			if err != nil {
+				t.Fatal(err)
 			}
 			waitingRetained := false
 			for _, item := range items {

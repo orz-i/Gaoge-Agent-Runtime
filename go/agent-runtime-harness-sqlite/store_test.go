@@ -9,34 +9,10 @@ import (
 	"time"
 
 	harness "github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-harness"
-	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-harness/conformance"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/budget"
 	runtimecontext "github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/context"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/model"
 )
-
-func TestDispatchAndHandoffConformance(t *testing.T) {
-	t.Run("original-return", func(t *testing.T) {
-		_, host := newHost(t)
-		conformance.DispatchSettlement(t, host, "durable-sqlite")
-	})
-	for name, scenario := range map[string]conformance.RemoteCancellationCase{
-		"child":           {MemberRevision: true},
-		"remote-shadow":   {Shadow: true, CancelRoot: true},
-		"local-collision": {LocalCollision: true},
-	} {
-		t.Run(name, func(t *testing.T) {
-			path, host := newHost(t)
-			conformance.RemoteHandoffCancellation(t, host, scenario, func() harness.Store {
-				if err := host.Close(); err != nil {
-					t.Fatal(err)
-				}
-				host = reopenHost(t, path)
-				return host
-			})
-		})
-	}
-}
 
 func TestContextCheckpointAndArtifactsReopenAtomically(t *testing.T) {
 	path, host := newHost(t)

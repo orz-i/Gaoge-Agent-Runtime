@@ -33,7 +33,7 @@ func TestFailedRootRetryPreservesIndependentTerminalChildProjection(t *testing.T
 			if err != nil {
 				t.Fatal(err)
 			}
-			repaired, err := native.ReconcileRootDeferredChildren(t.Context(), parent.Run.ID, parent.Run.Revision)
+			repaired, err := native.ReconcileToolOutcome(t.Context(), parent.Run.ID, parent.Run.Revision, "delegate")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -64,7 +64,7 @@ func TestFailedRootRetryPreservesIndependentTerminalChildProjection(t *testing.T
 				t.Fatalf("Retry changed independent child ownership or outcome: %+v %v", retained, err)
 			}
 			childAfter, err := rt.Load(t.Context(), child.Run.ID)
-			if err != nil || kernel.ManagedDigest(childAfter) != kernel.ManagedDigest(completed) {
+			if err != nil || kernel.Digest(childAfter) != kernel.Digest(completed) {
 				t.Fatalf("Retry mutated original terminal child Run: %v", err)
 			}
 			for _, original := range facts {

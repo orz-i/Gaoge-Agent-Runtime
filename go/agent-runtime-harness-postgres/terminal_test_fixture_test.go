@@ -4,7 +4,6 @@ import (
 	"context"
 
 	harness "github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-harness"
-	"gorm.io/gorm"
 )
 
 // TerminalFixtureInvocationForTest intentionally exists ONLY inside
@@ -62,21 +61,4 @@ func TerminalFixtureTurnForTest(
 		return harness.Turn{}, harness.ErrConflict
 	}
 	return store.GetTurn(ctx, value.ID)
-}
-
-// CheckTerminalProjectionForTest calls the real read-only terminal proof in
-// the original Store's Turn transaction, but never performs a terminal CAS.
-// It is test-only and is not linked into any production binary.
-func CheckTerminalProjectionForTest(
-	ctx context.Context, store *Store, turnID, invocationID string,
-) error {
-	if store == nil {
-		return harness.ErrInvalidRequest
-	}
-	return store.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := lockAdmissionTurn(tx, turnID); err != nil {
-			return err
-		}
-		return checkTerminalProjectionTx(ctx, tx, turnID, invocationID)
-	})
 }

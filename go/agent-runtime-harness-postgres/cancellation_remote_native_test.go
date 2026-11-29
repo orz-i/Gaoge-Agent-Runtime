@@ -12,12 +12,15 @@ import (
 	"time"
 
 	harness "github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-harness"
+	nativesqlite "github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-sqlite"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/agent"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/handoff"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
+	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/runrelation"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/tools"
 )
 
+var errRemotePhaseCut = errors.New("interrupted original operation or product projection")
 var errProtocolUnknown = errors.New("original protocol operation outcome unknown")
 var protocolKey = []byte("original-test-protocol-key-32-bytes")
 
@@ -33,12 +36,12 @@ func (remoteGenerationPolicy) PrepareDelegation(_ context.Context, _ tools.Execu
 }
 
 type nativeRemoteState struct {
-	Owner    string
-	Task     string
-	CancelID string
-	Returned bool
-	Receipt  string
-	Proof    string
+	Owner    string `json:"owner"`
+	Task     string `json:"task"`
+	CancelID string `json:"cancelID"`
+	Returned bool   `json:"returned"`
+	Receipt  string `json:"receipt"`
+	Proof    string `json:"proof"`
 }
 
 // The fixture models a protocol's native durable admission and original receipt,
@@ -90,17 +93,27 @@ func (p *protocolRemote) encode(s kernel.Snapshot, state nativeRemoteState, revi
 	return raw
 }
 func (p *protocolRemote) apply(ctx context.Context, s kernel.Snapshot, state nativeRemoteState, status kernel.RunStatus, event string) (kernel.Snapshot, error) {
-	return p.runtime.Apply(ctx, s.Run.ID, s.Run.Revision, kernel.Mutation{Status: status,
-		State: p.encode(s, state, s.Run.Revision+1, status), Events: []kernel.EventDraft{{Type: event}}})
+	return handoff.CommitRemoteEffect(ctx, p.runtime, s, kernel.Mutation{Status: status,
+		State: p.encode(s, state, s.Run.Revision+1, status), Events: []kernel.EventDraft{{Type: event}}}, protocolKey, "test.native.remote", nil)
 }
 func (p *protocolRemote) StartRun(ctx context.Context, q agent.StartRequest) (kernel.Snapshot, error) {
 	if !agent.SupportsRemoteGoalOnly(q) {
 		return kernel.Snapshot{}, handoff.ErrChildRunUnverified
 	}
 	p.request = q
-	s := kernel.Snapshot{Run: kernel.Run{ID: q.ID, Kind: handoff.RemoteAgentRunKind, Actor: q.Actor, Thread: q.Thread, RequestID: q.RequestID, Goal: q.Goal, Status: kernel.RunStatusRunning, Revision: 1}}
-	return p.runtime.Create(ctx, kernel.CreateRequest{ID: q.ID, Kind: s.Run.Kind, Actor: q.Actor, Thread: q.Thread, RequestID: q.RequestID, Goal: q.Goal,
-		State: p.encode(s, nativeRemoteState{Owner: p.owner, Task: q.ID}, 1, kernel.RunStatusRunning)})
+	s := kernel.Snapshot{Run: kernel.Run{ID: q.ID, Kind: handoff.RemoteAgentRunKind, Actor: q.Actor, Thread: q.Thread, RequestID: q.RequestID, Goal: q.Goal, LogicalParentRunID: q.LogicalParentRunID, Status: kernel.RunStatusRunning, Revision: 1}}
+	state := nativeRemoteState{Owner: p.owner, Task: q.ID}
+	s, err := p.runtime.Create(ctx, kernel.CreateRequest{ID: q.ID, Kind: s.Run.Kind, Actor: q.Actor, Thread: q.Thread, RequestID: q.RequestID,
+		Goal: q.Goal, LogicalParentRunID: q.LogicalParentRunID, State: p.encode(s, state, 1, kernel.RunStatusRunning)})
+	if err != nil {
+		return s, err
+	}
+	input, err := json.Marshal(q)
+	if err != nil {
+		return s, err
+	}
+	mutation := kernel.Mutation{Status: kernel.RunStatusRunning, State: p.encode(s, state, 2, kernel.RunStatusRunning)}
+	return handoff.CommitRemoteEffect(ctx, p.runtime, s, mutation, protocolKey, "test.native.remote", input)
 }
 func (p *protocolRemote) LoadRun(ctx context.Context, id string) (kernel.Snapshot, error) {
 	s, err := p.runtime.Load(ctx, id)
@@ -172,9 +185,12 @@ type remoteProtocolStore struct {
 	claimReady, claimProceed chan struct{}
 	claimOnce                sync.Once
 	reopen                   func() kernel.Store
+	relations                *runrelation.Registry
 }
 
 func (s *remoteProtocolStore) setGenerationReopen(reopen func() kernel.Store) { s.reopen = reopen }
+
+func (s *remoteProtocolStore) setGenerationRelations(r *runrelation.Registry) { s.relations = r }
 
 func (*remoteProtocolStore) hostProtocolFixture() bool { return true }
 func (s *remoteProtocolStore) generationRemote(rt *kernel.Runtime) handoff.ChildRunnerResolver {
@@ -211,20 +227,25 @@ func (s *remoteProtocolKernel) Commit(ctx context.Context, id string, revision u
 	if cut {
 		p.hit = true
 		if strings.HasSuffix(p.phase, "before") {
-			return kernel.Snapshot{}, false, errCancellationPhaseCut
+			return kernel.Snapshot{}, false, errRemotePhaseCut
 		}
 	}
 	out, changed, err := s.generationKernelPorts.Commit(ctx, id, revision, m, a)
 	if cut && err == nil {
-		return kernel.Snapshot{}, changed, errCancellationPhaseCut
+		return kernel.Snapshot{}, changed, errRemotePhaseCut
 	}
 	return out, changed, err
 }
 
 type remoteFixture struct {
-	protocolFixture
-	remote *protocolRemote
-	cut    *remoteProtocolStore
+	r       *harness.Runner
+	store   generationStore
+	runtime *kernel.Runtime
+	agent   *agent.Runner
+	started harness.Snapshot
+	child   harness.Invocation
+	remote  *protocolRemote
+	cut     *remoteProtocolStore
 }
 
 func newRemoteFixture(t *testing.T, backend string) remoteFixture {
@@ -236,12 +257,11 @@ func newRemoteFixture(t *testing.T, backend string) remoteFixture {
 	if err != nil || len(started.Subtasks) != 1 {
 		t.Fatalf("remote fixture: %+v %v", started.Turn, err)
 	}
-	root, _ := harness.TopLevelInvocation(started)
 	child, err := s.GetInvocationByExecutionRefID(t.Context(), started.Subtasks[0].RunID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return remoteFixture{protocolFixture: protocolFixture{r: r, store: s, runtime: rt, agent: a, started: started, root: root, child: child}, remote: p, cut: cut}
+	return remoteFixture{r: r, store: s, runtime: rt, agent: a, started: started, child: child, remote: p, cut: cut}
 }
 func (f remoteFixture) controller(t *testing.T) *harness.Runner {
 	t.Helper()
@@ -249,7 +269,7 @@ func (f remoteFixture) controller(t *testing.T) *harness.Runner {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r, err := harness.NewRunner(harness.Dependencies{Runtime: f.runtime, Agent: f.agent, Store: f.store, Handoffs: c})
+	r, err := harness.NewRunner(harness.Dependencies{Runtime: f.runtime, Agent: f.agent, Store: f.store, Handoffs: c, Relations: f.cut.relations})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -271,10 +291,9 @@ func (f remoteFixture) cancel(t *testing.T, r *harness.Runner, entry string) err
 }
 func (f remoteFixture) assertNoHostAuthority(t *testing.T) {
 	t.Helper()
-	for _, item := range protocolItems(t, f.store, f.started.Turn.ID) {
-		if item.ParentItemID == harness.CancellationFenceParentItemID || item.ParentItemID == "harness.cancel.effect" {
-			t.Fatalf("protocol elected Host cancellation authority: %+v", item)
-		}
+	items, err := f.store.ListItems(t.Context(), f.started.Turn.ID, 0, 500)
+	if err != nil || hasLegacyCancellationItem(items) {
+		t.Fatalf("remote operation elected Host authority: %v", err)
 	}
 }
 
@@ -333,10 +352,10 @@ func TestCancellationProtocolKernelTerminalDoesNotSignRemoteReceipt(t *testing.T
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err = f.runtime.Cancel(t.Context(), s.Run.ID, s.Run.Revision, "bare local terminal"); err != nil {
+			if _, err = f.runtime.Cancel(t.Context(), s.Run.ID, s.Run.Revision, "bare local terminal"); !errors.Is(err, kernel.ErrEffectPending) {
 				t.Fatal(err)
 			}
-			if err = f.cancel(t, f.controller(t), "invocation"); err == nil {
+			if err = f.cancel(t, f.controller(t), "invocation"); !errors.Is(err, harness.ErrCancellationOutcomeUnknown) {
 				t.Fatal("bare Kernel terminal forged a protocol receipt")
 			}
 			if f.remote.calls.Load() != 1 {
@@ -376,7 +395,7 @@ func TestCancellationProtocolOriginalOwnerReconcilesWithoutRedispatch(t *testing
 			if err != nil {
 				t.Fatal(err)
 			}
-			foreignHost, err := harness.NewRunner(harness.Dependencies{Runtime: f.runtime, Agent: f.agent, Store: f.store, Handoffs: route})
+			foreignHost, err := harness.NewRunner(harness.Dependencies{Runtime: f.runtime, Agent: f.agent, Store: f.store, Handoffs: route, Relations: f.cut.relations})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -399,6 +418,10 @@ func TestCancellationProtocolOriginalOwnerReconcilesWithoutRedispatch(t *testing
 			if err != nil || s.Run.Status != kernel.RunStatusCancelled || state.Receipt != s.Run.ID+":cancel:1" || f.remote.calls.Load() != 1 {
 				t.Fatalf("original receipt lost or replayed: %+v %v", state, err)
 			}
+			effect, err := f.runtime.LoadEffect(t.Context(), "remote:"+s.Run.ID)
+			if err != nil || effect.Kind != "remote" || effect.Phase != kernel.EffectConsumed || !json.Valid(effect.Outcome) {
+				t.Fatalf("signed receipt did not close the original operation: %+v %v", effect, err)
+			}
 			f.assertNoHostAuthority(t)
 		})
 	}
@@ -412,7 +435,7 @@ func TestCancellationProtocolNativeDurableCutRecovery(t *testing.T) {
 					f := newRemoteFixture(t, backend)
 					f.cut.phase = phase
 					f.remote.known.Store(true)
-					if err := f.cancel(t, f.r, entry); !errors.Is(err, errCancellationPhaseCut) || !f.cut.hit {
+					if err := f.cancel(t, f.r, entry); (phase != "receipt-ack-loss" && !errors.Is(err, errRemotePhaseCut) || phase == "receipt-ack-loss" && err != nil) || !f.cut.hit {
 						t.Fatalf("native cut not reached: hit=%t %v", f.cut.hit, err)
 					}
 					unknown := phase == "admission-ack-loss" || phase == "return-before"
@@ -496,8 +519,8 @@ func TestCancellationProtocolTerminalCompetesWithNativeAdmission(t *testing.T) {
 				t.Fatal(err)
 			}
 			close(f.cut.claimProceed)
-			if err = <-done; !errors.Is(err, harness.ErrCancellationOutcomeUnknown) {
-				t.Fatal(err)
+			if err = <-done; err != nil {
+				t.Fatalf("delayed cancel did not observe original signed terminal receipt: %v", err)
 			}
 			if f.remote.calls.Load() != 0 {
 				t.Fatal("delayed native admission entered after original terminal receipt")
@@ -551,13 +574,18 @@ func TestCancellationProtocolSQLiteReopenKeepsOriginalOperation(t *testing.T) {
 			f := newRemoteFixture(t, "native-sqlite")
 			f.cut.phase = phase
 			f.remote.known.Store(true)
-			if err := f.cancel(t, f.r, "invocation"); !errors.Is(err, errCancellationPhaseCut) || !f.cut.hit {
+			if err := f.cancel(t, f.r, "invocation"); (phase != "receipt-ack-loss" && !errors.Is(err, errRemotePhaseCut) || phase == "receipt-ack-loss" && err != nil) || !f.cut.hit {
 				t.Fatalf("native cut not reached: %v", err)
 			}
 			if f.cut.reopen == nil {
 				t.Fatal("missing real SQLite reopen")
 			}
-			rt, err := kernel.New(kernel.Dependencies{Store: f.cut.reopen()})
+			fresh := f.cut.reopen().(*nativesqlite.Store)
+			rt, err := kernel.New(kernel.Dependencies{Store: fresh})
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.cut.relations, err = runrelation.New(nativesqlite.NewRunRelationStore(fresh), nil)
 			if err != nil {
 				t.Fatal(err)
 			}

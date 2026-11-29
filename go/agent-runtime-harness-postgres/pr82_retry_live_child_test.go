@@ -15,10 +15,7 @@ import (
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-harness/conformance"
 )
 
-// A settled physical Start receipt must never be mistaken for child terminal
-// completion. Exercise the same cross-connection CAS behavior through Memory,
-// SQLite and actual PostgreSQL stores, including accepted-but-dispatched
-// Handoff/native children whose projection was interrupted.
+// A child product projection is insufficient authority to rotate its live root.
 func TestPR82RetryRefusesUnresolvedNativeAndRemoteChildrenAcrossStores(t *testing.T) {
 	for name, create := range rootInvocationStores() {
 		t.Run(name, func(t *testing.T) {
@@ -46,18 +43,15 @@ func TestRealPostgresPR82RetryRefusesUnresolvedNativeAndRemoteChildren(t *testin
 func assertRetryChildExecutionFenceScenarios(t *testing.T, store harness.Store, prefix string) {
 	t.Helper()
 	scenarios := []struct {
-		name    string
-		status  harness.InvocationStatus
-		receipt string
+		name   string
+		status harness.InvocationStatus
+		remote bool
 	}{
-		{"native-running", harness.InvocationRunning, "physical_dispatch_returned"},
-		{"native-waiting", harness.InvocationWaitingInput, "physical_dispatch_returned"},
-		{"native-paused", harness.InvocationPausedBudget, "physical_dispatch_returned"},
-		{"accepted-native-start", harness.InvocationAccepted, "physical_dispatch_returned"},
-		{"accepted-remote-handoff", harness.InvocationAccepted, "handoff_start_returned"},
-		{"accepted-unknown-outcome", harness.InvocationAccepted, "none"},
-		{"accepted-never-dispatched", harness.InvocationAccepted, ""},
-		{"accepted-definitive-no-effect", harness.InvocationAccepted, "physical_dispatch_rejected"},
+		{"native-running", harness.InvocationRunning, false},
+		{"native-waiting", harness.InvocationWaitingInput, false},
+		{"native-paused", harness.InvocationPausedBudget, false},
+		{"accepted-native", harness.InvocationAccepted, false},
+		{"accepted-remote", harness.InvocationAccepted, true},
 	}
 	for _, scenario := range scenarios {
 		t.Run(scenario.name, func(t *testing.T) {
@@ -90,51 +84,12 @@ func assertRetryChildExecutionFenceScenarios(t *testing.T, store harness.Store, 
 				Status: scenario.status, Attempt: 1, Revision: 1,
 				OutputRefs: []harness.HostRef{}, CreatedAt: now, UpdatedAt: now,
 			}
-			external := strings.HasPrefix(scenario.name, "accepted-") && scenario.name != "accepted-native-start"
+			external := scenario.remote
 			if external {
 				child = conformance.ExternalHandoffInvocation(t, store, root, turnID)
 			} else if _, _, err := store.CreateInvocation(ctx, child); err != nil {
 				t.Fatal(err)
 			}
-			if scenario.receipt != "" {
-				grantID := "grant-" + turnID
-				phase := "start"
-				if external {
-					// A remote Handoff grant has its own original physical
-					// phase; it cannot be closed by a generic Start receipt.
-					phase = "handoff-start"
-				}
-				grant := harness.Item{
-					ID: grantID, TurnID: turnID, InvocationID: child.ID, RunID: child.ExecutionRefID,
-					Kind: harness.ItemDiagnostic, Status: harness.ItemStarted,
-					ParentItemID: harness.ExecutionDispatchParentItemID,
-					Payload:      json.RawMessage(`{"phase":"` + phase + `","physicalRunID":"` + child.ExecutionRefID + `"}`),
-					CreatedAt:    now, UpdatedAt: now,
-				}
-				_, fresh, err := store.AppendItem(ctx, grant)
-				if !external {
-					if !errors.Is(err, harness.ErrConflict) || fresh {
-						t.Fatalf("retired native child grant: fresh=%v err=%v", fresh, err)
-					}
-				} else if err != nil || !fresh {
-					t.Fatalf("external child grant: fresh=%v err=%v", fresh, err)
-				}
-				if external && scenario.receipt != "none" {
-					receipt, err := json.Marshal(map[string]string{"boundary": scenario.receipt})
-					if err != nil {
-						t.Fatal(err)
-					}
-					if _, _, err := store.AppendItem(ctx, harness.Item{
-						ID: sqlProofFactID("hdispatchdone", "grant-"+turnID), TurnID: turnID, InvocationID: child.ID, RunID: child.ExecutionRefID,
-						Kind: harness.ItemDiagnostic, Status: harness.ItemCompleted,
-						ParentItemID: grantID, Payload: receipt, CreatedAt: now, UpdatedAt: now,
-					}); err != nil {
-						t.Fatal(err)
-					}
-				}
-			}
-			// Retired root no-effect authority is gone. Positive native child
-			// cleanup/retry is TestRetriedRootCancellationCleansItsDeferredChildren.
 			root.Status = harness.InvocationFailed
 			if _, err := store.UpdateInvocation(ctx, root, root.Revision); !errors.Is(err, harness.ErrConflict) {
 				t.Fatalf("child dispatch fact granted parent terminal authority: %v", err)
@@ -142,11 +97,11 @@ func assertRetryChildExecutionFenceScenarios(t *testing.T, store harness.Store, 
 			turn.Status = harness.TurnFailed
 			// All cases here deliberately retain a nonterminal child:
 			// Running, WaitingInput, PausedBudget or Accepted. A root
-			// with a valid no-effect response cannot terminalize its Turn
+			// with a nonterminal child cannot terminalize its Turn
 			// until the child's own original lifecycle is finished.
 			if _, err := store.UpdateTurn(ctx, turn, turn.Revision); !errors.Is(err, harness.ErrConflict) {
-				t.Fatalf("live child was hidden by no-effect root: child=%s outcome=%s err=%v",
-					scenario.status, scenario.receipt, err)
+				t.Fatalf("live child was hidden by an unverified root projection: child=%s err=%v",
+					scenario.status, err)
 			}
 			_, err := store.RetryInvocation(ctx, root.ID, root.Revision, "r2-"+turnID, now.Add(time.Second))
 			if !errors.Is(err, harness.ErrConflict) {
