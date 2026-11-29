@@ -157,7 +157,7 @@ func TestACPHostFailsClosedOnUnsupportedMethodsBeforeHost(t *testing.T) {
 	if !errors.Is(err, ErrInvalidBinding) {
 		t.Fatalf("relative cwd accepted %v", err)
 	}
-	_, err = host.NewSession(ctx, wire.NewSessionRequest{Cwd: "/workspace", McpServers: []wire.McpServer{{}}})
+	_, err = host.NewSession(ctx, wire.NewSessionRequest{Cwd: t.TempDir(), McpServers: []wire.McpServer{{}}})
 	if !errors.Is(err, ErrInvalidBinding) {
 		t.Fatalf("unbound MCP accepted %v", err)
 	}

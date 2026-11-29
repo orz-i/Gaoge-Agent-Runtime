@@ -102,7 +102,7 @@ func fixture(t *testing.T, f *fakeClient) (*kernel.Runtime, *ShadowRunner) {
 		t.Fatal(err)
 	}
 	runner, err := NewShadowRunner(ShadowDependencies{Runtime: rt, AttestationKey: []byte(strings.Repeat("K", 32)), Binding: Binding{
-		TargetID: "remote", Revision: "r1", Cwd: "/workspace", Client: f,
+		TargetID: "remote", Revision: "r1", Cwd: t.TempDir(), Client: f,
 	}})
 	if err != nil {
 		t.Fatal(err)
@@ -310,7 +310,7 @@ func TestACPCancelBeatsPromptAdmissionWithoutLatePhysicalSend(t *testing.T) {
 		t.Fatal(err)
 	}
 	runner, err := NewShadowRunner(ShadowDependencies{Runtime: rt, AttestationKey: []byte(strings.Repeat("K", 32)), Binding: Binding{
-		TargetID: "remote", Revision: "r1", Cwd: "/workspace", Client: fake,
+		TargetID: "remote", Revision: "r1", Cwd: t.TempDir(), Client: fake,
 	}})
 	if err != nil {
 		t.Fatal(err)

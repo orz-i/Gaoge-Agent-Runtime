@@ -3,8 +3,6 @@ package acp
 import (
 	"context"
 	"errors"
-	"os/exec"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -35,7 +33,7 @@ func TestPR151CancelBeforeOriginalCreateAck(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	runner, err := NewShadowRunner(ShadowDependencies{Runtime: rt, AttestationKey: []byte(strings.Repeat("K", 32)), Binding: Binding{TargetID: "remote", Revision: "r1", Cwd: "/workspace", Client: f}})
+	runner, err := NewShadowRunner(ShadowDependencies{Runtime: rt, AttestationKey: []byte(strings.Repeat("K", 32)), Binding: Binding{TargetID: "remote", Revision: "r1", Cwd: t.TempDir(), Client: f}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -78,7 +76,7 @@ func TestPR151CallerCancelledBeforeCreateAck(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(t.Context())
-	runner, err := NewShadowRunner(ShadowDependencies{Runtime: rt, AttestationKey: []byte(strings.Repeat("K", 32)), Binding: Binding{TargetID: "remote", Revision: "r1", Cwd: "/workspace", Client: f}})
+	runner, err := NewShadowRunner(ShadowDependencies{Runtime: rt, AttestationKey: []byte(strings.Repeat("K", 32)), Binding: Binding{TargetID: "remote", Revision: "r1", Cwd: t.TempDir(), Client: f}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -124,11 +122,7 @@ func (c *independentRealACPClient) CancelSession(ctx context.Context, runID, ses
 }
 func (c *independentRealACPClient) AbandonRun(id string) { c.inner.AbandonRun(id) }
 func TestPR151RealStdioACPFirstSessionAfterCancel(t *testing.T) {
-	binary := filepath.Join(t.TempDir(), "sdkagent")
-	out, err := exec.CommandContext(t.Context(), "go", "build", "-o", binary, "./testdata/sdkagent").CombinedOutput()
-	if err != nil {
-		t.Fatalf("build peer: %v %s", err, out)
-	}
+	binary := buildACPTestPeer(t, "./testdata/sdkagent")
 	cwd := t.TempDir()
 	std, err := NewStdioClient(StdioConfig{Cwd: cwd, Command: stdio.Command{Executable: binary}})
 	if err != nil {
@@ -196,7 +190,7 @@ func TestPR151ACPDelayedFirstDispatchClaimCannotOutliveCancel(t *testing.T) {
 	}
 	runner, err := NewShadowRunner(ShadowDependencies{
 		Runtime: rt, AttestationKey: []byte(strings.Repeat("K", 32)),
-		Binding: Binding{TargetID: "remote", Revision: "r1", Cwd: "/workspace", Client: f},
+		Binding: Binding{TargetID: "remote", Revision: "r1", Cwd: t.TempDir(), Client: f},
 	})
 	if err != nil {
 		t.Fatal(err)

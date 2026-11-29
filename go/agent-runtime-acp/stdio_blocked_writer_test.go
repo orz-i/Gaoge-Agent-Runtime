@@ -3,8 +3,6 @@ package acp
 import (
 	"context"
 	"errors"
-	"os/exec"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -16,11 +14,7 @@ import (
 // but valid Prompt can then block on the kernel pipe before the frame completes.
 // Protective Cancel and AbandonRun must not wait for that peer to drain it.
 func TestACPBlockedWriterCancelAndAbandonHonorDeadlines(t *testing.T) {
-	binary := filepath.Join(t.TempDir(), "blocked-agent")
-	build := exec.CommandContext(t.Context(), "go", "build", "-o", binary, "./testdata/blockedagent")
-	if output, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build blocked ACP peer: %v: %s", err, output)
-	}
+	binary := buildACPTestPeer(t, "./testdata/blockedagent")
 	cwd := t.TempDir()
 	client, err := NewStdioClient(StdioConfig{Cwd: cwd, Command: stdio.Command{Executable: binary}})
 	if err != nil {

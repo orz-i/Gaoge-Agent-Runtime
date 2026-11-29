@@ -4,9 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
@@ -16,13 +16,21 @@ import (
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/memory"
 )
 
-func TestACPStdioSDKV1ExternalAgentAndSessionBinding(t *testing.T) {
-	binary := filepath.Join(t.TempDir(), "sdkagent")
-	build := exec.CommandContext(t.Context(), "go", "build", "-o", binary, "./testdata/sdkagent")
-	build.Env = os.Environ()
-	if output, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build ACP sdk peer: %v %s", err, output)
+func buildACPTestPeer(t *testing.T, pkg string) string {
+	t.Helper()
+	name := filepath.Base(pkg)
+	if runtime.GOOS == "windows" {
+		name += ".exe"
 	}
+	binary := filepath.Join(t.TempDir(), name)
+	if output, err := exec.CommandContext(t.Context(), "go", "build", "-o", binary, pkg).CombinedOutput(); err != nil {
+		t.Fatalf("build ACP peer: %v: %s", err, output)
+	}
+	return binary
+}
+
+func TestACPStdioSDKV1ExternalAgentAndSessionBinding(t *testing.T) {
+	binary := buildACPTestPeer(t, "./testdata/sdkagent")
 	cwd := t.TempDir()
 	client, err := NewStdioClient(StdioConfig{Cwd: cwd, Command: stdio.Command{Executable: binary}})
 	if err != nil {

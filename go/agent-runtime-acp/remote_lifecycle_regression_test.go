@@ -4,8 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"os/exec"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -21,8 +19,9 @@ import (
 func TestPR151ACPRevisionSubstitution(t *testing.T) {
 	f := &fakeClient{}
 	rt, _ := fixture(t, f)
+	cwd := t.TempDir()
 	p, err := NewPlugin(PluginDependencies{Runtime: rt, AttestationKey: []byte(strings.Repeat("K", 32)), Bindings: BindingResolverFunc(func(_ context.Context, target, revision string) (Binding, error) {
-		return Binding{TargetID: target, Revision: revision, Cwd: "/workspace", Client: f}, nil
+		return Binding{TargetID: target, Revision: revision, Cwd: cwd, Client: f}, nil
 	})})
 	if err != nil {
 		t.Fatal(err)
@@ -89,7 +88,7 @@ func TestPR151ACPCancelBeforePhysicalPrompt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	runner, err := NewShadowRunner(ShadowDependencies{Runtime: rt, AttestationKey: []byte(strings.Repeat("K", 32)), Binding: Binding{TargetID: "remote", Revision: "r1", Cwd: "/workspace", Client: f}})
+	runner, err := NewShadowRunner(ShadowDependencies{Runtime: rt, AttestationKey: []byte(strings.Repeat("K", 32)), Binding: Binding{TargetID: "remote", Revision: "r1", Cwd: t.TempDir(), Client: f}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -120,11 +119,7 @@ func TestPR151ACPCancelBeforePhysicalPrompt(t *testing.T) {
 }
 
 func TestPR151ACPRealStdioLatePromptAfterCancel(t *testing.T) {
-	binary := filepath.Join(t.TempDir(), "sdkagent")
-	build := exec.CommandContext(t.Context(), "go", "build", "-o", binary, "./testdata/sdkagent")
-	if output, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build real SDK peer: %v %s", err, output)
-	}
+	binary := buildACPTestPeer(t, "./testdata/sdkagent")
 	cwd := t.TempDir()
 	client, err := NewStdioClient(StdioConfig{Cwd: cwd, Command: stdio.Command{Executable: binary}})
 	if err != nil {
@@ -181,11 +176,7 @@ func TestPR151ACPRealStdioLatePromptAfterCancel(t *testing.T) {
 
 func TestPR151ACPEnvironmentRequiresExplicitGrant(t *testing.T) {
 	t.Setenv("GAOGE_PR151_SYNTHETIC_SECRET", "host-only-audit-marker")
-	binary := filepath.Join(t.TempDir(), "sdkagent")
-	build := exec.CommandContext(t.Context(), "go", "build", "-o", binary, "./testdata/sdkagent")
-	if output, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build test peer: %v %s", err, output)
-	}
+	binary := buildACPTestPeer(t, "./testdata/sdkagent")
 	cwd := t.TempDir()
 	for _, tc := range []struct {
 		name       string
@@ -219,10 +210,7 @@ func TestPR151ACPEnvironmentRequiresExplicitGrant(t *testing.T) {
 }
 
 func TestPR151ACPStdioCancelRevokesUnsentPrompt(t *testing.T) {
-	binary := filepath.Join(t.TempDir(), "sdkagent")
-	if output, err := exec.CommandContext(t.Context(), "go", "build", "-o", binary, "./testdata/sdkagent").CombinedOutput(); err != nil {
-		t.Fatalf("build ACP SDK peer: %v %s", err, output)
-	}
+	binary := buildACPTestPeer(t, "./testdata/sdkagent")
 	cwd := t.TempDir()
 	client, err := NewStdioClient(StdioConfig{Cwd: cwd, Command: stdio.Command{Executable: binary}})
 	if err != nil {

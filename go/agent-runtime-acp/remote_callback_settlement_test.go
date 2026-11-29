@@ -47,7 +47,7 @@ func TestPR151ACPCancelCtxRetainsPhysicalReturn(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	client := &auditCancelCtxACPClient{fakeClient: fake, cancel: cancel}
-	runner, err := NewShadowRunner(ShadowDependencies{Runtime: rt, AttestationKey: []byte(strings.Repeat("K", 32)), Binding: Binding{TargetID: "remote", Revision: "r1", Cwd: "/workspace", Client: client}})
+	runner, err := NewShadowRunner(ShadowDependencies{Runtime: rt, AttestationKey: []byte(strings.Repeat("K", 32)), Binding: Binding{TargetID: "remote", Revision: "r1", Cwd: t.TempDir(), Client: client}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -104,7 +104,7 @@ func TestPR151ACPPromptReturnedOnCallerCancellation(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	client := &auditCancelAfterPromptACP{fakeClient: &fakeClient{}, cancel: cancel}
-	runner, err := NewShadowRunner(ShadowDependencies{Runtime: rt, AttestationKey: []byte(strings.Repeat("K", 32)), Binding: Binding{TargetID: "remote", Revision: "r1", Cwd: "/workspace", Client: client}})
+	runner, err := NewShadowRunner(ShadowDependencies{Runtime: rt, AttestationKey: []byte(strings.Repeat("K", 32)), Binding: Binding{TargetID: "remote", Revision: "r1", Cwd: t.TempDir(), Client: client}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -149,7 +149,7 @@ func TestPR151ACPOpenSessionReturnProofWithoutLatePrompt(t *testing.T) {
 	client := &auditCancelAfterOpenACP{fakeClient: &fakeClient{}, cancel: cancel}
 	runner, err := NewShadowRunner(ShadowDependencies{
 		Runtime: rt, AttestationKey: []byte(strings.Repeat("K", 32)),
-		Binding: Binding{TargetID: "remote", Revision: "r1", Cwd: "/workspace", Client: client},
+		Binding: Binding{TargetID: "remote", Revision: "r1", Cwd: t.TempDir(), Client: client},
 	})
 	if err != nil {
 		t.Fatal(err)
