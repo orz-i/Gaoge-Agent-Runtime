@@ -1,6 +1,6 @@
 # Durable external Tool waits
 
-Introduced in 0.1.0-beta.20; adopt the coordinated 0.1.0-beta.22 cohort with feature-neutral HTTP projection. See [upgrade notes](releases/v0.1.0-beta.22.md).
+Introduced in 0.1.0-beta.20. The PR #164 Agent-centric contract uses the coordinated beta.24 cohort and Agent-aware HTTP projection. See [breaking changes](breaking-changes.md#pr-164-agent-centric-runtime).
 
 An executor may return an ExecutionResult with a pending receipt and PendingExecution. Omitted Pending and scheduled preserve the existing delayed retry behavior. external_result suspends the call until a trusted host reports that its durable receipt is available. child_terminal suspends the parent until its owned child reaches a terminal state.
 
@@ -25,19 +25,18 @@ Wait generations are independent of Run revisions. Deadline and readiness delive
 
 Use the SDK transition outbox, continuation dispatcher and first-party Agent resumer. ResumeToolWait supplies generation validation. If a host wraps the Agent resumer, its wrapper must preserve the ToolWaitResumer contract. Child-terminal deliveries resolve the current parent revision; relation reconciliation can reproject a child fact consumed before its parent committed waiting.
 
-Harness local SDK Agent delegation and SDK feature capabilities use child-terminal waits. Custom/remote delegation retains its existing observation mechanism. Team refreshes with unchanged child state do not persist another revision. Code running under a custom child feature must provide an explicit durable terminal contract before its owner can stop observing it.
+Harness local Agent delegation uses child-terminal waits. Remote delegation retains its own protocol observation and original terminal evidence; the local Runtime does not infer a remote result.
 
 Run lifecycle remains running during external/child waiting. PendingToolView / HTTP pendingTool expose only kind, callID, toolKey, deadline and readiness. Internal operation correlation, digest, signal cache and opaque waiting representation are not public HTTP fields.
 
-The HTTP core does not interpret Agent-owned state. At explicit composition,
-set `runtimehttp.Dependencies.PendingToolProjector` to `agenthttp.PendingTool`.
-The shared Run endpoint invokes that feature projector only after object
-authorization; the Agent start endpoint supplies it through its own adapter.
-The core `SnapshotResponse` utility keeps its generic behavior. Hosts use the
-typed SDK view through the adapter rather than parsing private `Run.State`.
+The HTTP adapter is Agent-aware: authorized Run reads and cancellation, and
+the Agent start endpoint, use `runtimehttp.SnapshotResponse`. For Agent Runs
+it reads the bounded public `agent.ViewState` and projects `pendingTool`.
+No separate pending-tool projector registration is required. Hosts use the
+typed SDK query/view rather than parsing private `Run.State`.
 
 ## Verification and adoption
 
 The implementation is covered by Agent, Continuation, Harness, HTTP, PostgreSQL-adapter and Redis-queue fixtures, including deterministic 60-second waits, duplicate signals, cancellation/deadline, revision changes, commit crashes and parent/child recovery.
 
-Real service tests require TEST_POSTGRES_DSN (a PostgreSQL URL) / TEST_REDIS_ADDR; an absent variable skips those tests. The integration gate verifies PostgreSQL wait/outbox recovery, Redis queue/client reconstruction and `TestRealPostgresRedisNativeEarlySignalProviderRecovery`: a test host retains the early delivery, survives a simulated host restart after CAS/before ACK, NACKs an unverified result and ACKs the recovered result without Tool replay. This uses a **test-owned file** as the host notification source and provider journal. It does not prove a production host endpoint, authorization, power-loss durability of that source, Redis persistence configuration, or an external Provider implementation. Adapter fixture success alone does not establish a live service pass. Keep module tags, the GitHub TypeScript archive and the consumer pin in the same release cohort. After persisting typed waits, use a forward upgrade rather than resuming that state with an older SDK.
+Real service tests require TEST_POSTGRES_DSN (a PostgreSQL URL) / TEST_REDIS_ADDR; an absent variable skips those tests. The current real-engine fixtures include `TestRealPostgresExternalWaitRecoveryAndOutboxGeneration`, `TestRealPostgresNativeExternalSignalAndVerifiedReceipt` and `TestRealRedisContinuationWaitGenerationSurvivesQueueReconstruction`; the Agent fixtures cover early signals, duplicate delivery and lost acknowledgement. These verify the SDK and test-owned receipt sources, not the durability of a particular production Host notification source or external Provider. Adapter fixture success alone does not establish a live service pass. Keep module tags, the GitHub TypeScript archive and the consumer pin in the same release cohort. After persisting typed waits, use a forward upgrade rather than resuming that state with an older SDK.
