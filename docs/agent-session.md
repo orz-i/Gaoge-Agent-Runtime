@@ -367,7 +367,7 @@ Session constructors and their option types.
 
 | Previous caller | `OpenAgentSession` configuration |
 | --- | --- |
-| `OpenTextAgentSession` | Omit `LocalTools`. Supply `Context.ResolveWindow` and a positive `Config.MaxModelOutputTokens`. |
+| `OpenTextAgentSession` | Use `OpenAgentSession` without `LocalTools`. Supply `Context.ResolveWindow` and a positive `Config.AgentSpec.MaxModelOutputTokens`. |
 | `OpenToolAgentSession` | Pass selected Tools as `LocalTools` with their policies. Move `ResolveModelWindow` and `Counter` to `Context.ResolveWindow` and `Context.Counter`. Explicitly enable `ReadArtifacts` and `ExploreReads` when needed. |
 | Separate Tool inventory and selection | Supply paired `LocalTools`. The constructor derives `Config.ToolKeys` and `Config.ToolPolicies`. |
 | `AgentSessionOptions.Limits` | Move to `Session.Config.AgentSpec.Limits`; the same frozen selection configures native defaults and the root request. |
@@ -376,10 +376,10 @@ Session constructors and their option types.
 
 Use `Runner.OpenSession` for explicitly composed runners.
 
-### Actual Gaoge-Agent-Server caller (read-only audit)
+### Historical Gaoge-Agent-Server Session caller
 
-`/Users/mini/Coding/Gaoge-Agent-Server/internal/runtimehost/host.go:97–105`
-still calls the already-removed `OpenTextAgentSession(TextAgentSessionOptions)`
+Gaoge-Agent-Server `512d3bf` calls the retired
+`OpenTextAgentSession(TextAgentSessionOptions)` in `internal/runtimehost/host.go`
 and initializes promoted `ConfigSnapshot` fields directly. Replace that call
 with `OpenAgentSession(AgentSessionOptions)`, retaining Runtime, Store, the
 admission-bound model adapter, `RunExecution`, Session identity and transcript.
@@ -407,10 +407,11 @@ signatures are unchanged. This cut does not reintroduce legacy opt-in aliases.
 The read-only test audit covered `host_test.go` (physical identity, frozen history,
 read-only reopen, tenant isolation), `admission_integrity_test.go` (original
 admission integrity) and `http_integration_test.go` (HTTP/worker boundary).
-The downstream migration fixture is exercised in an isolated checkout against
-this module set using explicit test model bounds. Production deployment must
-supply the authorized model binding's actual window and output reservation;
-the original downstream working tree is unchanged.
+The historical consumer was exercised in an isolated checkout with explicit
+test model bounds. Production needs the authorized model binding's actual
+window and output reservation. The current Gaoge monorepo has additional
+migration work recorded in the
+[local cutover audit](audits/pr-164-local-cutover.md#actual-downstream-and-review).
 
 ## Verify locally
 
