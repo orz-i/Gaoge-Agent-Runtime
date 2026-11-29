@@ -120,6 +120,53 @@ func (s *nativeCommitFault) Commit(ctx context.Context, id string, rev uint64, m
 	return out, revoked, err
 }
 
+func TestNativeToolRetryExhaustionClosesOriginalEffect(t *testing.T) {
+	for _, backend := range []string{"memory", "sqlite", "postgres"} {
+		t.Run(backend, func(t *testing.T) {
+			store, reopen := nativeBackend(t, backend)
+			rt, err := kernel.New(kernel.Dependencies{Store: store})
+			if err != nil {
+				t.Fatal(err)
+			}
+			attempts := 0
+			reg, err := tools.NewRegistry([]tools.Registration{{
+				Definition: tools.Definition{Key: "retry", Name: "Retryable write", InputSchema: json.RawMessage(`{"type":"object"}`)},
+				Handler: tools.HandlerFunc(func(_ context.Context, request tools.ExecutionRequest) (tools.ExecutionResult, error) {
+					attempts++
+					return tools.RetryableNoEffectResult(request.Call.ID, tools.NewRetryableExecutionError(errors.New("verify prerequisite before write")))
+				}),
+			}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			client := nativeModel(func(context.Context, model.Request) (model.Response, error) {
+				return model.Response{ToolCalls: []tools.Call{{ID: "retry-call", ToolKey: "retry", Arguments: json.RawMessage(`{}`)}}}, nil
+			})
+			loop, err := agent.NewRunner(agent.Dependencies{Runtime: rt, Model: client, Catalog: reg, Executor: reg,
+				Execution: agent.ExecutionPolicy{Tool: agent.CallPolicy{MaxAttempts: 2, InitialBackoff: time.Millisecond}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			start := nativeRequest("retry-exhaustion")
+			start.ToolKeys = []string{"retry"}
+			_, err = loop.StartRun(t.Context(), start)
+			if !errors.Is(err, agent.ErrToolFailure) || attempts != 2 {
+				t.Fatalf("bounded attempts=%d err=%v", attempts, err)
+			}
+			store = reopen()
+			failed, err := store.Load(t.Context(), start.ID)
+			if err != nil || failed.Run.Status != kernel.RunStatusFailed || failed.Run.ErrorCode != "agent.tool_retry_exhausted" || failed.Run.Frontier != "" {
+				t.Fatalf("known exhausted retries left a pending Run: %+v %v", failed.Run, err)
+			}
+			effect, err := store.LoadEffect(t.Context(), "tool:retry-exhaustion:retry-call")
+			var outcome struct{ Result tools.ExecutionResult }
+			if err != nil || effect.Phase != kernel.EffectConsumed || json.Unmarshal(effect.Outcome, &outcome) != nil || outcome.Result.Receipt.Disposition != tools.ReceiptDispositionRejected {
+				t.Fatalf("original no-effect receipt missing: %+v %v", effect, err)
+			}
+		})
+	}
+}
+
 func TestNativeToolNoSendCanRequeue(t *testing.T) {
 	for _, backend := range []string{"memory", "sqlite", "postgres"} {
 		for _, lostACK := range []bool{false, true} {

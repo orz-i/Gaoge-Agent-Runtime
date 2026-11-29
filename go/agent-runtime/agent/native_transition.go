@@ -113,9 +113,9 @@ func (r *Runner) commitOperationTransition(ctx context.Context, s kernel.Snapsho
 			}
 			continue
 		}
-		if entry := after.toolReturn(id); entry != nil && entry.Outcome != nil {
+		if old.Phase == kernel.EffectRecorded {
 			e.Phase = kernel.EffectRecorded
-			e.Outcome, _ = json.Marshal(entry.Outcome)
+			e.Outcome = old.Outcome
 		}
 		pending := false
 		for _, c := range after.PendingCalls {

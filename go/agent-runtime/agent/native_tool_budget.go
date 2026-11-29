@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/budget"
@@ -113,21 +114,8 @@ func (r *Runner) executeNativeTool(ctx context.Context, source kernel.Snapshot, 
 		receiptErr = nil
 	}
 	terminal, pendingKind := qualifyToolReturn(result, receiptErr, q.Call.ID)
-	if plan == nil && receiptErr != nil {
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return snapshot, true, ctxErr
-		}
-		if !terminal && tools.ValidRetryableNoEffectReceipt(result, receiptErr, q.Call.ID) {
-			state.ToolDispatchID = ""
-			failed, err := r.fail(ctx, snapshot, state, "agent.tool_retry_exhausted", errors.Join(ErrToolFailure, receiptErr))
-			return failed, false, err
-		}
-		if !terminal {
-			return snapshot, true, errors.Join(ErrToolOutcomeUnknown, receiptErr)
-		}
-	}
 	if plan == nil && !terminal && pendingKind == "" {
-		return snapshot, true, errors.Join(ErrToolOutcomeUnknown, ErrToolReceiptMismatch, tools.ValidateExecutionResult(result))
+		return snapshot, true, errors.Join(ErrToolOutcomeUnknown, callErr, tools.ValidateExecutionResult(result))
 	}
 	// Only the already returned accounting proposal may be replanned; the
 	// original Handler is never called by this loop.
@@ -135,7 +123,7 @@ func (r *Runner) executeNativeTool(ctx context.Context, source kernel.Snapshot, 
 		var settlement *budget.LedgerMutation
 		var err error
 		if plan != nil {
-			settlement, err = a.planToolReturn(accounting, scope, q, result, receiptErr, terminal)
+			settlement, err = a.planToolReturn(accounting, scope, q, terminal)
 			if err != nil {
 				return snapshot, true, errors.Join(ErrToolOutcomeUnknown, callErr, err)
 			}
@@ -143,7 +131,11 @@ func (r *Runner) executeNativeTool(ctx context.Context, source kernel.Snapshot, 
 		next, yielded := snapshot, true
 		switch {
 		case terminal:
-			next, err = r.recordBudgetedToolReceipt(accounting, snapshot, state, q, result, receiptErr, settlement)
+			var original kernel.Effect
+			original, err = r.loadOriginalToolEffect(accounting, snapshot, state, q)
+			if err == nil {
+				next, err = r.recordOriginalToolReceipt(accounting, snapshot, state, q.Call, original, newToolOutcomeReceipt(result, receiptErr), settlement)
+			}
 		case pendingKind != "":
 			e.state, e.ledger = state, settlement
 			writeCtx := ctx
@@ -183,7 +175,7 @@ func (r *Runner) executeNativeTool(ctx context.Context, source kernel.Snapshot, 
 			}
 			return consumed, done, err
 		}
-		if terminal || pendingKind != "" {
+		if pendingKind != "" {
 			return next, yielded, nil
 		}
 		return next, true, errors.Join(ErrToolOutcomeUnknown, callErr)
@@ -191,10 +183,8 @@ func (r *Runner) executeNativeTool(ctx context.Context, source kernel.Snapshot, 
 	return snapshot, true, errors.Join(ErrToolOutcomeUnknown, budget.ErrLedgerConflict)
 }
 
-// Both live completion and verified recovery settle the same original
-// reservation using the existing sealed Tool receipt representation.
-// Reconcile both terminal and verified no-effect returns against the
-// same actual held operation under the persisted Run scope.
+// Both live completion and verified recovery charge the reservation bound to
+// the original Tool Call in the same transaction as its Effect receipt.
 func (a *BoundedBudgetAdapter) originalDispatchedTool(ctx context.Context, scope string, q tools.ExecutionRequest) (budget.Ledger, budget.Reservation, error) {
 	l, e := a.bindReceiptScope(ctx, q.RunID, scope)
 	if e != nil {
@@ -208,7 +198,7 @@ func (a *BoundedBudgetAdapter) originalDispatchedTool(ctx context.Context, scope
 	return l, res, nil
 }
 
-func (a *BoundedBudgetAdapter) planToolReturn(ctx context.Context, scope string, q tools.ExecutionRequest, result tools.ExecutionResult, callErr error, terminal bool) (*budget.LedgerMutation, error) {
+func (a *BoundedBudgetAdapter) planToolReturn(ctx context.Context, scope string, q tools.ExecutionRequest, terminal bool) (*budget.LedgerMutation, error) {
 	l, res, err := a.originalDispatchedTool(ctx, scope, q)
 	if err != nil {
 		return nil, err
@@ -218,26 +208,36 @@ func (a *BoundedBudgetAdapter) planToolReturn(ctx context.Context, scope string,
 			_, e := c.Suspend(ctx, scope, res.ID)
 			return e
 		}
-		raw, e := encodeToolOutcome(newToolOutcomeReceipt(result, callErr))
-		if e != nil {
-			return e
-		}
-		_, e = c.Settle(ctx, scope, res.ID, budget.Usage{ToolCalls: 1}, raw)
+		_, e := c.Settle(ctx, scope, res.ID, budget.Usage{ToolCalls: 1}, nil)
 		return e
 	})
 }
 
-func (r *Runner) recordBudgetedToolReceipt(ctx context.Context, s kernel.Snapshot, state runState, q tools.ExecutionRequest, result tools.ExecutionResult, callErr error, ledger *budget.LedgerMutation) (kernel.Snapshot, error) {
-	if state.ToolDispatchID != q.Call.ID {
+func (r *Runner) recordOriginalToolReceipt(ctx context.Context, s kernel.Snapshot, state runState, call tools.Call, original kernel.Effect, outcome toolOutcomeReceipt, ledger *budget.LedgerMutation) (kernel.Snapshot, error) {
+	if original.Phase != kernel.EffectPending {
 		return s, ErrToolReceiptMismatch
 	}
-	outcome := newToolOutcomeReceipt(result, callErr)
-	if err := state.stageToolReceipt(q.Call, outcome); err != nil {
+	if _, err := outcome.terminalError(call.ID); err != nil {
+		return s, err
+	}
+	if err := state.stageToolReceipt(call); err != nil {
 		return s, err
 	}
 	encoded, err := encodeState(state)
 	if err != nil {
 		return s, err
 	}
-	return r.commitNativeTransition(ctx, s, kernel.Mutation{Ledger: ledger, Status: kernel.RunStatusRunning, State: encoded, Checkpoint: s.Checkpoint, Events: []kernel.EventDraft{{Type: "tool.receipt_recovered", Message: q.Call.ID, Wakeup: true}}})
+	recorded := original
+	recorded.Phase = kernel.EffectRecorded
+	recorded.Outcome, err = json.Marshal(outcome)
+	if err != nil {
+		return s, err
+	}
+	frontier := s.Run.Frontier
+	if frontier == "" {
+		frontier = original.ID
+	}
+	mutation := kernel.Mutation{Ledger: ledger, Status: s.Run.Status, State: encoded, Checkpoint: s.Checkpoint,
+		Events: []kernel.EventDraft{{Type: "tool.receipt_recovered", Message: call.ID, Wakeup: true}}}
+	return r.applyOperationChanges(ctx, s, mutation, []kernel.EffectChange{{Before: &original, After: recorded}}, frontier, true)
 }

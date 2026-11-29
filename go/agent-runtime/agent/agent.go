@@ -2059,37 +2059,28 @@ func (runner *Runner) executePending(ctx context.Context, snapshot kernel.Snapsh
 
 // consumeRecoveredPending cannot fall through to a physical Tool call.
 func (runner *Runner) consumeRecoveredPending(ctx context.Context, snapshot kernel.Snapshot, execution pendingToolExecution) (kernel.Snapshot, bool, error, bool) {
-	for _, receipt := range execution.state.ToolReturns {
-		if receipt.CallID != execution.call.ID || receipt.Outcome == nil {
-			continue
-		}
-		refusal, invalid := receipt.Outcome.terminalError(execution.call.ID)
-		if invalid != nil {
-			return snapshot, true, invalid, true
-		}
-		if a := runner.boundedBudget; a != nil && snapshot.Run.BudgetScopeID != "" {
-			l, loadErr := a.bindReceiptScope(ctx, snapshot.Run.ID, snapshot.Run.BudgetScopeID)
-			if loadErr != nil {
-				return snapshot, true, loadErr, true
-			}
-			res, loadErr := originalSettledToolReservation(l, tools.ExecutionRequest{RunID: snapshot.Run.ID, Call: execution.call})
-			if loadErr != nil {
-				return snapshot, true, loadErr, true
-			}
-			out, loadErr := decodeToolOutcome(res.Receipt, execution.call.ID)
-			if loadErr != nil || !reflect.DeepEqual(out, *receipt.Outcome) {
-				return snapshot, true, ErrToolReceiptMismatch, true
-			}
-		}
-		if err := runner.requireReceiptConsumption(ctx, snapshot.Run.ID, snapshot.Run.BudgetScopeID); err != nil {
-			return snapshot, true, err, true
-		}
-		// Keep the frontier until business consumption removes this Call. A
-		// failed consumption CAS must retain the exact same staged receipt.
-		next, yielded, err := runner.persistToolReturn(ctx, snapshot, execution, tools.CloneExecutionResult(receipt.Outcome.Result), refusal)
-		return next, yielded, err, true
+	entry := execution.state.toolReturn(execution.call.ID)
+	if entry == nil || entry.Wait != nil {
+		return snapshot, false, nil, false
 	}
-	return snapshot, false, nil, false
+	request := tools.ExecutionRequest{RunID: snapshot.Run.ID, Call: tools.CloneCall(execution.call)}
+	effect, err := runner.loadOriginalToolEffect(ctx, snapshot, execution.state, request)
+	if err != nil || effect.Phase != kernel.EffectRecorded {
+		return snapshot, true, errors.Join(ErrToolReceiptMismatch, err), true
+	}
+	var outcome toolOutcomeReceipt
+	if err = json.Unmarshal(effect.Outcome, &outcome); err != nil {
+		return snapshot, true, errors.Join(ErrToolReceiptMismatch, err), true
+	}
+	refusal, err := outcome.terminalError(execution.call.ID)
+	if err != nil {
+		return snapshot, true, err, true
+	}
+	if err = runner.requireReceiptConsumption(ctx, snapshot.Run.ID, snapshot.Run.BudgetScopeID); err != nil {
+		return snapshot, true, err, true
+	}
+	next, yielded, err := runner.persistToolReturn(ctx, snapshot, execution, outcome.Result, refusal)
+	return next, yielded, err, true
 }
 
 type pendingToolExecution struct {
@@ -2247,6 +2238,14 @@ func (runner *Runner) handlePendingToolExecutionError(
 // whether it came from a local handler, delegated owner or staged receipt.
 func (runner *Runner) persistToolReturn(ctx context.Context, snapshot kernel.Snapshot, execution pendingToolExecution, result tools.ExecutionResult, refusal error) (kernel.Snapshot, bool, error) {
 	state := execution.state
+	if tools.IsRetryableExecutionError(refusal) {
+		if state.deferredToolCount() != 0 {
+			return runner.activateDeferredChild(ctx, snapshot, state)
+		}
+		state.consumeToolCall(execution.call, string(result.Content), true)
+		failed, err := runner.fail(ctx, snapshot, state, toolRetryExhausted, errors.Join(ErrToolFailure, refusal))
+		return failed, false, err
+	}
 	if refusal != nil {
 		return runner.handlePendingToolExecutionError(ctx, snapshot, state, refusal)
 	}
@@ -2586,7 +2585,7 @@ func nextPendingCall(state runState) (tools.Call, bool) {
 		return state.pendingCall(state.ToolDispatchID)
 	}
 	for _, entry := range state.ToolReturns {
-		if entry.Outcome != nil {
+		if entry.Wait == nil {
 			return state.pendingCall(entry.CallID)
 		}
 	}

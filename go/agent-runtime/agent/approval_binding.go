@@ -116,7 +116,7 @@ func validToolAdmission(state runState) bool {
 			matches++
 		}
 	}
-	if entry := state.toolReturn(a.CallID); entry != nil && (entry.Outcome != nil || a.CallID != state.ToolDispatchID) {
+	if entry := state.toolReturn(a.CallID); entry != nil && (entry.Wait == nil || a.CallID != state.ToolDispatchID) {
 		return false
 	}
 	return matches == 1

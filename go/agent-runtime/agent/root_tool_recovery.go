@@ -6,35 +6,27 @@ import (
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/tools"
 )
 
-// One returned frontier references the immutable pending Calls. A wait becomes
-// a terminal receipt in place; neither recovery nor batch joining copies Calls.
+// One returned frontier references an immutable pending Call. A nil Wait
+// points to its recorded Effect, ready for the Agent reducer to consume.
 type returnedTool struct {
-	CallID  string              `json:"callID"`
-	Wait    *PendingTool        `json:"wait,omitempty"`
-	Outcome *toolOutcomeReceipt `json:"outcome,omitempty"`
+	CallID string       `json:"callID"`
+	Wait   *PendingTool `json:"wait,omitempty"`
 }
 
-func (s *runState) stageToolReceipt(call tools.Call, outcome toolOutcomeReceipt) error {
+func (s *runState) stageToolReceipt(call tools.Call) error {
 	if s.ToolDispatchID != call.ID {
 		return ErrToolReceiptMismatch
-	}
-	if _, err := outcome.terminalError(call.ID); err != nil {
-		return err
 	}
 	if current, ok := nextPendingCall(*s); !ok || !sameRecoveredCall(current, call) {
 		return ErrToolReceiptMismatch
 	}
 	entry := s.toolReturn(call.ID)
-	if entry != nil && entry.Outcome != nil {
+	if entry != nil && entry.Wait == nil {
 		return ErrToolReceiptMismatch
 	}
 	// Retain receipt arrival order, independently of child dispatch order.
-	var wait *PendingTool
-	if entry != nil {
-		wait = clonePendingTool(entry.Wait)
-	}
 	s.removeToolReturn(call.ID)
-	s.ToolReturns = append(s.ToolReturns, returnedTool{CallID: call.ID, Wait: wait, Outcome: &outcome})
+	s.ToolReturns = append(s.ToolReturns, returnedTool{CallID: call.ID})
 	s.clearToolDispatch(call.ID)
 	return nil
 }

@@ -51,7 +51,7 @@ func (state *runState) activateDeferredChild() error {
 		return ErrToolOutcomeUnknown
 	}
 	for _, entry := range state.ToolReturns {
-		if entry.Outcome == nil && entry.Wait != nil && entry.Wait.Kind == tools.PendingChildTerminal {
+		if entry.Wait != nil && entry.Wait.Kind == tools.PendingChildTerminal {
 			state.ToolDispatchID = entry.CallID
 			return nil
 		}
@@ -98,21 +98,18 @@ func validToolReturns(state runState) bool {
 	seen := make(map[string]bool)
 	for _, entry := range state.ToolReturns {
 		call, found := calls[entry.CallID]
-		if !found || seen[entry.CallID] || (entry.Wait == nil && entry.Outcome == nil) {
+		if !found || seen[entry.CallID] {
 			return false
 		}
 		seen[entry.CallID] = true
 		if wait := entry.Wait; wait != nil {
 			if wait.CallID != call.ID || wait.ToolKey != call.ToolKey || wait.Generation == 0 ||
 				!tools.ValidPending(&wait.PendingExecution) || wait.Kind == tools.PendingScheduled ||
-				(entry.Outcome == nil && wait.Kind != tools.PendingChildTerminal && call.ID != state.ToolDispatchID) {
+				(wait.Kind != tools.PendingChildTerminal && call.ID != state.ToolDispatchID) {
 				return false
 			}
-		}
-		if entry.Outcome != nil {
-			if _, err := entry.Outcome.terminalError(call.ID); err != nil || call.ID == state.ToolDispatchID {
-				return false
-			}
+		} else if call.ID == state.ToolDispatchID {
+			return false
 		}
 	}
 	return state.ToolDispatchID == "" || calls[state.ToolDispatchID].ID != ""
@@ -128,7 +125,7 @@ func (s runState) toolReturn(id string) *returnedTool {
 }
 
 func (s runState) toolWait() *PendingTool {
-	if entry := s.toolReturn(s.ToolDispatchID); entry != nil && entry.Outcome == nil {
+	if entry := s.toolReturn(s.ToolDispatchID); entry != nil {
 		return entry.Wait
 	}
 	return nil
@@ -137,7 +134,7 @@ func (s runState) toolWait() *PendingTool {
 func (s runState) deferredToolCount() int {
 	count := 0
 	for _, entry := range s.ToolReturns {
-		if entry.Outcome == nil && entry.Wait != nil && entry.CallID != s.ToolDispatchID {
+		if entry.Wait != nil && entry.CallID != s.ToolDispatchID {
 			count++
 		}
 	}
@@ -147,7 +144,7 @@ func (s runState) deferredToolCount() int {
 func (s runState) recoveredToolCount() int {
 	count := 0
 	for _, entry := range s.ToolReturns {
-		if entry.Outcome != nil {
+		if entry.Wait == nil {
 			count++
 		}
 	}

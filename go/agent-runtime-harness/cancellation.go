@@ -67,7 +67,7 @@ func (runner *Runner) cancelSelectedRun(ctx context.Context, turn Turn, owner In
 		if err = runner.cancelRemoteChildren(ctx, turn.ID, current.Run.ID); err != nil {
 			return current, err
 		}
-		cancelled, err := runner.runtime.Cancel(ctx, current.Run.ID, current.Run.Revision, reason)
+		cancelled, err := runner.agent.Cancel(ctx, current.Run.ID, current.Run.Revision, reason)
 		if err == nil {
 			return cancelled, nil
 		}
