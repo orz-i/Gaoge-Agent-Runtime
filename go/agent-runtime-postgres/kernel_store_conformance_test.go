@@ -1,13 +1,10 @@
 package postgres
 
 import (
-	"path/filepath"
 	"testing"
 
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/conformance"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
-	"gorm.io/driver/sqlite"
-	"gorm.io/gorm"
 )
 
 func TestKernelControlStoreConformance(t *testing.T) {
@@ -37,25 +34,6 @@ func TestKernelStoreConformance(t *testing.T) {
 		db := openKernelStoreTestDB(tb)
 		return NewKernelStore(db)
 	})
-}
-func openKernelStoreTestDB(tb testing.TB) *gorm.DB {
-	tb.Helper()
-	dsn := "file:" + filepath.ToSlash(filepath.Join(tb.TempDir(), "kernel.db")) + "?_busy_timeout=5000&_journal_mode=WAL"
-	db, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{})
-	if err != nil {
-		tb.Fatalf("open kernel store test db: %v", err)
-	}
-	sqlDB, err := db.DB()
-	if err != nil {
-		tb.Fatalf("resolve kernel store sql db: %v", err)
-	}
-	tb.Cleanup(func() {
-		_ = sqlDB.Close()
-	})
-	if err = Migrate(db); err != nil {
-		tb.Fatalf("migrate kernel store test db: %v", err)
-	}
-	return db
 }
 func TestIssue107PostgresChildExecutionConformance(t *testing.T) {
 	conformance.RunChildExecutionSuite(t, func(child *testing.T) kernel.Store {

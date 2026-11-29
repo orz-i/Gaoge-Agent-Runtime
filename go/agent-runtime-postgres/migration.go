@@ -13,8 +13,7 @@ var ErrUnsupportedSchema = errors.New("unsupported PostgreSQL Kernel profile: st
 
 // Models returns the GORM schema models managed by this adapter.
 // Hosts must initialize and upgrade databases through Migrate(db) rather than
-// calling AutoMigrate(Models()...) directly, which skips managed authority and
-// the current profile boundary.
+// calling AutoMigrate(Models()...) directly, which skips profile validation.
 func Models() []interface{} {
 	return []interface{}{
 		&models.KernelRunRecord{}, &models.KernelStateHistoryRecord{}, &models.KernelRunIdentityRecord{}, &models.KernelEventRecord{}, &models.KernelTransitionOutboxRecord{},
@@ -38,7 +37,8 @@ func Migrate(db *gorm.DB) error {
 		if tx.Migrator().HasTable(&models.KernelEffectRecord{}) && !tx.Migrator().HasColumn(&models.KernelEffectRecord{}, "InputJSON") {
 			return ErrUnsupportedSchema
 		}
-		if tx.Migrator().HasTable(&models.KernelRunRecord{}) && !tx.Migrator().HasColumn(&models.KernelRunRecord{}, "Frontier") {
+		if tx.Migrator().HasTable(&models.KernelRunRecord{}) &&
+			(!tx.Migrator().HasColumn(&models.KernelRunRecord{}, "Frontier") || !tx.Migrator().HasTable(&models.KernelStateHistoryRecord{})) {
 			return ErrUnsupportedSchema
 		}
 		if err := tx.AutoMigrate(Models()...); err != nil {

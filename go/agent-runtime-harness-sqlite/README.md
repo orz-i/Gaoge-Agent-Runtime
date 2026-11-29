@@ -1,9 +1,8 @@
 # Harness SQLite Store
 
-The desktop adapter implements `harness.Store` and the managed recovery Host
-Store for product projections and independently fenced Host effects. It uses
-modernc SQLite with a private on-disk file and `CGO_ENABLED=0`. Timeline,
-Handoff and cancellation share the relational PostgreSQL receipt checks.
+The desktop adapter implements `harness.Store` for Sessions, Turns, Invocations,
+Items and context artifacts. It uses modernc SQLite with a private on-disk file
+and `CGO_ENABLED=0`.
 
 ## Create and reopen a profile
 
@@ -27,36 +26,20 @@ runner, err := harness.NewRunner(harness.Dependencies{
 })
 ```
 
-For SharedBudget, pass the exact Kernel Runtime to `BudgetAuthority` and select
-its native `Adapter()` once. The Kernel file owns first-party execution and
-budget reservations; their Run/Model/Tool changes commit together. The Harness
-file owns Session/Turn/Invocation and budget projections plus dispatch/return
-evidence for independently fenced Host effects.
+Configure the shared budget on the Session or Turn. The Kernel file commits
+Agent execution and budget together. The Harness file commits the product
+projection independently.
 
 ## Persistence and recovery
 
-Schema v4 uses application ID `GAHS`. The new pre-stable Harness Store
-Checkpoint payload is `checkpoint-opaque-v1`, preserving original Tool-call
-arguments and Provider Replay bytes across close/reopen and duplicate writes.
-It cannot interpret older Checkpoint payloads; start with a fresh profile and
-do not mix writers from different beta.24 source revisions. Schema v4 removes the retired Host reservation table and its indexes. Creation initializes and checkpoints a
-temporary database before atomically publishing it without overwrite. Reopen
-checks the application ID, version, WAL mode, exact table and index definitions,
-and the original managed recovery authority. A missing or damaged profile
-returns an error. For a reported publication-sync failure, reopen the named
-file to inspect its durable state.
+Schema v5 uses application ID `GAHS`. Creation initializes and checkpoints a
+temporary file, then publishes the file atomically. Reopen verifies the exact
+schema, its application ID, version and WAL mode. Profiles from versions
+v1–v4 are rejected. Resume opens the original Kernel and Harness profiles and
+projects the original Run and recorded external outcomes into the Turn.
 
-Each connection uses full synchronous writes. Writer transactions acquire the
-SQLite writer lock before checking revisions or admitting work. Contending
-writers can receive a transient database error after the bounded lock wait.
-Retry the original operation with its original identity and expected revision.
-
-Resume the original Turn after a process exits. A committed dispatch return
-can finish projection. An outstanding external call stays pending until the
-Runtime receives its original evidence. The two databases commit independently.
-Schema v3 deleted obsolete `execution_class`,
-`capability_key` and `definition_version` columns from Agent Invocations.
-Schema v4 also removes the retired Host reservation table. Older Harness SQLite v1–v3 files are rejected on reopen;
-there is no implicit migration or fallback to the legacy execution interpreter.
-For a consistent backup of a desktop profile, stop its executors, close both
-Stores, and retain both databases together.
+The Checkpoint payload preserves original Tool-call arguments and provider
+replay bytes across close/reopen. Each connection uses full synchronous
+writes. A contending writer can return a transient lock error. Retry the
+original operation with its identity and expected revision. For a consistent
+backup, stop executors, close both Stores, and retain both databases together.

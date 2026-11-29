@@ -1,0 +1,101 @@
+package postgres
+
+import (
+	"errors"
+	"os"
+	"testing"
+
+	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-postgres/models"
+	"gorm.io/gorm"
+)
+
+func verifyRetiredKernelProfiles(t *testing.T, db *gorm.DB) {
+	for _, table := range []string{
+		"agent_harness_budgets", "agent_kernel_child_effect_grants", "agent_kernel_grant_identities",
+		"agent_kernel_owned_retirements", "agent_kernel_managed_transfers", "agent_kernel_managed_authority",
+		"agent_kernel_managed_history", "agent_kernel_effect_owners",
+	} {
+		t.Run(table, func(t *testing.T) {
+			if err := db.Exec("CREATE TABLE " + table + " (identity text PRIMARY KEY, payload text NOT NULL)").Error; err != nil {
+				t.Fatal(err)
+			}
+			defer func() {
+				if err := db.Exec("DROP TABLE " + table).Error; err != nil {
+					t.Error(err)
+				}
+			}()
+			for id, payload := range map[string]string{"unknown": `{"unknown":"retain"}`, "empty-terminal": `{"Terminal":null}`, "terminal": `{"Terminal":{"Run":{"ID":"original"}}}`} {
+				if err := db.Exec("INSERT INTO "+table+" VALUES (?,?)", id, payload).Error; err != nil {
+					t.Fatal(err)
+				}
+				if err := Migrate(db); !errors.Is(err, ErrUnsupportedSchema) {
+					t.Fatalf("retired schema accepted: %v", err)
+				}
+				var original string
+				if err := db.Raw("SELECT payload FROM "+table+" WHERE identity=?", id).Scan(&original).Error; err != nil || original != payload {
+					t.Fatalf("original fact changed: %q %v", original, err)
+				}
+			}
+		})
+	}
+
+	row := models.KernelEffectRecord{ID: "original", RunID: "child", Kind: "model", Phase: "pending", InputJSON: `{"request":"original"}`}
+	if err := db.Create(&row).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := Migrate(db); err != nil {
+		t.Fatal(err)
+	}
+	var observed models.KernelEffectRecord
+	if err := db.First(&observed, "id=?", row.ID).Error; err != nil || observed != row {
+		t.Fatalf("current Effect changed during repeated initialization: %+v %v", observed, err)
+	}
+
+	if err := db.Migrator().DropTable(&models.KernelStateHistoryRecord{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := Migrate(db); !errors.Is(err, ErrUnsupportedSchema) || db.Migrator().HasTable(&models.KernelStateHistoryRecord{}) {
+		t.Fatalf("incomplete Run profile was upgraded: %v", err)
+	}
+	if err := db.First(&observed, "id=?", row.ID).Error; err != nil || observed != row {
+		t.Fatalf("rejecting an incomplete profile changed the original Effect: %+v %v", observed, err)
+	}
+	if err := db.AutoMigrate(&models.KernelStateHistoryRecord{}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Historical writers used the same table name with a different identity.
+	if err := db.Migrator().DropTable(&models.KernelEffectRecord{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Exec("CREATE TABLE agent_kernel_effects (grant_id text PRIMARY KEY, payload text NOT NULL)").Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Exec("INSERT INTO agent_kernel_effects VALUES (?,?)", "original", `{"outcome":"unknown"}`).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := Migrate(db); !errors.Is(err, ErrUnsupportedSchema) {
+		t.Fatalf("old Effect shape admitted: %v", err)
+	}
+	var original string
+	if err := db.Raw("SELECT payload FROM agent_kernel_effects WHERE grant_id=?", "original").Scan(&original).Error; err != nil ||
+		original != `{"outcome":"unknown"}` || db.Migrator().HasColumn(&models.KernelEffectRecord{}, "InputJSON") {
+		t.Fatalf("old Effect table changed: %q %v", original, err)
+	}
+}
+
+func TestRetiredKernelProfilesGORM(t *testing.T) {
+	verifyRetiredKernelProfiles(t, openKernelStoreTestDB(t))
+}
+
+func TestRealPostgresRetiredKernelProfiles(t *testing.T) {
+	dsn := os.Getenv("TEST_POSTGRES_DSN")
+	if dsn == "" {
+		t.Skip("TEST_POSTGRES_DSN not configured")
+	}
+	db, _ := openIsolatedRealPostgres(t, dsn)
+	if err := Migrate(db); err != nil {
+		t.Fatal(err)
+	}
+	verifyRetiredKernelProfiles(t, db)
+}

@@ -3,10 +3,8 @@
 An opt-in local SQLite adapter for the current
 [Gaoge Agent Runtime](../agent-runtime) **six-state** Kernel API.
 
-**Status:** Agent Run persistence and opt-in execution-fencing
-experiments, plus a bounded **Stage 5 SQLite RunRelationStore** adapter.
-**Not a supported autonomous multi-worker Agent, complete durable
-Team/Workflow runtime or mobile durable runtime.**
+This experimental desktop adapter implements the native Agent Store and the
+RunRelation Store. The Core and SQLite module versions must match.
 
 The current development cohort is **beta.24** (unreleased); source consumers
 must use matching Core and SQLite modules. The already published beta.23
@@ -15,7 +13,7 @@ and profile restrictions are described in the
 [beta.24 upgrade notes](../../docs/releases/v0.1.0-beta.24.md).
 No production support is implied by `go.work`.
 
-**Schema v14:** initialize a fresh Profile. `OpenExisting` rejects earlier
+**Schema v15:** initialize a fresh Profile. `OpenExisting` rejects earlier
 layouts without rewriting them. Stop the previous writer only after draining
 or quarantining its original obligations; retain or export its existing data.
 Do not mix writers. There is no in-place upgrade in this pre-stable cohort.
@@ -157,14 +155,6 @@ block a subsequent explicit CreateNew. Do not delete unknown files
 indiscriminately. If publication is uncertain, keep the original file and
 use `OpenExisting` to recover it.
 
-**Schema v14:** each physical operation has one permanent `runtime_effects`
-row. Active ownership is indexed by `runtime_effect_owners`; consumption clears
-active facts while retaining identity and the original terminal receipt.
-The Store validates the exact Run revision and original physical authority
-within its native transaction. Older schemas fail closed before any rewrite.
-The adapter checks the expected schema, including untrusted extra objects.
-
-
 Persisted timestamps used for ready/lease/due operations and relation
 creation must fit signed nanoseconds (~1677–2262); invalid/overflowing
 times are rejected instead
@@ -181,157 +171,29 @@ go test -count=1 ./... -run TestAgentCrashAndResumeInNewProcess -v
 GOWORK=off GOFLAGS=-mod=readonly go test -count=1 ./...
 ```
 
-For an existing database, `OpenExisting` first validates the full
-version-3 Schema **before** attempting to enable WAL; malformed
-experimental files are rejected without changing their journal mode.
-The shared `conformance.RunKernelStoreSuite` covers CAS, event history,
-event metadata isolation, Checkpoint/Result deep-copy, transition
-claim/retry/ACK, and concurrent revision updates.
+## Native Profile layout
 
-Additional SQLite tests include transactional failure injection,
-private file/symlink checks, missing-database recovery refusal, strict
-schema rejection (including unknown triggers without WAL/header mutation),
-bounded timestamp checks, corrupted-payload and
-semantic ReadyWork quarantine, preserved unacknowledged outbox history,
-explicit first-create retry after cancellation, and **real subprocess
-restarts** after initial Run creation, model receipt commit and Tool
-receipt commit. The latter assert that settled model/tool calls are **not
-re-executed** during these tested crash windows.
+Schema v15 keeps one original operation per `runtime_effects` record. Pending
+operations retain their original input and authorization. The original outcome
+remains available after consumption. The Run frontier, Effect transition,
+usage in `agent_runtime_budgets`, immutable state history, and outbox commit
+under the same SQLite transaction. The Store validates its full schema before
+changing the journal mode of an existing file.
 
-## Stage 2 Phase 1 — opt-in execution fencing (development only)
+The hot Run record references an immutable history generation and prefix in
+`runtime_state_history`. Read logical State through the Store to obtain the
+complete byte-preserving transcript and the frozen pending Model request.
 
-The mandatory execution methods on `kernel.Store` are implemented by this adapter. A host can acquire
-an owner/epoch/lease for an **already-running** Run, bind that lease via
-`kernel.Runtime.WithExecution(lease)` and make several Run `Apply`
-commits using that same segment. SQLite engine time and the exact
-execution epoch, owner, opaque lease ID, Store-owned expiry and Run
-revision are all checked in the same write transaction. `Epoch > 0`
-retains the fence without a separate `execution_fenced` column;
-renewal does not rotate the token, so a bound Runtime keeps working
-across heartbeats. An unbound `Commit` is permanently fenced off
-for that Run after the first claim. A fresh process can safely claim
-an expired segment under a higher epoch without changing Run Revision.
+The Agent owns Start, Resume, Approval and Cancel. Configure an original
+provider verifier when an external Tool supports outcome reconciliation.
+Unknown sends stay pending until the original result or verifiable no-send
+evidence is available. Retain early Tool result signals for retry when the
+Runtime returns `ErrToolSignalNotReady`.
 
-**Stage 2 Phase 2A:** the adapter now supports a narrow
-`Store.Commit with ControlCommit` for exact approval Checkpoint, blocked
-allowance dimension, cancellation and Store-time deadline expiration.
-Control CAS revokes the former Epoch and returns whether an old owner
-was revoked. After the [Phase 2A security remediation](../../docs/audits/2026-10-16-stage2-phase2a-code-review-remediation.md),
-first-party approval/allowance controls require a sealed, exact
-Feature-validated proof; external SDK clients cannot mint these
-proofs. Before Model/Tool dispatch, `Runtime.RequireExecution`
-checks this Store's authoritative epoch, lease and clock. An
-**unbound** `Runner.Resume` now fails before any Tool effect, even
-when `DeferResumption=false`. Regression tests cover three-process
-Tool approval/rejection, two-process budget grants, expired gates,
-and atomic rollback after injected ReadyWork failures.
+Use a new v15 file for this cohort. Previous Profile versions, extra schema
+objects, and the retired Host budget layout are rejected without rewriting
+their contents. Keep the previous writer and its Profile available for
+finishing or exporting historical work.
 
-**Stage 2B native Agent execution lease (experimental):** opt in with
-`agent.Dependencies.RunExecution = &agent.RunExecution{OwnerID: ...,
-LeaseDuration: ...}`. `StartRun`/`Resume` then claim Store execution
-ownership themselves, carry that same epoch through the Agent loop,
-renew near bounded provider-call windows and release after clean
-completion/pause. **The native mode is reserved in the original Create
-transaction using existing Epoch 1.** Legacy Runs (Epoch 0) cannot be
-silently upgraded or stolen by a native executor. Before dispatching
-an external Tool, native Agents persist a stable Call-ID intent; an
-uncertain receipt blocks automatic replay. A trusted host must configure
-`ToolOutcomeVerifier` to query the provider by exact Run/Call ID; the
-`ReconcileToolOutcome` method no longer accepts an arbitrary result.
-Pending native Tool receipts also block direct Handler reentry, and
-wrong native receipt IDs cannot clear the dispatch marker. The
-[Stage 2C post-wait signal slice](../../docs/audits/2026-10-16-stage2b-exit-stage2c-postwait-signal.md)
-now stores a Feature-validated external-result signal with the same
-SQLite Run CAS, wakeup and Epoch revocation. An early signal matching
-an existing native `ToolDispatchID` but preceding `ToolWait` now gets
-`ErrToolSignalNotReady`: the host **must persist, retain and retry**
-its own delivery; the Kernel still does not buffer early signals.
-[Stage 2C early-signal and ReadyWork tests](../../docs/audits/2026-10-16-stage2c-early-signal-readywork-recovery.md)
-verify five OS process phases, projector lease expiry/reclaim and
-stale ACK rejection without repeating the Tool. The
-[Stage 2C dispatch audit](../../docs/audits/2026-10-16-stage2c-run-isolation-and-dispatch-remediation.md)
-formalizes late ACK eligibility: the exact still-current projector
-lease may ACK after TTL, but a superseded lease is rejected. No
-SQLite schema or database table was changed.
-See the [Stage 2B native implementation](../../docs/audits/2026-10-16-stage2-phase2b-native-run-execution.md)
-and [second code-review fixes](../../docs/audits/2026-10-16-stage2-phase2b-second-code-review-remediation.md).
-
-**Do not enable unattended production multi-worker Agent/Pump execution
-yet.** In-flight external Model/Tool effects are not physically fenced,
-and pending signal / unknown-result reconciliation remains Stage 2 work.
-An app/host still explicitly invokes `Resume`; there is no local
-background Pump or extra queue.
-
-**Stage 6 bounded Snapshot read optimization (experimental):** State is scanned
-into an ordinary `[]byte` by `database/sql`, which returns caller-owned bytes;
-`decodeSnapshot` no longer duplicates that same State again. Unlike
-`sql.RawBytes`, the scanned buffer is independent of the query's lifetime.
-New tests cover snapshot isolation across loads, mutation, concurrent readers
-and store reopening. This changes neither persisted DDL nor event/commit
-proof retention. See the [Stage 6 performance and safety audit](../../docs/audits/2026-10-17-stage6-sqlite-snapshot-buffer-optimization.md).
-
-### Deliberate Stage 1 limits
-
-- The current `kernel.Store` still exposes `TransitionOutbox`.
-  `runtime_ready_work` is its in-database implementation; there is
-  no generic `ProgressPlan` or `ReadyWorkSource` public API yet.
-- Only **one autonomous executor** should drive a Run. Multiple
-  SQLite writer connections are protected by transactional CAS, but
-  that is **not** a Run-scoped execution epoch or physical effect
-  fencing. Do not configure competing direct/Pump/Hosted dispatchers.
-- `ClaimTransitions` implements the existing durable projection
-  contract, **not** a full poison DLQ, continuation Pump or autonomous
-  approval/gate authority. Poisoned deliveries retain their raw row
-  and stable diagnosis, but the Run is **not** quarantined against
-  direct Resume; Stage 2 must enforce Run-level eligibility and
-  authorized repair. A real app must re-load and safely resume
-  eligible Runs when it has execution time. Synchronous execution
-  does **not** automatically ACK historical projections; a validated
-  local projector must eventually consume them. Unacknowledged
-  ReadyWork therefore remains durable and may grow until that
-  consumer exists. Pruning by Run status is not an ACK protocol.
-- `RequestID` is not a scoped unique idempotency key in this
-  version. Caller-generated Run identity may be lost on an
-  ambiguous Create response. Stage 2 will address the complete
-  progress/ownership/commit-uncertainty protocol.
-- No mobile VFS/file-protection, battery/background scheduling,
-  cross-process side-effect guarantee, or power-loss certification.
-  The current pure-Go driver does **not list Android/iOS** in its
-  upstream supported-target matrix; cross-compilation is not
-  sufficient evidence.
-
-See [ADR 0008](../../docs/adr/0008-minimal-agent-runtime-architecture.md),
-the [Stage 0 decision record](../../docs/audits/2026-10-15-minimal-runtime-stage0-decisions.md),
-the [Stage 1 post-audit fixes](../../docs/audits/2026-10-15-minimal-runtime-stage1-audit-remediation.md),
-and the [implementation contract](../../docs/minimal-agent-runtime-implementation.md).
-
-### Native Profile layout (v14)
-
-The native transaction owns the sole ledger table `agent_runtime_budgets`.
-The retired `agent_harness_budgets` layout is rejected during profile validation.
-
-Managed history no longer embeds a second terminal Run snapshot. The current
-writer rejects any profile containing the retired `Terminal` field, including
-JSON null, before opening it for writes. Drain or retain the previous profile.
-
-Physical admission, callback return, consumption and managed continuation
-commit against the same Effect identity. Native accounting and Run identity
-retain their shared transaction boundary. Managed current state derives from
-its original history. Relation progress is delivery evidence, not execution
-authority. Unknown effects remain fenced until their original obligations
-are resolved.
-
-Earlier development layouts and their migration entry points are retired.
-Keep old Profiles and resolve or export their original facts with the
-previous writer; initialize a separate v14 Profile only after that cutover.
-
-Agent history is persisted in `runtime_state_history`; the hot Run record
-selects an immutable generation and prefix. Read the complete byte-exact
-logical State through the Store, not by decoding the internal `state_json`
-column. The same native transaction commits the history append, Run CAS,
-usage and journal. Context compaction can select a new history generation;
-older entries remain immutable. A pending model request (including a summary's
-frozen business request) references the byte-identical suffix of that same
-logical transcript; its unmatched raw prefix remains in hot state. No Host
-callback is used to recover the original request. v13 profiles are not opened
-by v14 writers.
+See [ADR 0020](../../docs/adr/0020-agent-centric-runtime-hard-cut.md) for the
+durable execution contract and local acceptance requirements.

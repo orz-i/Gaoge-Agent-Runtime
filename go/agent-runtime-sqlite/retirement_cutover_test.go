@@ -7,12 +7,14 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-sqlite/profile/testprofile"
 )
 
 func TestLegacyEffectProfilesRefusedWithoutWrites(t *testing.T) {
-	for _, version := range []int{3, 5, 6, 7, 8, 9, 10, 11, 12, 13} {
+	for version := 1; version < schemaVersion; version++ {
 		t.Run(fmt.Sprint(version), func(t *testing.T) {
-			path := ownedPrivatePath(t, "legacy.sqlite")
+			path := filepath.Join(testprofile.Dir(t), "legacy.sqlite")
 			raw, e := sql.Open("sqlite", "file:"+filepath.ToSlash(path))
 			if e != nil {
 				t.Fatal(e)
@@ -51,7 +53,7 @@ func TestLegacyEffectProfilesRefusedWithoutWrites(t *testing.T) {
 
 func TestRetiredManagedTerminalWireRefusedWithoutWrites(t *testing.T) {
 	for _, payload := range []string{`{"Terminal":null}`, `{"Terminal":{"Run":{"ID":"original"}}}`} {
-		path := ownedPrivatePath(t, "retired-managed.sqlite")
+		path := filepath.Join(testprofile.Dir(t), "retired-managed.sqlite")
 		s, err := CreateNew(t.Context(), path)
 		if err != nil {
 			t.Fatal(err)
@@ -63,7 +65,9 @@ func TestRetiredManagedTerminalWireRefusedWithoutWrites(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err = raw.Exec("PRAGMA foreign_keys=OFF"); err != nil {
+		if _, err = raw.Exec(`CREATE TABLE runtime_managed_history(
+			suspension_id TEXT PRIMARY KEY, recovery_id TEXT, run_id TEXT, revision INTEGER, payload_json TEXT
+		)`); err != nil {
 			t.Fatal(err)
 		}
 		if _, err = raw.Exec("INSERT INTO runtime_managed_history(suspension_id,recovery_id,run_id,revision,payload_json) VALUES(?,?,?,?,?)", "old", "old-recovery", "old-run", 1, []byte(payload)); err != nil {
