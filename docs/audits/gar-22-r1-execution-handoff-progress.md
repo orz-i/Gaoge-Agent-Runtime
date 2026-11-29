@@ -2,103 +2,145 @@
 
 ## 2026-11-29 Windows continuation
 
-PR #164 remains open as a draft. The execution checkpoint for the eight staged
-code commits is `1ffdb7615ce51d81f4aa36926194d62d33355059`. Git and local
-verification track this continuation. The records below this section describe
-earlier checkpoints.
+PR #164 remains a draft. The execution source measured here is
+`4e573c2e0661b5abbaf32be5cc62295f07dbce6c`. The subsequent documentation
+commit also normalizes the Plugin import block. The records below
+"Historical checkpoint details" describe previous worktrees.
 
 ### Production boundary
 
-- Root and local named children enter the same Agent loop. The Run Store commits
-  an admitted Effect, its original result, consumption, usage and journal
-  advances. Harness retains selected configuration, authorized commands and
-  product projections. A remote adapter supplies its own protocol evidence.
+- Root and local Named/Child Runs enter the same Agent loop. The Run Store
+  commits effect admission, original results, consumption, usage and journal
+  advances. Harness retains selection, authorization, commands and product
+  projection. A remote adapter supplies its own protocol evidence.
 - Removed whole-Run callback grants, transfer, retirement and custody, the
-  second Model lease, executable middleware, and Harness cancellation and
-  dispatch elections. Local Tool results live in the original Effect and the
-  shared budget transaction records their usage.
-- An unacknowledged admission stays uncertain. An acknowledged Tool admission
-  with proven no entry can close the original attempt and requeue its logical
-  Call. A genuinely unknown result retains its original Effect.
-- Runtime SQLite profile v15 and Harness SQLite profile v5 use the new contract.
-  The PostgreSQL initializers refuse retired execution layouts before writing.
+  second Model lease, executable middleware and Harness execution elections.
+  An unacknowledged admission remains uncertain. An acknowledged Tool admission
+  with original no-send evidence can close the physical attempt and requeue
+  the logical call.
+- Model and Summary consumption authenticate the recorded Effect against
+  the frozen request. The Model effect receipt carries the response and its
+  lossless evidence. Run State retains the logical invocation and transcript
+  projection. Tool input and result preserve original opaque JSON. External
+  Tool withdrawal leaves an Effect reference in the Run and zero charged
+  Tool calls in the original ledger entry.
+- Native SQLite v15 and Harness SQLite v5 require fresh profiles. PostgreSQL
+  refuses retired layouts and incomplete Run history before initialization.
+  Use the same source cohort for all writers and retain the old profiles for
+  reconciliation and export.
 
 ### Measured size
 
-The fixed Git tree scope includes production Go under `go/`, with
-`*_test.go`, `examples/` and `conformance/` excluded. It counts blank lines
-and comments.
+The fixed Git tree scope counts production Go under `go/`, excluding
+`*_test.go`, `examples/` and `conformance/`. Blank lines and comments count.
 
-| Tree | Runtime | Harness | Core total | All production Go |
+| Source | Runtime | Harness | Core total | All production Go |
 | --- | ---: | ---: | ---: | ---: |
 | `7c7e498d3f6e0c29edec2c0be523ea5ba23d8214` | 36,774 | 22,456 | 59,230 | 102,581 |
-| `1ffdb7615ce51d81f4aa36926194d62d33355059` | 26,793 | 14,334 | 41,127 | 79,282 |
+| `4e573c2e0661b5abbaf32be5cc62295f07dbce6c` | 26,841 | 14,327 | 41,168 | 79,323 |
+| Documentation and formatting checkpoint | 26,842 | 14,327 | 41,169 | 79,324 |
 
-Core reduction is 18,103 lines, or 30.56 percent, against the 41,461-line
-ceiling. All production Go declined by 23,299 lines, or 22.71 percent.
-The 12 old Kernel execution capability Store interfaces are gone. The
-mandatory Store has 13 direct methods plus the embedded journal and outbox
-contracts. The first-party execution path uses one Run write transaction and
-three Effect phases.
+The current checkpoint meets the 41,461-line limit with 18,061 fewer core
+lines (30.49 percent). All production Go declined by 23,257 lines
+(22.67 percent). Harness Store fell from 29 to 27 direct methods. Kernel
+consolidates native writes, receipts and lease operations in its mandatory
+Store, which has 13 direct methods plus the journal and outbox contracts.
+Six Run statuses and three Effect phases remain.
+
+| Commit | Production Go additions / deletions | Tests and conformance additions / deletions |
+| --- | ---: | ---: |
+| `a61e2128` | +104 / −160 | +81 / −10 |
+| `e68af603` | +759 / −5,891 | +129 / −49 |
+| `891af062` | +269 / −2,259 | +0 / −236 |
+| `ec99c301` | +59 / −190 | +63 / −116 |
+| `7016e1d5` | +173 / −206 | +69 / −0 |
+| `8690d11a` | +1 / −1 | +99 / −1,544 |
+| `4230c771` | +7 / −6 | +66 / −28 |
+| `1ffdb761` | +20 / −24 | +190 / −190 |
+| `5211b5e8` | +0 / −0 | +111 / −0 |
+| `3e3d8052` | +0 / −0 | +349 / −773 |
+| `f560d909` | +3 / −3 | +202 / −167 |
+| `fe97bb28` | +53 / −99 | +134 / −137 |
+| `2af2d0c1` | +0 / −0 | +107 / −133 |
+| `4e5e2119` | +19 / −43 | +296 / −253 |
+| `4e573c2e` | +143 / −32 | +43 / −4 |
+| Documentation and formatting checkpoint | +1 / −0 | +0 / −0 |
 
 ### Local evidence
 
-- The workspace's 53 production packages and examples built with
-  `go build -mod=readonly`, excluding the test fixture `conformance` packages.
-- Kernel, state history, continuation, A2A, MCP, HTTP, budget and context
-  package checks passed with race detection. The ACP package passed in WSL.
-- The explicit native Effect race suite passed with Memory, native SQLite
-  close/reopen and isolated PostgreSQL. It exercised before-write and lost-ACK
-  faults, late original results, cancellation and child fences, Tool no-send
-  requeue, unknown outcomes and no-effect exhaustion.
-- The identified and anonymous rejected Hosted receipt assertions were run
-  against all three native backends with independent Memory product storage.
-  The original held quota, settled usage and accepted response evidence stayed
-  bound to their original operations.
-- The Session, named Agent, approval, shared budget, projection, cancellation,
-  Summary, input and application interaction checks passed as a 21-file
-  race fixture group. Summary cases cover record-before-write, lost ACK,
-  original source, process interruption and input before the next Model intent.
-  The offline task-agent suite passed its 40-case execution and recovery
-  oracle. TypeScript lint, type check, build and all 48 tests passed.
-- Gaoge-Agent-Server `512d3bf3b71c18bcd83052257dcd1da7d6dcc8b8` was verified
-  with Runtime `ec99c301908224c31ef9f01b97881afe60f34e95`. The detached
-  consumer fixture switched to `OpenAgentSession` and used a temporary modfile
-  pinned to that source cohort. The fixture uses a 32,768-token context and a
-  1,024-token output ceiling. Its Host and HTTP tests passed, including
-  real PostgreSQL process exits after an external effect and after completed
-  execution before projection. The consumer implementation currently exposes
-  the text slice. Tool, approval and budget behavior use the SDK fixtures.
+- Formatting passed for every workspace Go module with
+  `node scripts/go-workspace.mjs fmt-check`. The 53 production packages and
+  examples built with `go build -mod=readonly` after omitting the legacy
+  conformance fixture packages.
+- Kernel, state history, continuation, Handoff, budget, Context, A2A, MCP and
+  HTTP packages passed race checks. The independent OTel module passed
+  `GOWORK=off go test -mod=readonly -race -count=1 ./...`.
+  ACP passed ordinary package tests in WSL. Its WSL race run requires a C
+  compiler that was unavailable in this environment.
+- `go test -mod=readonly -race -count=1 ./go/agent-runtime/native_effect_cutover_test.go`
+  passed against Memory, native SQLite close/reopen and PostgreSQL 16.15. It
+  exercised before-write and lost-ACK cuts, an unavailable original receipt,
+  late results, child/cancellation barriers, Tool no-send requeue, byte-exact
+  arguments and results, and no-effect exhaustion. The companion Hosted
+  fixture reused the existing identified and anonymous rejection assertions
+  across the three engines with independent Memory product persistence.
+- The 21-file Harness race group passed Session, Named Agent, Summary,
+  approvals, input, budget and external withdrawal checks. The SQLite
+  subprocess fixture passed two approvals with both approve and reject
+  decisions. The SQLite v15, Harness v5 and GORM/real PostgreSQL profile
+  rejection tests passed and retained the old data.
+- The standalone continuation fixture group passed with real PostgreSQL
+  16.15 and Redis 8.10.1. It covered scheduler restart, terminal quarantine,
+  external signal recovery and stale delivery. The A2A group covered Named
+  Agent projection and competing resume/cancel on separate PostgreSQL and
+  native SQLite connections.
+- Gaoge-Agent-Server `512d3bf3b71c18bcd83052257dcd1da7d6dcc8b8` passed
+  `go test -mod=readonly -race -count=1 ./internal/runtimehost/...` with
+  a temporary modfile pointing at the exact Runtime source above. Its detached
+  Host fixture changed six lines and removed two to use `OpenAgentSession`
+  with a 32,768-token context and 1,024-token output limit. The original
+  consumer tests covered HTTP, tenant isolation, and PostgreSQL subprocess
+  crashes after the external effect and after completion before projection.
+  That downstream branch implements the text slice. SDK fixtures cover
+  Tools, approval and budgets.
+- Go vulnerability scans of the production Runtime and Harness packages
+  reported zero findings. TypeScript lint, type check, build and 48 tests
+  passed. The 40-case deterministic task-agent suite passed on this source
+  in 14.345 seconds without race instrumentation. Its race run timed out
+  at 115 seconds.
 
 ### Long-history measurement
 
-[The fixture](../../benchmarks/long_history_postgres_test.go) ran serially
-against the same isolated PostgreSQL 16 instance. Each case creates a fresh
-schema, checkpoints before the Run and reports the difference between WAL
-insert positions. Start and resume use the same deterministic Model fixture
-on both source trees. Both returned the same expected answer and made exactly
-one Model call per step.
+[The fixture](../../benchmarks/long_history_postgres_test.go) ran serially on
+the same PostgreSQL 16 instance. Each test creates its own schema, checkpoints
+before the Run and reports the change in WAL insert position. The baseline
+and checkpoint returned the same expected answer and performed one Model call
+per step.
 
-| Steps | Baseline WAL bytes | Checkpoint WAL bytes | Run revision before / after |
-| ---: | ---: | ---: | ---: |
-| 100 | 9,488,192 | 2,279,928 | 501 / 401 |
-| 200 | 35,112,728 | 5,847,096 | 1,001 / 801 |
+| Steps | Baseline WAL bytes | Checkpoint WAL bytes | Reduction | Run revision before / after |
+| ---: | ---: | ---: | ---: | ---: |
+| 100 | 9,488,192 | 1,963,536 | 79.31% | 501 / 401 |
+| 200 | 35,112,728 | 4,442,384 | 87.35% | 1,001 / 801 |
 
-Baseline was `7c7e498d3f6e0c29edec2c0be523ea5ba23d8214`. The measured
-checkpoint was `7016e1d5563a18c127b96224262e941ede2ca3eb`. Run the same fixture
-from each checkout with `GAR22_NATIVE_POSTGRES_DSN` set to the disposable
-local PostgreSQL connection and
+Baseline was `7c7e498d3f6e0c29edec2c0be523ea5ba23d8214`. The measured source
+was `4e573c2e0661b5abbaf32be5cc62295f07dbce6c`. Run the same fixture from each
+checkout with `GAR22_NATIVE_POSTGRES_DSN` set to the disposable local
+PostgreSQL instance and
 `go test -mod=readonly <fixture-path> -run '^TestLongHistoryPostgresWrites$' -v -count=1 -timeout=9m`.
 
 ### Remaining acceptance
 
-The ordinary Agent, Harness and backend suites still include historical
-conformance code that calls retired Grant, Callback and Managed operations.
-The standalone continuation E2E compile reproduces that failure. The compact
-fixtures above are stage evidence. Full fixed-candidate static, race,
-coverage, security, Redis/PostgreSQL integration and independent review
-remain open. GitHub CI stays disabled, and merging requires separate user
-authorization.
+Ordinary whole-package Agent, Harness and backend tests still depend on
+historical conformance fixtures for the retired Grant, Callback and Managed
+contracts. The standalone continuation module reproduces this at compile time
+with `GOWORK=off go test -mod=readonly ./... -run '^$' -count=1`. The error
+begins in the Core conformance package with `ChildExecutionGrant`,
+`OwnedPhysicalRecovery` and `ManagedSafePoint`.
+
+Migrate those remaining assertions to native Effect and Run transitions,
+then run the full fixed-SHA static, race, coverage, security and integration
+targets. Independent review still requires a separate reviewer. GitHub CI
+remains disabled, and the PR remains open and unmerged.
 
 ## Historical checkpoint details
 
