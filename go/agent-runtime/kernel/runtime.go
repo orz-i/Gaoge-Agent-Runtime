@@ -34,9 +34,6 @@ func (runtime *Runtime) Cancel(
 	expectedRevision uint64,
 	reason string,
 ) (Snapshot, error) {
-	// These checks precede every write-capable Store control call. Preserve
-	// a direct Kernel-issued no-effect proof when a transient read or stale
-	// revision rejects cancellation before ApplyControl can begin.
 	current, err := runtime.Load(ctx, runID)
 	if err != nil {
 		return Snapshot{}, err

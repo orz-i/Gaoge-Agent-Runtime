@@ -172,18 +172,18 @@ func TestCancelWhileAgentIsRunningCannotRevokePhysicalOwner(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	grant, err := runtime.LookupChildExecution(t.Context(), root.ExecutionRefID)
-	if err != nil {
-		t.Fatal(err)
+	effect, err := runtime.LoadEffect(t.Context(), before.Run.Frontier)
+	if err != nil || effect.RunID != root.ExecutionRefID || effect.Kind != "model" || effect.Phase != kernel.EffectPending {
+		t.Fatalf("physical call is missing its original admission: %+v %v", effect, err)
 	}
 	_, err = runner.Cancel(t.Context(), harnessTurnID(t), "operator request")
-	if !errors.Is(err, kernel.ErrChildExecutionBusy) && !errors.Is(err, harness.ErrConflict) {
+	if !errors.Is(err, kernel.ErrEffectPending) {
 		t.Fatalf("active physical cancellation must reject: %v", err)
 	}
 	after, loadErr := runtime.Load(t.Context(), root.ExecutionRefID)
-	actualGrant, grantErr := runtime.LookupChildExecution(t.Context(), root.ExecutionRefID)
-	if loadErr != nil || grantErr != nil || !reflect.DeepEqual(before, after) || actualGrant != grant {
-		t.Fatalf("rejected Cancel changed owner: load=%v grant=%v", loadErr, grantErr)
+	actualEffect, effectErr := runtime.LoadEffect(t.Context(), effect.ID)
+	if loadErr != nil || effectErr != nil || !reflect.DeepEqual(before, after) || !reflect.DeepEqual(actualEffect, effect) {
+		t.Fatalf("rejected Cancel changed the original Run or Effect: load=%v effect=%v", loadErr, effectErr)
 	}
 	close(model.release)
 	select {

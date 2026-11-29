@@ -39,21 +39,17 @@ func newResumeTurnClock() *resumeTurnClock {
 }
 
 type resumeTurnFaultStore struct {
-	kernel.Store
+	*memory.Store
 	failed atomic.Bool
 }
 
 func (store *resumeTurnFaultStore) Commit(commitCtx context.Context, commitID string, commitRev uint64, commitMutation kernel.StoreMutation, commitAuth kernel.CommitAuthority) (kernel.Snapshot, bool, error) {
-	if commitAuth.Control == nil {
-		for _, event := range commitMutation.Events {
-			if event.Type == "agent.model_invocation.pending" && store.failed.CompareAndSwap(false, true) {
-				if _, _, err := store.Store.Commit(commitCtx, commitID, commitRev, commitMutation, commitAuth); err != nil {
-					return kernel.Snapshot{}, false, err
-				}
-				return kernel.Snapshot{}, false, errResumeTurnInterrupted
-			}
+	// The logical request is already frozen. Interrupt before the original
+	// Effect admission writes so the restarted Agent can still send it once.
+	for _, change := range commitMutation.Effects {
+		if change.Before == nil && change.After.Kind == "model" && store.failed.CompareAndSwap(false, true) {
+			return kernel.Snapshot{}, false, errResumeTurnInterrupted
 		}
-		return store.Store.Commit(commitCtx, commitID, commitRev, commitMutation, commitAuth)
 	}
 	return store.Store.Commit(commitCtx, commitID, commitRev, commitMutation, commitAuth)
 }
@@ -394,13 +390,13 @@ type interleavedResumeStore struct {
 	onResume func()
 }
 
-func (s *interleavedResumeStore) BeginPhysicalExecution(ctx context.Context, p kernel.PhysicalAdmission) (kernel.PhysicalAdmissionResult, error) {
-	if p.Candidate().Grant.AdmissionOperation == "resume" && s.onResume != nil {
+func (s *interleavedResumeStore) AcquireExecution(ctx context.Context, request kernel.ExecutionAcquireRequest) (kernel.ExecutionLease, error) {
+	if s.onResume != nil {
 		f := s.onResume
 		s.onResume = nil
 		f()
 	}
-	return s.Store.BeginPhysicalExecution(ctx, p)
+	return s.Store.AcquireExecution(ctx, request)
 }
 
 // A Ready delivery may finish the original Agent before the competing
@@ -449,17 +445,24 @@ func TestResumeTurnRejectsStaleDispatchWithoutHidingOriginalResult(t *testing.T)
 			t.Fatalf("original Agent continuation: %s %v", result.Run.Status, resumeErr)
 		}
 	}
-	if _, err = host.ResumeTurnAtRevision(t.Context(), start.Turn.ID, root.ExecutionRefID, current.Run.Revision); !errors.Is(err, kernel.ErrConflict) || errors.Is(err, harness.ErrExecutionOutcomeUnknown) {
+	if _, err = host.ResumeTurnAtRevision(t.Context(), start.Turn.ID, root.ExecutionRefID, current.Run.Revision); !errors.Is(err, kernel.ErrTerminal) || errors.Is(err, harness.ErrExecutionOutcomeUnknown) {
 		t.Fatalf("unexpected competing resume outcome: %v", err)
 	}
 	final, err := host.Refresh(t.Context(), start.Turn.ID)
 	if err != nil || final.Turn.Status != harness.TurnCompleted || calls != 2 {
 		t.Fatalf("original result hidden: turn=%s modelCalls=%d err=%v", final.Turn.Status, calls, err)
 	}
-	for _, item := range final.Items {
-		if phase, ok := harness.VerifiedExecutionDispatchGrant(item); ok && phase == "resume" {
-			t.Fatal("native Resume still wrote a Host grant")
-		}
+	completed, err := rt.Load(t.Context(), root.ExecutionRefID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	view, err := agent.ViewState(completed)
+	if err != nil || len(view.ModelInvocations) != 2 {
+		t.Fatalf("native continuation did not preserve both model attempts: %v", err)
+	}
+	effect, err := rt.LoadEffect(t.Context(), view.ModelInvocations[1].ID)
+	if err != nil || effect.Phase != kernel.EffectConsumed || effect.RunID != root.ExecutionRefID {
+		t.Fatalf("native continuation did not consume the original receipt: %+v %v", effect, err)
 	}
 }
 

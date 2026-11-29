@@ -297,15 +297,6 @@ func waitRetry(ctx context.Context, delay time.Duration) error {
 	}
 }
 
-func (runner *Runner) modelLeaseDuration() time.Duration {
-	const minimum = 2 * time.Minute
-	duration := runner.execution.Model.Timeout + 30*time.Second
-	if duration < minimum {
-		return minimum
-	}
-	return duration
-}
-
 func (runner *Runner) generateModelWithPolicy(
 	ctx context.Context,
 	request model.Request,

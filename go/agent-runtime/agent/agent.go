@@ -29,7 +29,7 @@ var (
 	ErrInvalidRequest       = errors.New("invalid agent run request")
 	ErrInvalidModelResponse = errors.New("invalid agent model response")
 	ErrModelFailure         = errors.New("agent model failure")
-	ErrModelInvocationBusy  = errors.New("agent model invocation execution is leased")
+	ErrModelInvocationBusy  = errors.New("agent model invocation is waiting to retry")
 	// ErrProviderBindingMismatch means a previously committed named Provider
 	// cannot be dispatched by the current Host binding. It is recoverable
 	// through restoring the trusted original binding or quarantining the Run,
@@ -75,7 +75,7 @@ func (runner *Runner) completeWithToolResult(
 		return kernel.Snapshot{}, err
 	}
 	completed, err := runner.commitNativeTransition(ctx, snapshot, kernel.Mutation{
-		Status: kernel.RunStatusCompleted, State: encodedState, Checkpoint: snapshot.Checkpoint,
+		Status: kernel.RunStatusCompleted, State: encodedState,
 		Result: &kernel.Result{
 			ContentType: "application/json",
 			Content:     append(json.RawMessage(nil), result.Content...),
@@ -832,22 +832,10 @@ func (runner *Runner) ResolveApproval(
 			return kernel.Snapshot{}, ErrApprovalRequired
 		}
 		if preflightErr := runner.approvalControlPreflight(ctx, snapshot); preflightErr != nil {
-			// No physical Grant, Run middleware or external effect has begun.
 			return kernel.Snapshot{}, preflightErr
 		}
 	}
-	// From this boundary onward a Run middleware, approval handler or
-	// Model/Tool may perform effects; no generic return error proves no-effect.
-	invocation := runInvocation(plugin.RunResolveApproval, snapshot)
-	return runner.withNativeSegment(ctx, snapshot, func(physicalCtx context.Context, scoped *Runner, admitted kernel.Snapshot) (kernel.Snapshot, error) {
-		freshState, decodeErr := decodeState(admitted.State)
-		if decodeErr != nil {
-			return admitted, decodeErr
-		}
-		return scoped.invokeNativeRun(physicalCtx, admitted, invocation, func(nextCtx context.Context) (kernel.Snapshot, error) {
-			return scoped.resolveApproval(nextCtx, admitted, freshState, response)
-		})
-	})
+	return runner.resolveApproval(ctx, snapshot, state, response)
 }
 
 func (runner *Runner) resolveApproval(
@@ -889,7 +877,7 @@ func (runner *Runner) resolveApproval(
 	}
 	proof := featurecontrol.Seal(snapshot.Run.ID, snapshot.Run.Revision,
 		string(kernel.ControlApproval), snapshot.Checkpoint.ID, encoded, resolved)
-	running, revoked, err := runner.runtime.ApplyControl(ctx, snapshot.Run.ID, snapshot.Run.Revision,
+	running, _, err := runner.runtime.ApplyControl(ctx, snapshot.Run.ID, snapshot.Run.Revision,
 		kernel.ControlGuard{Kind: kernel.ControlApproval, CheckpointID: snapshot.Checkpoint.ID}, kernel.Mutation{
 			Status: kernel.RunStatusRunning, State: encoded, Checkpoint: resolved,
 			Events: []kernel.EventDraft{event},
@@ -897,11 +885,10 @@ func (runner *Runner) resolveApproval(
 	if err != nil {
 		return kernel.Snapshot{}, err
 	}
-	// A fenced control cannot continue dispatching under a revoked owner.
-	if runner.deferResume || revoked || !runner.defaultRunOwner {
+	if _, bound := runner.runtime.BoundExecutionLease(); runner.deferResume || bound || !runner.defaultRunOwner {
 		return running, nil
 	}
-	return runner.drive(ctx, running)
+	return runner.Resume(ctx, running.Run.ID, running.Run.Revision)
 }
 
 // LoadRun returns one Agent Run snapshot for parent orchestrators and recovery.
@@ -960,15 +947,13 @@ func (runner *Runner) Resume(ctx context.Context, runID string, expectedRevision
 		return snapshot, ErrModelInvocationBusy
 	}
 	if state.ToolDispatchID != "" {
-		repaired, handled, recoveryErr := runner.reconcileOriginalToolReturnIfPresent(ctx, snapshot, state)
-		if handled {
-			return repaired, recoveryErr
+		repaired, recoveryErr := runner.reconcileToolReceipt(ctx, snapshot, state, state.ToolDispatchID)
+		if recoveryErr != nil {
+			return repaired, errors.Join(ErrToolOutcomeUnknown, recoveryErr)
 		}
-		return snapshot, runner.unresolvedToolReturn(state)
+		return repaired, nil
 	}
-	// Claim an execution segment BEFORE Run middleware and any Model/Tool
-	// side effect. A runner without RunExecution still follows the original
-	// pre-dispatch Store guard and will be rejected on fenced Runs.
+	// Lease the computation segment before admitting any new Model or Tool call.
 	resumed, resumeErr := runner.withNativeSegment(ctx, snapshot, func(physicalCtx context.Context, physical *Runner, admitted kernel.Snapshot) (kernel.Snapshot, error) {
 		invocation := runInvocation(plugin.RunResume, admitted)
 		return physical.invokeNativeRun(physicalCtx, admitted, invocation, func(nextCtx context.Context) (kernel.Snapshot, error) {
@@ -1125,10 +1110,6 @@ func (runner *Runner) driveStep(ctx context.Context, snapshot kernel.Snapshot) (
 		}
 		return snapshot, true, err
 	}
-	snapshot, state, invocation, err = runner.claimModelInvocationExecution(ctx, snapshot, state, invocation)
-	if err != nil {
-		return snapshot, true, err
-	}
 	snapshot, state, err = runner.executeModelInvocation(ctx, snapshot, state, invocation)
 	if err != nil {
 		current, loadErr := runner.runtime.Load(ctx, snapshot.Run.ID)
@@ -1179,7 +1160,6 @@ func (runner *Runner) driveStep(ctx context.Context, snapshot kernel.Snapshot) (
 		if errors.As(err, &denied) && errors.Is(denied.cause, ErrInvalidRequest) {
 			// A broken, frozen request cannot become valid on retry: report
 			// the permanent Host protocol violation as a terminal Run error.
-			// Expired/replaced execution Claims remain recoverable instead.
 			failed, failErr := runner.fail(ctx, snapshot, state, "agent.model_dispatch_invalid", err)
 			return failed, true, failErr
 		}
@@ -1194,6 +1174,7 @@ func (runner *Runner) driveStep(ctx context.Context, snapshot kernel.Snapshot) (
 			return failed, true, failErr
 		}
 		if model.IsRetryableError(err) {
+			invocation.ExecutionAttempt++
 			if int(invocation.ExecutionAttempt) >= runner.execution.Model.MaxAttempts {
 				code := model.ClassifiedErrorCode(err)
 				if code == "" {
@@ -1204,11 +1185,8 @@ func (runner *Runner) driveStep(ctx context.Context, snapshot kernel.Snapshot) (
 				)
 				return failed, true, failErr
 			}
-			released, releaseErr := runner.releaseModelInvocationExecution(ctx, snapshot, state, invocation)
-			if releaseErr != nil {
-				return released, true, errors.Join(err, releaseErr)
-			}
-			return released, true, err
+			delayed, delayErr := runner.delayModelRetry(ctx, snapshot, state, invocation)
+			return delayed, true, errors.Join(err, delayErr)
 		}
 		if errors.Is(err, ErrModelFailure) || errors.Is(err, ErrInvalidModelResponse) {
 			code := model.ClassifiedErrorCode(err)
@@ -2304,7 +2282,6 @@ func (runner *Runner) persistCompletedToolCall(
 ) (kernel.Snapshot, bool, error) {
 	state := execution.state
 	state.consumeToolCall(execution.call, string(result.Content), true)
-	snapshot.Checkpoint = nil // Consumed approval cannot authorize a later call.
 	if execution.definition.Terminal {
 		if len(state.PendingCalls) != 0 {
 			failed, failErr := runner.fail(ctx, snapshot, state, "agent.state_invalid", ErrInvalidRequest)
@@ -2318,7 +2295,7 @@ func (runner *Runner) persistCompletedToolCall(
 		return kernel.Snapshot{}, false, err
 	}
 	next, err := runner.commitNativeTransition(ctx, snapshot, kernel.Mutation{
-		Status: kernel.RunStatusRunning, State: encoded, Checkpoint: snapshot.Checkpoint,
+		Status: kernel.RunStatusRunning, State: encoded,
 		Events: []kernel.EventDraft{{
 			Type: "tool.completed", Message: result.Receipt.Disposition, Wakeup: true,
 			WakeupAt: agentWakeupAt(runner.clock.Now()),
@@ -2362,7 +2339,6 @@ func (runner *Runner) recordRecoverableToolError(
 		return runner.fail(ctx, snapshot, state, "agent.tool_error_invalid", err)
 	}
 	state.consumeToolCall(call, string(content), true)
-	snapshot.Checkpoint = nil
 	state.BlockedToolKeys = normalizedToolKeys(append(state.BlockedToolKeys, blockedToolKeys...))
 	// A third consecutive recoverable failure (even with different Tool
 	// arguments) has no productive Tool correction left. Other granted Tools
@@ -2378,7 +2354,7 @@ func (runner *Runner) recordRecoverableToolError(
 		return kernel.Snapshot{}, err
 	}
 	next, err := runner.commitNativeTransition(ctx, snapshot, kernel.Mutation{
-		Status: kernel.RunStatusRunning, State: encoded, Checkpoint: snapshot.Checkpoint,
+		Status: kernel.RunStatusRunning, State: encoded,
 		Events: []kernel.EventDraft{{
 			Type: "tool.correction_requested", Message: strings.TrimSpace(code), Wakeup: true,
 			WakeupAt: agentWakeupAt(runner.clock.Now()),

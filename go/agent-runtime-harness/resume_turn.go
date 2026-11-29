@@ -104,9 +104,6 @@ func (runner *Runner) resumeTurn(ctx context.Context, turnID string, expected *s
 	if err = validateRootRuntimeOwnership(invocation, runtimeSnapshot); err != nil {
 		return Snapshot{}, err
 	}
-	// Managed recovery is a separate source-bound continuation. Validate
-	// frozen admission first, but do not run ordinary restoration/preparation
-	// or terminal projection before native recovery admission or exact retirement repair.
 	if err = runner.requireFrozenAdmission(ctx, turn); err != nil {
 		return runner.resumeTurnError(ctx, turn, &runtimeSnapshot, err)
 	}
@@ -125,9 +122,6 @@ func (runner *Runner) resumeTurn(ctx context.Context, turnID string, expected *s
 	// projection is stale. The Run and unresolved interactions own this gate.
 	if status != TurnRunning {
 		return runner.syncRuntimeSnapshotWithRetry(ctx, turn, invocation, runtimeSnapshot)
-	}
-	if err = runner.requireFrozenAdmission(ctx, turn); err != nil {
-		return runner.resumeTurnError(ctx, turn, &runtimeSnapshot, err)
 	}
 	if err = runner.refreshStandardRemoteChildren(ctx, turn); err != nil {
 		return runner.resumeTurnError(ctx, turn, &runtimeSnapshot, err)

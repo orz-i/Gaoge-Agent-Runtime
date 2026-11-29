@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -61,14 +62,12 @@ type ModelInvocation struct {
 	ProviderResponseID string                `json:"providerResponseID,omitempty"`
 	Response           model.Response        `json:"response,omitempty"`
 
-	ErrorCode           string     `json:"errorCode,omitempty"`
-	OutcomeErrorCode    string     `json:"outcomeErrorCode,omitempty"`
-	OutcomeErrorDetail  string     `json:"outcomeErrorDetail,omitempty"`
-	DispatchAttempt     uint32     `json:"dispatchAttempt,omitempty"`
-	ExecutionAttempt    uint32     `json:"executionAttempt,omitempty"`
-	ExecutionLeaseUntil *time.Time `json:"executionLeaseUntil,omitempty"`
-	// RetryAfter is the Feature-owned ReadyAt gate for a released,
-	// retryable model call. It is not a second execution lease.
+	ErrorCode          string `json:"errorCode,omitempty"`
+	OutcomeErrorCode   string `json:"outcomeErrorCode,omitempty"`
+	OutcomeErrorDetail string `json:"outcomeErrorDetail,omitempty"`
+	DispatchAttempt    uint32 `json:"dispatchAttempt,omitempty"`
+	ExecutionAttempt   uint32 `json:"executionAttempt,omitempty"`
+	// RetryAfter gates retryable failures known to precede physical admission.
 	RetryAfter  *time.Time `json:"retryAfter,omitempty"`
 	CreatedAt   time.Time  `json:"createdAt"`
 	CompletedAt *time.Time `json:"completedAt,omitempty"`
@@ -210,10 +209,6 @@ func cloneModelInvocation(value ModelInvocation) ModelInvocation {
 	value.Request = model.CloneRequest(value.Request)
 	value.CatalogFingerprints = append([]string(nil), value.CatalogFingerprints...)
 	value.Response = model.CloneResponse(value.Response)
-	if value.ExecutionLeaseUntil != nil {
-		leaseUntil := value.ExecutionLeaseUntil.UTC()
-		value.ExecutionLeaseUntil = &leaseUntil
-	}
 	if value.RetryAfter != nil {
 		retryAfter := value.RetryAfter.UTC()
 		value.RetryAfter = &retryAfter
@@ -258,18 +253,15 @@ func validModelInvocations(values []ModelInvocation) bool {
 				return false
 			}
 			if invocation.Status == ModelInvocationPending {
-				if invocation.ErrorCode != "" ||
-					(invocation.RetryAfter != nil && (invocation.RetryAfter.IsZero() || invocation.ExecutionLeaseUntil != nil)) ||
-					(invocation.ExecutionLeaseUntil != nil && invocation.ExecutionAttempt == 0) ||
-					(invocation.ExecutionAttempt > 0 && invocation.ExecutionLeaseUntil == nil && invocation.RetryAfter == nil) {
+				if invocation.ErrorCode != "" || invocation.RetryAfter != nil &&
+					(invocation.RetryAfter.IsZero() || invocation.DispatchAttempt != 0 || invocation.ExecutionAttempt == 0) {
 					return false
 				}
-			} else if invocation.RetryAfter != nil || invocation.CompletedAt == nil || invocation.ExecutionLeaseUntil != nil || !validModelInvocationReceipt(invocation) {
+			} else if invocation.RetryAfter != nil || invocation.CompletedAt == nil || !validModelInvocationReceipt(invocation) {
 				return false
 			}
 		case ModelInvocationConsumed:
-			if len(invocation.CatalogFingerprints) != 0 || invocation.RetryAfter != nil || invocation.CompletedAt == nil || invocation.ConsumedAt == nil ||
-				invocation.ExecutionLeaseUntil != nil || !validModelInvocationReceipt(invocation) {
+			if len(invocation.CatalogFingerprints) != 0 || invocation.RetryAfter != nil || invocation.CompletedAt == nil || invocation.ConsumedAt == nil || !validModelInvocationReceipt(invocation) {
 				return false
 			}
 		default:
@@ -315,7 +307,7 @@ func completeModelInvocation(inv ModelInvocation, response model.Response, err e
 	inv.Status = ModelInvocationCompleted
 	inv.ProviderResponseID = strings.TrimSpace(response.ResponseID)
 	inv.Response = model.CloneResponse(response)
-	inv.ExecutionLeaseUntil, inv.RetryAfter = nil, nil
+	inv.RetryAfter = nil
 	if inv.CompletedAt == nil {
 		inv.CompletedAt = &now
 	}
@@ -718,8 +710,10 @@ func (runner *Runner) executeModelInvocation(
 	if invocation.Status != ModelInvocationPending {
 		return kernel.Snapshot{}, runState{}, ErrInvalidRequest
 	}
-	if invocation.ExecutionAttempt == 0 || invocation.ExecutionLeaseUntil == nil ||
-		!runner.clock.Now().UTC().Before(invocation.ExecutionLeaseUntil.UTC()) {
+	if invocation.DispatchAttempt != 0 {
+		return snapshot, state, ErrModelOutcomeUnknown
+	}
+	if invocation.RetryAfter != nil && runner.clock.Now().Before(*invocation.RetryAfter) {
 		return snapshot, state, ErrModelInvocationBusy
 	}
 	// A restart may reconstruct a Router with a different default provider.
@@ -730,13 +724,14 @@ func (runner *Runner) executeModelInvocation(
 	if err := runner.validatePendingModelToolDeclarations(ctx, snapshot, state, invocation); err != nil {
 		return snapshot, state, err
 	}
+	attempt := invocation.ExecutionAttempt + 1
 	startedAt := runner.clock.Now().UTC()
 	runner.recordTelemetry(ctx, observability.Event{
 		Scope: observability.ScopeModelInvocation, Phase: observability.PhaseStarted,
 		RunID: snapshot.Run.ID, RunKind: RunKind, Revision: snapshot.Run.Revision,
 		Status: string(snapshot.Run.Status), OperationID: invocation.ID,
 		Operation: "generate", Provider: invocation.Provider, Model: invocation.Model,
-		Attempt: int(invocation.ExecutionAttempt), ObservedAt: startedAt,
+		Attempt: int(attempt), ObservedAt: startedAt,
 	})
 	runner.publish(ctx, snapshot.Run.ID, plugin.Event{
 		Type: EventModelStarted, Message: invocation.ID, Revision: snapshot.Run.Revision, Status: string(snapshot.Run.Status),
@@ -766,17 +761,11 @@ func (runner *Runner) executeModelInvocation(
 	atomicBudget := runner.modelBudget(invocation.SamplingPlan)
 	response, err := runner.generateModelWithPolicyGuarded(generateCtx, model.CloneRequest(invocation.Request), snapshot.Run.DeadlineAt,
 		func(dispatchCtx context.Context, candidate model.Request) error {
-			// Resolve and revalidate Catalog authority first: a slow external
-			// Hosted Tool resolver can also outlive the claim lease. The
-			// committed Revision/lease and Store epoch checks MUST be last,
-			// after all such waits and immediately before Provider dispatch.
+			// The original Run revision and lease are checked in the same
+			// transaction that admits the Effect after Catalog and limiter waits.
 			if err := runner.validatePendingModelToolDeclarations(dispatchCtx, snapshot, state, invocation); err != nil {
 				return err
 			}
-			// The named binding can change while ModelMiddleware, Tool
-			// discovery or the shared concurrency limiter holds this call.
-			// Recheck after every such wait, before the final claim/epoch
-			// guards and physical Provider dispatch.
 			if !matchesProviderBindingForRequest(runner.model, invocation, candidate) {
 				return ErrProviderBindingMismatch
 			}
@@ -788,27 +777,25 @@ func (runner *Runner) executeModelInvocation(
 					return planErr
 				}
 			}
-			if err := runner.validateModelInvocationClaim(dispatchCtx, snapshot, invocation); err != nil {
+			if err := runner.requireNativeAdmission(dispatchCtx, snapshot.Run); err != nil {
 				return err
 			}
-			if err := runner.runtime.RequireExecution(dispatchCtx, snapshot.Run.ID); err != nil {
-				return err
-			}
-			if invocation.DispatchAttempt != 0 {
-				return ErrModelOutcomeUnknown
-			}
-			if invocation.SamplingPlan == nil {
-				plan, err := newPhysicalSamplingPlan(invocation.Request, candidate)
+			admitted := invocation
+			if admitted.SamplingPlan == nil {
+				plan, err := newPhysicalSamplingPlan(admitted.Request, candidate)
 				if err != nil {
 					return err
 				}
-				invocation.SamplingPlan = plan
+				admitted.SamplingPlan = plan
 			}
-			invocation.DispatchAttempt = invocation.ExecutionAttempt
-			if !replaceLastModelInvocation(&state, invocation) {
+			admitted.ExecutionAttempt, admitted.DispatchAttempt = attempt, attempt
+			admitted.RetryAfter = nil
+			nextState := state
+			nextState.ModelInvocations = slices.Clone(state.ModelInvocations)
+			if !replaceLastModelInvocation(&nextState, admitted) {
 				return ErrInvalidRequest
 			}
-			encoded, err := encodeState(state)
+			encoded, err := encodeState(nextState)
 			if err != nil {
 				return err
 			}
@@ -820,7 +807,8 @@ func (runner *Runner) executeModelInvocation(
 			if err != nil {
 				return err
 			}
-			snapshot = staged
+			snapshot, state = staged, nextState
+			invocation = admitted
 			return nil
 		},
 		&authority,
@@ -835,9 +823,8 @@ func (runner *Runner) executeModelInvocation(
 	knownRejection := model.IsResponseRejectedError(err) && response.Usage != nil && model.ValidUsage(response.Usage)
 	var denied modelPreDispatchDenied
 	if errors.As(err, &denied) {
-		// Nothing reached the Provider. Keep the committed pending Claim
-		// recoverable without consuming a retry or forging a Model receipt.
-		// Retain any downstream budget reconciliation errors as well.
+		// A failed admission ACK cannot authorize dispatch. Resume consults
+		// the original Effect before deciding how this invocation can proceed.
 		return snapshot, state, err
 	}
 	if err != nil && !late && !knownRejection {
@@ -861,7 +848,7 @@ func (runner *Runner) executeModelInvocation(
 			RunID: snapshot.Run.ID, RunKind: RunKind, Revision: snapshot.Run.Revision,
 			Status: string(snapshot.Run.Status), OperationID: invocation.ID,
 			Operation: "generate", Provider: invocation.Provider, Model: invocation.Model,
-			Attempt: int(invocation.ExecutionAttempt), ErrorCode: errorCode,
+			Attempt: int(attempt), ErrorCode: errorCode,
 			ObservedAt: endedAt, Duration: endedAt.Sub(startedAt),
 		})
 		return snapshot, state, cause
@@ -873,7 +860,7 @@ func (runner *Runner) executeModelInvocation(
 			RunID: snapshot.Run.ID, RunKind: RunKind, Revision: snapshot.Run.Revision,
 			Status: string(snapshot.Run.Status), OperationID: invocation.ID,
 			Operation: "generate", Provider: invocation.Provider, Model: invocation.Model,
-			Attempt: int(invocation.ExecutionAttempt), ErrorCode: "invalid_response",
+			Attempt: int(attempt), ErrorCode: "invalid_response",
 			ObservedAt: endedAt, Duration: endedAt.Sub(startedAt),
 		})
 		return snapshot, state, ErrInvalidModelResponse
@@ -977,63 +964,7 @@ func (runner *Runner) executeModelInvocation(
 	return next, state, nil
 }
 
-// validateModelInvocationClaim checks the current committed Run Revision
-// AFTER all ModelMiddleware and semaphore waits, at the physical Provider
-// boundary. Claim identity, attempt and hash are already sealed by the
-// previous successful Kernel Apply, so any valid claimant/takeover or other
-// change necessarily increments Revision. Do not unmarshal the full Agent
-// state a second time here: that would amplify long-session read costs.
-// The local Claim lease is checked independently, including in unfenced Runs.
-func (runner *Runner) validateModelInvocationClaim(
-	ctx context.Context, snapshot kernel.Snapshot, claimed ModelInvocation,
-) error {
-	if claimed.Status != ModelInvocationPending || claimed.ExecutionAttempt == 0 ||
-		claimed.ExecutionLeaseUntil == nil ||
-		!runner.clock.Now().UTC().Before(claimed.ExecutionLeaseUntil.UTC()) {
-		return ErrModelInvocationBusy
-	}
-	current, err := runner.runtime.Load(ctx, snapshot.Run.ID)
-	if err != nil {
-		return err
-	}
-	if current.Run.Status != kernel.RunStatusRunning || current.Run.Revision != snapshot.Run.Revision {
-		return kernel.ErrConflict
-	}
-	return nil
-}
-
-func (runner *Runner) claimModelInvocationExecution(
-	ctx context.Context,
-	snapshot kernel.Snapshot,
-	state runState,
-	invocation ModelInvocation,
-) (kernel.Snapshot, runState, ModelInvocation, error) {
-	if invocation.Status == ModelInvocationCompleted {
-		return snapshot, state, invocation, nil
-	}
-	if invocation.Status != ModelInvocationPending {
-		return snapshot, state, invocation, ErrInvalidRequest
-	}
-	if invocation.DispatchAttempt != 0 {
-		return snapshot, state, invocation, ErrModelOutcomeUnknown
-	}
-	now := runner.clock.Now().UTC()
-	if (invocation.ExecutionLeaseUntil != nil && now.Before(invocation.ExecutionLeaseUntil.UTC())) ||
-		(invocation.RetryAfter != nil && now.Before(invocation.RetryAfter.UTC())) {
-		return snapshot, state, invocation, ErrModelInvocationBusy
-	}
-	leaseUntil := now.Add(runner.modelLeaseDuration())
-	invocation.RetryAfter = nil
-	invocation.ExecutionAttempt++
-	invocation.ExecutionLeaseUntil = &leaseUntil
-	next, err := runner.commitInvocationState(ctx, snapshot, &state, invocation, kernel.EventDraft{Type: "agent.model_invocation.claimed", Message: invocation.ID, Wakeup: true, WakeupAt: &leaseUntil})
-	if err != nil {
-		return snapshot, state, invocation, err
-	}
-	return next, state, invocation, nil
-}
-
-func (runner *Runner) releaseModelInvocationExecution(
+func (runner *Runner) delayModelRetry(
 	ctx context.Context,
 	snapshot kernel.Snapshot,
 	state runState,
@@ -1042,29 +973,18 @@ func (runner *Runner) releaseModelInvocationExecution(
 	if invocation.DispatchAttempt != 0 {
 		return snapshot, ErrModelOutcomeUnknown
 	}
-	if invocation.Status != ModelInvocationPending || invocation.ExecutionLeaseUntil == nil {
-		return snapshot, nil
-	}
-	invocation.ExecutionLeaseUntil = nil
 	delay := retryDelay(runner.execution.Model, int(invocation.ExecutionAttempt), invocation.ID)
 	wakeupAt := runner.clock.Now().UTC().Add(delay)
-	// One Feature-owned retry eligibility applies to every Agent Runner.
-	// No legacy immediate-Resume compatibility path remains.
 	invocation.RetryAfter = &wakeupAt
-	return runner.commitInvocationState(ctx, snapshot, &state, invocation, kernel.EventDraft{Type: "agent.model_invocation.retryable", Message: invocation.ID, Wakeup: true, WakeupAt: &wakeupAt})
-}
-
-// Claim and release, including managed recovery of an undispatched claim,
-// update one original invocation and its existing Run journal.
-func (runner *Runner) commitInvocationState(ctx context.Context, snapshot kernel.Snapshot, state *runState, inv ModelInvocation, event kernel.EventDraft) (kernel.Snapshot, error) {
-	if !replaceLastModelInvocation(state, inv) {
+	if !replaceLastModelInvocation(&state, invocation) {
 		return snapshot, ErrInvalidRequest
 	}
-	encoded, err := encodeState(*state)
+	encoded, err := encodeState(state)
 	if err != nil {
 		return snapshot, err
 	}
-	return runner.commitNativeTransition(ctx, snapshot, kernel.Mutation{Status: kernel.RunStatusRunning, State: encoded, Checkpoint: snapshot.Checkpoint, Events: []kernel.EventDraft{event}})
+	return runner.commitNativeTransition(ctx, snapshot, kernel.Mutation{Status: kernel.RunStatusRunning, State: encoded, Checkpoint: snapshot.Checkpoint,
+		Events: []kernel.EventDraft{{Type: "agent.model_invocation.retryable", Message: invocation.ID, Wakeup: true, WakeupAt: &wakeupAt}}})
 }
 
 // The physical Tool subset and its original Catalog fingerprints travel

@@ -10,7 +10,6 @@ import (
 	harness "github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-harness"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/agent"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/budget"
-	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/handoff"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/memory"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/model"
@@ -130,27 +129,16 @@ func TestAgentSessionDelegatesAuthorizedSubAgentWithoutAnotherInterpreter(t *tes
 	store := harness.NewMemoryStore()
 	options := agentSessionOptions(t, runs, store, &agentSessionModel{})
 	childCalls := 0
-	childModel := &agentSessionModel{generate: func(request model.Request) (model.Response, error) {
-		childCalls++
-		if request.Model != "specialist-model" {
-			t.Fatalf("foreign model selected for child: %q", request.Model)
-		}
-		return model.Response{Content: "specialist evidence"}, nil
-	}}
-	child, err := agent.NewRunner(agent.Dependencies{Runtime: options.Runtime, Model: childModel})
-	if err != nil {
-		t.Fatal(err)
-	}
-	routes, err := handoff.New(handoff.Config{Local: child})
-	if err != nil {
-		t.Fatal(err)
-	}
 	relations, err := runrelation.New(memory.NewRunRelationStore(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	parentCalls := 0
 	options.Model = &agentSessionModel{generate: func(request model.Request) (model.Response, error) {
+		if request.Model == "specialist-model" {
+			childCalls++
+			return model.Response{Content: "specialist evidence"}, nil
+		}
 		parentCalls++
 		for _, message := range request.Messages {
 			if message.Role == model.RoleTool {
@@ -171,7 +159,6 @@ func TestAgentSessionDelegatesAuthorizedSubAgentWithoutAnotherInterpreter(t *tes
 		}
 		return model.Response{ToolCalls: []tools.Call{{ID: "delegate-1", ToolKey: harness.DelegationToolKey, Arguments: json.RawMessage(`{"memberID":"specialist","goal":"Find evidence"}`)}}}, nil
 	}}
-	options.Handoffs = routes
 	options.Relations = relations
 	options.DelegationPolicy = hostSelectedAgentPolicy{MemberID: "specialist", MemberRevision: "v1", Agent: agent.StartRequest{Model: "specialist-model"}}
 	options.Session.Config.DelegationPolicy = harness.DelegationPolicySnapshot{MaxDepth: 1}
@@ -191,6 +178,10 @@ func TestAgentSessionDelegatesAuthorizedSubAgentWithoutAnotherInterpreter(t *tes
 	if err != nil || len(children) != 1 {
 		t.Fatalf("missing original delegated relation: %+v err=%v", children, err)
 	}
+	child, err := options.Runtime.Load(t.Context(), children[0].ChildRunID)
+	if err != nil || child.Run.Kind != agent.RunKind || child.Run.LogicalParentRunID != inv.ExecutionRefID || child.Run.Status != kernel.RunStatusCompleted {
+		t.Fatalf("missing original native child: %+v %v", child.Run, err)
+	}
 	// A reopened Session must resume against the original Host-selected route.
 	options.Session.Transcript = nil
 	reopened, err := harness.OpenAgentSession(options)
@@ -202,7 +193,7 @@ func TestAgentSessionDelegatesAuthorizedSubAgentWithoutAnotherInterpreter(t *tes
 		t.Fatalf("delegated recovery: status=%s err=%v childCalls=%d", again.Turn.Status, err, childCalls)
 	}
 	withoutRoute := options
-	withoutRoute.Handoffs, withoutRoute.Relations, withoutRoute.DelegationPolicy = nil, nil, nil
+	withoutRoute.Relations, withoutRoute.DelegationPolicy = nil, nil
 	minimal, err := harness.OpenAgentSession(withoutRoute)
 	if err != nil {
 		t.Fatalf("depth alone should not require a delegation engine: %v", err)
@@ -305,12 +296,8 @@ func TestAgentSessionMemberOnlyToolsAreNotOfferedToRoot(t *testing.T) {
 	private := harness.SessionTool{Registration: registration, Policy: harness.ToolPolicySnapshot{
 		DefinitionVersion: "v1", ExecutionMode: "local_dispatch", ApprovalMode: "never", SideEffectLevel: "read",
 	}}
-	memberRegistry, err := tools.NewRegistry([]tools.Registration{registration})
-	if err != nil {
-		t.Fatal(err)
-	}
 	childCalls := 0
-	childModel := &agentSessionModel{generate: func(request model.Request) (model.Response, error) {
+	generateChild := func(request model.Request) (model.Response, error) {
 		childCalls++
 		if request.Model != "specialist-model" || len(request.Tools) != 1 || request.Tools[0].Key != privateKey {
 			t.Fatalf("specialist received wrong model/tool grant: model=%q tools=%+v", request.Model, request.Tools)
@@ -321,20 +308,15 @@ func TestAgentSessionMemberOnlyToolsAreNotOfferedToRoot(t *testing.T) {
 			}
 		}
 		return model.Response{ToolCalls: []tools.Call{{ID: "private-tool-1", ToolKey: privateKey, Arguments: json.RawMessage(`{}`)}}}, nil
-	}}
-	child, err := agent.NewRunner(agent.Dependencies{Runtime: options.Runtime, Model: childModel, Catalog: memberRegistry, Executor: memberRegistry})
-	if err != nil {
-		t.Fatal(err)
-	}
-	routes, err := handoff.New(handoff.Config{Local: child})
-	if err != nil {
-		t.Fatal(err)
 	}
 	relations, err := runrelation.New(memory.NewRunRelationStore(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	options.Model = &agentSessionModel{generate: func(request model.Request) (model.Response, error) {
+		if request.Model == "specialist-model" {
+			return generateChild(request)
+		}
 		if len(request.Tools) != 1 || request.Tools[0].Key != harness.DelegationToolKey {
 			t.Fatalf("root inherited specialist-private Tool: %+v", request.Tools)
 		}
@@ -345,7 +327,7 @@ func TestAgentSessionMemberOnlyToolsAreNotOfferedToRoot(t *testing.T) {
 		}
 		return model.Response{ToolCalls: []tools.Call{{ID: "delegate-specialist", ToolKey: harness.DelegationToolKey, Arguments: json.RawMessage(`{"memberID":"specialist","goal":"Read the secret evidence"}`)}}}, nil
 	}}
-	options.Handoffs, options.Relations = routes, relations
+	options.Relations = relations
 	options.DelegationPolicy = hostSelectedAgentPolicy{MemberID: "specialist", MemberRevision: "v3", Agent: agent.StartRequest{Model: "specialist-model", ToolKeys: []string{privateKey}}}
 	options.MemberTools = []harness.SessionTool{private}
 	options.Session.Config.DelegationPolicy = harness.DelegationPolicySnapshot{MaxDepth: 1, LocalToolGrants: []harness.DelegatedLocalToolGrant{{MemberID: "specialist", MemberRevision: "v3", ToolKey: privateKey}}}
@@ -463,20 +445,6 @@ func TestAgentSessionSharedBudgetCoversSelectedSubAgent(t *testing.T) {
 	if err != nil || again.Turn.Status != harness.TurnCompleted || steps != 4 || privateCalls != 1 {
 		t.Fatalf("budgeted child restart changed physical execution: status=%s err=%v steps=%d", again.Turn.Status, err, steps)
 	}
-	foreign := options
-	foreign.Handoffs, _ = handoff.New(handoff.Config{Local: &unmeteredTestChild{runtime: options.Runtime}})
-	if _, err := harness.OpenAgentSession(foreign); !errors.Is(err, harness.ErrInvalidRequest) {
-		t.Fatalf("unmetered foreign child route admitted: %v", err)
-	}
-}
-
-type unmeteredTestChild struct{ runtime *kernel.Runtime }
-
-func (child *unmeteredTestChild) StartRun(_ context.Context, _ agent.StartRequest) (kernel.Snapshot, error) {
-	return kernel.Snapshot{}, nil
-}
-func (child *unmeteredTestChild) LoadRun(_ context.Context, _ string) (kernel.Snapshot, error) {
-	return kernel.Snapshot{}, nil
 }
 
 func TestAgentSessionLifecycleControlsRequireOriginalActor(t *testing.T) {

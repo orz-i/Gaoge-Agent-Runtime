@@ -28,14 +28,6 @@ func (r *Runner) ReconcileExternalToolForControl(ctx context.Context, id string,
 	return r.ReconcileToolOutcome(ctx, id, rev, callID)
 }
 
-func (r *Runner) reconcileOriginalToolReturnIfPresent(ctx context.Context, s kernel.Snapshot, state runState) (kernel.Snapshot, bool, error) {
-	if state.ToolDispatchID == "" {
-		return s, false, nil
-	}
-	out, err := r.reconcileToolReceipt(ctx, s, state, state.ToolDispatchID)
-	return out, true, err
-}
-
 func (r *Runner) reconcileToolReceipt(ctx context.Context, s kernel.Snapshot, state runState, callID string) (kernel.Snapshot, error) {
 	if s.Run.Status != kernel.RunStatusRunning {
 		return s, ErrToolOutcomeUnknown

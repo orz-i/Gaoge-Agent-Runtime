@@ -28,8 +28,7 @@ func (s *runState) stageToolReceipt(call tools.Call, outcome toolOutcomeReceipt)
 	if entry != nil && entry.Outcome != nil {
 		return ErrToolReceiptMismatch
 	}
-	// Terminal facts retain receipt arrival order, independently of child
-	// dispatch order. The business loop consumes them only after retirement.
+	// Retain receipt arrival order, independently of child dispatch order.
 	var wait *PendingTool
 	if entry != nil {
 		wait = clonePendingTool(entry.Wait)
