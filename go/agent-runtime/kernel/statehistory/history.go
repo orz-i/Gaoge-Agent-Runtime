@@ -11,6 +11,9 @@ import (
 	"fmt"
 )
 
+// AgentEvidenceVersion is the current sealed Agent state format.
+const AgentEvidenceVersion = "agent-state-opaque-v6"
+
 // A span selects one exact ordered history prefix or suffix. Offsets refer
 // to the hot JSON array. Generation is the revision at which that selected
 // stream was first written; entries before Count are immutable.
@@ -178,7 +181,7 @@ func decompose(kind string, state json.RawMessage) split {
 	}
 	root := fields(state)
 	var evidence struct{ Version string }
-	if json.Unmarshal(root["_originalStateEvidence"].value, &evidence) != nil || evidence.Version != "agent-state-opaque-v5" {
+	if json.Unmarshal(root["_originalStateEvidence"].value, &evidence) != nil || evidence.Version != AgentEvidenceVersion {
 		return raw
 	}
 	transcript := root["messages"].value
