@@ -111,12 +111,9 @@ func withOriginalKernelRetryWitness(
 	return withOriginalKernelTerminalWitness(ctx, owner, snapshot)
 }
 
-// withOriginalRetryAuthority performs the read-only Kernel side of a
-// subsequent Retry before Store attempts atomic Attempt rotation. The
-// original physical Run may be missing ONLY when the Store's durable exact
-// Start no-effect or no-physical-effect path independently permits Retry.
-// Any existing Running/Waiting/Paused Kernel Run categorically forbids a
-// second physical execution, even if historical Harness rows say Failed.
+// withOriginalRetryAuthority binds the Host's Attempt rotation to the observed
+// terminal outcome. Runtime checks the same predecessor in the creation
+// transaction before admitting any work for the selected Attempt.
 func (runner *Runner) withOriginalRetryAuthority(
 	ctx context.Context, turn Turn, owner Invocation,
 ) (context.Context, error) {

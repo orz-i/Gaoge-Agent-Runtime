@@ -193,7 +193,8 @@ func (store *KernelStore) Create(
 			return e
 		}
 		scoped := &KernelStore{db: tx}
-		if e := kernel.ValidateCreationRetry(ctx, record.BudgetEnrollment, scoped.Load, scoped.LoadCreationDecision); e != nil {
+		if e := kernel.ValidateCreationRetry(ctx, record.Run.ID, record.RetryOf, record.CanRetryRoot(),
+			record.BudgetEnrollment, scoped.Load, scoped.LoadCreationDecision); e != nil {
 			return e
 		}
 		if e := kernel.EnrollRunBudget(ctx, sqlledger.Store{DB: tx.Statement.ConnPool, Lock: tx.Name() == "postgres"}, record); e != nil {

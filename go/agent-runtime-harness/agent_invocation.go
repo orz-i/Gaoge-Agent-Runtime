@@ -267,7 +267,7 @@ func (runner *Runner) startInvocationAttempt(
 	start := rootAgentStartRequest(config, invocation.ExecutionRefID, actor, thread,
 		requestID, input.Goal, input.InitialToolKeys, input.RequiredToolKeys)
 	start.CallAllowance = input.CallAllowance
-	return runner.startOriginalRoot(ctx, invocation, "start-retry", start)
+	return runner.startOriginalRoot(ctx, invocation, start)
 }
 
 // CancelInvocation stops the original delegated Run and projects its outcome.

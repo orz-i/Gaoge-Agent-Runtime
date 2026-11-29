@@ -306,6 +306,7 @@ type StartRequest struct {
 	ParentRunID        string
 	LogicalParentRunID string
 	OriginFingerprint  string
+	RetryOf            string `json:",omitempty"`
 	Goal               string
 	Instructions       string
 	Model              string
@@ -604,7 +605,7 @@ func (runner *Runner) PrepareRun(ctx context.Context, request StartRequest) (ker
 
 func (runner *Runner) startRun(ctx context.Context, request StartRequest, deferred bool) (kernel.Snapshot, error) {
 	if runner == nil || strings.TrimSpace(request.Goal) == "" ||
-		((!runner.defaultRunOwner || request.ParentRunID != "" || request.LogicalParentRunID != "") && strings.TrimSpace(request.ID) == "") {
+		((!runner.defaultRunOwner || request.ParentRunID != "" || request.LogicalParentRunID != "" || request.RetryOf != "") && strings.TrimSpace(request.ID) == "") {
 		// Native durability cannot recover an uncertain Create when the
 		// caller never knew the generated Run ID. RequestID alone is not a
 		// Store-enforced unique idempotency key.
@@ -664,6 +665,7 @@ func (runner *Runner) prepareStartState(ctx context.Context, request StartReques
 	}
 	parented := request.ParentRunID != "" || request.LogicalParentRunID != ""
 	if request.MaxModelOutputTokens < 0 || parented != (request.OriginFingerprint != "") ||
+		(parented && request.RetryOf != "") ||
 		(parented && !validFrozenOriginFingerprint(request.OriginFingerprint)) ||
 		(request.ParentRunID != "" && request.LogicalParentRunID != "") {
 		return nil, ErrInvalidRequest
@@ -769,6 +771,7 @@ func (runner *Runner) createPreparedRun(ctx context.Context, request StartReques
 		ID: request.ID, Kind: RunKind, Actor: request.Actor, Thread: request.Thread,
 		Budget:            enrollment,
 		ExecutionRequired: true,
+		RetryOf:           request.RetryOf,
 		RequestID:         request.RequestID, ParentRunID: request.ParentRunID, LogicalParentRunID: request.LogicalParentRunID,
 		Goal: request.Goal, DeadlineAt: request.DeadlineAt, State: encoded,
 		Events: []kernel.EventDraft{{

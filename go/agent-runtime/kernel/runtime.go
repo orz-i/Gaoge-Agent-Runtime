@@ -181,6 +181,7 @@ func (runtime *Runtime) Create(ctx context.Context, request CreateRequest) (Snap
 	}
 	record := Record{
 		ExecutionRequired: request.ExecutionRequired,
+		RetryOf:           request.RetryOf,
 		Run: Run{
 			ID: runID, Kind: request.Kind, Actor: request.Actor, Thread: request.Thread,
 			RequestID: strings.TrimSpace(request.RequestID), ParentRunID: request.ParentRunID, LogicalParentRunID: request.LogicalParentRunID,

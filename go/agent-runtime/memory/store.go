@@ -135,7 +135,7 @@ func (store *Store) Create(ctx context.Context, record kernel.Record, events []k
 	if _, err := store.validateLiveRunOwners(ctx, record.Run); err != nil {
 		return kernel.Snapshot{}, err
 	}
-	if err := store.validateCreationRetry(ctx, record.BudgetEnrollment); err != nil {
+	if err := store.validateCreationRetry(ctx, record.Run.ID, record.RetryOf, record.CanRetryRoot(), record.BudgetEnrollment); err != nil {
 		return kernel.Snapshot{}, err
 	}
 	if err := kernel.EnrollRunBudget(ctx, store.ledgers, record); err != nil {
@@ -170,7 +170,7 @@ func (s *Store) DecideBeforeCreate(ctx context.Context, q kernel.RunCreationDeci
 		}
 		return c, nil
 	}
-	if err := s.validateCreationRetry(ctx, &q.Budget); err != nil {
+	if err := s.validateCreationRetry(ctx, q.RunID, q.RetryOf, q.LogicalParentRunID == "", &q.Budget); err != nil {
 		return zero, err
 	}
 	if err := budget.CloseBeforeEnrollment(ctx, s.ledgers, q.RunID, q.Budget); err != nil {
@@ -196,8 +196,8 @@ func (s *Store) LoadCreationDecision(ctx context.Context, id string) (kernel.Run
 	return s.loadCreationDecision(ctx, id)
 }
 
-func (s *Store) validateCreationRetry(ctx context.Context, e *budget.RunEnrollment) error {
-	return kernel.ValidateCreationRetry(ctx, e, func(_ context.Context, id string) (kernel.Snapshot, error) {
+func (s *Store) validateCreationRetry(ctx context.Context, runID, retryOf string, root bool, e *budget.RunEnrollment) error {
+	return kernel.ValidateCreationRetry(ctx, runID, retryOf, root, e, func(_ context.Context, id string) (kernel.Snapshot, error) {
 		return s.snapshotLocked(id)
 	}, s.loadCreationDecision)
 }

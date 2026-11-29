@@ -27,10 +27,15 @@ type Record struct {
 	// This flag is NOT another persisted status or mutable Run field.
 	ExecutionRequired bool
 	BudgetEnrollment  *budget.RunEnrollment // creation-only, never a mutable binding
+	RetryOf           string                // creation-only predecessor of a selected root Retry
 	Run               Run
 	State             json.RawMessage
 	Checkpoint        *Checkpoint
 	Result            *Result
+}
+
+func (r Record) CanRetryRoot() bool {
+	return r.ExecutionRequired && r.Run.Kind == "agent" && RunParentID(r.Run) == ""
 }
 
 // NeedsTransitionProjection reports whether one committed transition must be

@@ -75,7 +75,7 @@ func (s *Store) DecideBeforeCreate(ctx context.Context, q kernel.RunCreationDeci
 		return zero, kernel.ErrConflict
 	}
 	if fresh {
-		if err = sqliteValidateCreationRetry(ctx, tx, &q.Budget); err != nil {
+		if err = sqliteValidateCreationRetry(ctx, tx, q.RunID, q.RetryOf, q.LogicalParentRunID == "", &q.Budget); err != nil {
 			return zero, err
 		}
 		if err = budget.CloseBeforeEnrollment(ctx, sqlledger.Store{DB: tx}, q.RunID, q.Budget); err != nil {
@@ -104,8 +104,8 @@ func (s *Store) LoadCreationDecision(ctx context.Context, id string) (kernel.Run
 	return sqliteLoadCreationDecision(ctx, s.db, id)
 }
 
-func sqliteValidateCreationRetry(ctx context.Context, tx *sql.Tx, e *budget.RunEnrollment) error {
-	return kernel.ValidateCreationRetry(ctx, e, func(ctx context.Context, id string) (kernel.Snapshot, error) {
+func sqliteValidateCreationRetry(ctx context.Context, tx *sql.Tx, runID, retryOf string, root bool, e *budget.RunEnrollment) error {
+	return kernel.ValidateCreationRetry(ctx, runID, retryOf, root, e, func(ctx context.Context, id string) (kernel.Snapshot, error) {
 		return loadTx(ctx, tx, id)
 	}, func(ctx context.Context, id string) (kernel.RunCreationDecision, error) {
 		return sqliteLoadCreationDecision(ctx, tx, id)

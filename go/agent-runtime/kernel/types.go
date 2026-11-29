@@ -135,6 +135,7 @@ type CreateRequest struct {
 	RequestID          string
 	ParentRunID        string
 	LogicalParentRunID string
+	RetryOf            string
 	Goal               string
 	DeadlineAt         *time.Time
 	State              json.RawMessage

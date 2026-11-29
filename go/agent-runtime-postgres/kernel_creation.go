@@ -71,7 +71,7 @@ func (s *KernelStore) DecideBeforeCreate(ctx context.Context, q kernel.RunCreati
 			return nil
 		}
 		scoped := &KernelStore{db: tx}
-		if e = kernel.ValidateCreationRetry(ctx, &q.Budget, scoped.Load, scoped.LoadCreationDecision); e != nil {
+		if e = kernel.ValidateCreationRetry(ctx, q.RunID, q.RetryOf, q.LogicalParentRunID == "", &q.Budget, scoped.Load, scoped.LoadCreationDecision); e != nil {
 			return e
 		}
 		return budget.CloseBeforeEnrollment(ctx, sqlledger.Store{DB: tx.Statement.ConnPool, Lock: tx.Name() == "postgres"}, q.RunID, q.Budget)

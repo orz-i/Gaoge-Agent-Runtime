@@ -145,7 +145,7 @@ func (runner *Runner) startAgentPhysical(
 		firstNonEmpty(strings.TrimSpace(request.RequestID), invocation.TurnID), request.Goal,
 		request.InitialToolKeys, request.RequiredToolKeys)
 	start.CallAllowance = request.CallAllowance
-	return runner.startOriginalRoot(ctx, invocation, "start", start)
+	return runner.startOriginalRoot(ctx, invocation, start)
 }
 
 func (runner *Runner) resumeAgentStart(

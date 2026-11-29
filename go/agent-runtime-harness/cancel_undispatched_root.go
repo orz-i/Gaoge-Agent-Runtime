@@ -20,14 +20,14 @@ func (runner *Runner) uncreatedRootSelection(ctx context.Context, turn Turn, inv
 	if err != nil {
 		return q, err
 	}
+	q.RetryOf, err = runner.selectedRetryPredecessor(ctx, inv)
+	if err != nil {
+		return q, err
+	}
 	if config.SharedBudget != nil {
 		q.Budget = budget.RunEnrollment{ScopeID: turn.ID, Limits: *config.SharedBudget}
-		if inv.Attempt > 1 {
-			selection, err := nativeRetrySelection(ctx, runner.store, inv)
-			if err != nil {
-				return q, err
-			}
-			q.Budget.Retry = budget.RootRetryGrant{InvocationID: inv.ID, OriginalRunID: selection.Previous.ExecutionRefID, Attempt: inv.Attempt, Active: true}
+		if q.RetryOf != "" {
+			q.Budget.Retry = budget.RootRetryGrant{InvocationID: inv.ID, OriginalRunID: q.RetryOf, Attempt: inv.Attempt, Active: true}
 		}
 	}
 	return q, nil
@@ -180,8 +180,7 @@ func (runner *Runner) cancelUndispatchedRoot(ctx context.Context, turn Turn, ori
 	return projected, true, err
 }
 
-func (runner *Runner) startOriginalRoot(ctx context.Context, inv Invocation, phase string, request agent.StartRequest) (kernel.Snapshot, error) {
-	physical := func(c context.Context) (kernel.Snapshot, error) { return runner.agent.StartRun(c, request) }
+func (runner *Runner) startOriginalRoot(ctx context.Context, inv Invocation, request agent.StartRequest) (kernel.Snapshot, error) {
 	if err := runner.checkNativeTurnBudget(ctx, inv.TurnID); err != nil {
 		return kernel.Snapshot{}, err
 	}
@@ -193,8 +192,12 @@ func (runner *Runner) startOriginalRoot(ctx context.Context, inv Invocation, pha
 	} else if !errors.Is(err, kernel.ErrNotFound) {
 		return kernel.Snapshot{}, err
 	}
-	snap, err := physical(ctx)
-	return snap, err
+	predecessor, err := runner.selectedRetryPredecessor(ctx, inv)
+	if err != nil {
+		return kernel.Snapshot{}, err
+	}
+	request.RetryOf = predecessor
+	return runner.agent.StartRun(ctx, request)
 }
 
 func (runner *Runner) finishNativeRootStart(ctx context.Context, turn Turn, inv Invocation, cause error) (Snapshot, error) {

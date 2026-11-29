@@ -4,6 +4,14 @@ import (
 	"context"
 )
 
+func (runner *Runner) selectedRetryPredecessor(ctx context.Context, inv Invocation) (string, error) {
+	if inv.Attempt <= 1 {
+		return "", nil
+	}
+	selection, err := nativeRetrySelection(ctx, runner.store, inv)
+	return selection.Previous.ExecutionRefID, err
+}
+
 // nativeRetrySelection returns the original Store-owned Host selection.
 // The immutable transition already exists; never derive a new RunID here.
 func nativeRetrySelection(ctx context.Context, store Store, inv Invocation) (rootRetryTransition, error) {

@@ -284,7 +284,7 @@ func (s *Store) Create(ctx context.Context, record kernel.Record, drafts []kerne
 	if e := sqliteAppendHistory(ctx, tx, record.Run.ID, plan.Appends); e != nil {
 		return kernel.Snapshot{}, e
 	}
-	if e := sqliteValidateCreationRetry(ctx, tx, record.BudgetEnrollment); e != nil {
+	if e := sqliteValidateCreationRetry(ctx, tx, record.Run.ID, record.RetryOf, record.CanRetryRoot(), record.BudgetEnrollment); e != nil {
 		return kernel.Snapshot{}, e
 	}
 	if e := kernel.EnrollRunBudget(ctx, sqlledger.Store{DB: tx}, record); e != nil {
