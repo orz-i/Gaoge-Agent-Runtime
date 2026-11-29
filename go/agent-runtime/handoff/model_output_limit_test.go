@@ -37,17 +37,17 @@ func TestHandoffModelOutputLimitInheritsAndCannotWidenParent(t *testing.T) {
 				t.Fatal(err)
 			}
 			delegation := handoff.Delegation{
-				ID: "bounded", MemberID: "local", ChildRunID: "bounded-child",
+				ID: "bounded", MemberID: "local", NativeLocal: true, ChildRunID: "bounded-child",
 				Goal: "bounded task", Status: handoff.StatusQueued, MaxModelOutputTokens: test.requested,
 			}
-			got, err := coordinator.StartOrLoad(t.Context(), parent, delegation)
+			got, err := coordinator.StartNative(t.Context(), runtime, runner, parent, delegation, []byte("{}"))
 			if test.invalid {
-				if !errors.Is(err, handoff.ErrInvalidDelegation) || got.ID != "" || provider.calls != 0 {
+				if !errors.Is(err, handoff.ErrInvalidDelegation) || got.Run.ID != "" || provider.calls != 0 {
 					t.Fatalf("invalid child output ceiling was admitted: %+v %v", got, err)
 				}
 				return
 			}
-			if !errors.Is(err, handoff.ErrChildPending) || got.MaxModelOutputTokens != test.want || provider.calls != 0 {
+			if err != nil || got.Run.Status != kernel.RunStatusRunning || provider.calls != 0 {
 				t.Fatalf("frozen child ceiling lost: %+v %v", got, err)
 			}
 			child, err := runtime.Load(t.Context(), delegation.ChildRunID)
@@ -55,10 +55,12 @@ func TestHandoffModelOutputLimitInheritsAndCannotWidenParent(t *testing.T) {
 				t.Fatal(err)
 			}
 			view, err := agent.ViewState(child)
-			if err != nil || view.MaxModelOutputTokens != test.want || !handoff.VerifiedChildRun(got, parent.Run, child) {
+			ceiling := delegation
+			ceiling.MaxModelOutputTokens = test.want
+			if err != nil || view.MaxModelOutputTokens != test.want || !handoff.VerifiedChildRun(ceiling, parent.Run, child) {
 				t.Fatalf("child did not persist its effective ceiling: %+v %v", view, err)
 			}
-			reloaded, err := coordinator.StartOrLoad(t.Context(), parent, delegation)
+			reloaded, err := coordinator.Refresh(t.Context(), parent, delegation)
 			if !errors.Is(err, handoff.ErrChildPending) || reloaded.MaxModelOutputTokens != test.want {
 				t.Fatalf("reloading did not preserve the same inherited ceiling: %+v %v", reloaded, err)
 			}
@@ -72,7 +74,7 @@ func TestHandoffModelOutputLimitInheritsAndCannotWidenParent(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if handoff.VerifiedChildRun(got, parent.Run, child) {
+				if handoff.VerifiedChildRun(ceiling, parent.Run, child) {
 					t.Fatalf("same-ID child with another output ceiling was accepted: %s", forged)
 				}
 			}
@@ -96,10 +98,10 @@ func TestHandoffModelOutputLimitCannotIgnoreInvalidAgentParentState(t *testing.T
 	}
 	parent.State = json.RawMessage(`{"maxModelOutputTokens":64}`)
 	delegation := handoff.Delegation{
-		ID: "invalid-parent", MemberID: "local", ChildRunID: "invalid-parent-child",
+		ID: "invalid-parent", MemberID: "local", NativeLocal: true, ChildRunID: "invalid-parent-child",
 		Goal: "bounded task", Status: handoff.StatusQueued,
 	}
-	if got, err := coordinator.StartOrLoad(t.Context(), parent, delegation); !errors.Is(err, handoff.ErrInvalidDelegation) || got.ID != "" {
+	if got, err := coordinator.StartNative(t.Context(), runtime, runner, parent, delegation, []byte("{}")); !errors.Is(err, handoff.ErrInvalidDelegation) || got.Run.ID != "" {
 		t.Fatalf("unknown Agent parent ceiling became an unbounded child: %+v %v", got, err)
 	}
 	if _, err := runtime.Load(t.Context(), delegation.ChildRunID); !errors.Is(err, kernel.ErrNotFound) {

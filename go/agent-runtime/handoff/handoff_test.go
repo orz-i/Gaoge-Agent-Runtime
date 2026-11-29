@@ -4,90 +4,85 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"reflect"
+	"slices"
 	"testing"
 
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/agent"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/handoff"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
+	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/model"
+	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/tools"
 )
 
-func TestStartOrLoadReusesStableChildRun(t *testing.T) {
+func TestNativeChildReusesStableIdentity(t *testing.T) {
 	t.Parallel()
-	children := newFakeChildren()
-	coordinator, err := handoff.New(handoff.Config{Local: children})
+	rt, child, provider := deferredFixture(t, nil)
+	c, err := handoff.New(handoff.Config{Local: child, PrepareLocal: true})
 	if err != nil {
-		t.Fatalf("create handoff coordinator: %v", err)
+		t.Fatal(err)
 	}
-	parent := kernel.Snapshot{Run: kernel.Run{
-		ID: "team_1", Actor: kernel.ActorRef{TenantID: "tenant", ActorID: "actor"},
-		Thread: kernel.ThreadRef{Kind: "conversation", ID: "thread"},
-	}}
-	delegation := handoff.Delegation{
-		ID: "handoff_1", MemberID: "researcher", ChildRunID: "run_child_1",
-		Goal: "research", Status: handoff.StatusQueued,
+	parent := persistHandoffParent(t, rt, verifiedHandoffParent())
+	d := handoff.Delegation{ID: "delegate", MemberID: "local", NativeLocal: true,
+		ChildRunID: "child", Goal: "research", Status: handoff.StatusQueued}
+	frozen := []byte("{\"intent\":\"research\"}")
+	first, err := c.StartNative(t.Context(), rt, child, parent, d, frozen)
+	if err != nil || first.Run.ID != d.ChildRunID || first.Run.LogicalParentRunID != parent.Run.ID || provider.calls != 0 {
+		t.Fatalf("prepare: %+v %v, calls=%d", first.Run, err, provider.calls)
 	}
-	first, err := coordinator.StartOrLoad(context.Background(), parent, delegation)
-	if !errors.Is(err, handoff.ErrChildPending) || first.Status != handoff.StatusRunning {
-		t.Fatalf("expected pending child: %#v, %v", first, err)
+	if _, err = c.StartNative(t.Context(), rt, child, parent, d, frozen); !errors.Is(err, kernel.ErrAlreadyExists) {
+		t.Fatalf("duplicate native Create bypassed original identity: %v", err)
 	}
-	children.complete(delegation.ChildRunID)
-	second, err := coordinator.StartOrLoad(context.Background(), parent, delegation)
-	if err != nil || second.Status != handoff.StatusCompleted {
-		t.Fatalf("expected completed reused child: %#v, %v", second, err)
+	second, err := rt.Load(t.Context(), d.ChildRunID)
+	if err != nil || !reflect.DeepEqual(first, second) {
+		t.Fatalf("duplicate changed original: %+v %v", second.Run, err)
 	}
-	if children.starts != 1 {
-		t.Fatalf("child started %d times", children.starts)
+	pending, err := c.Refresh(t.Context(), parent, d)
+	if !errors.Is(err, handoff.ErrChildPending) || pending.Status != handoff.StatusRunning {
+		t.Fatalf("pending=%+v %v", pending, err)
+	}
+	if _, err := child.Resume(t.Context(), d.ChildRunID, first.Run.Revision); err != nil {
+		t.Fatal(err)
+	}
+	done, err := c.Refresh(t.Context(), parent, d)
+	if err != nil || done.Status != handoff.StatusCompleted || provider.calls != 1 {
+		t.Fatalf("original child=%+v %v, calls=%d", done, err, provider.calls)
 	}
 }
 
-func TestRoutedCoordinatorSelectsChildPerDelegation(t *testing.T) {
+func TestRoutedCoordinatorSelectsRemoteOnlyForRemoteDelegation(t *testing.T) {
 	t.Parallel()
-	local := newFakeChildren()
-	remote := newFakeChildren()
-	coordinator, err := handoff.New(handoff.Config{Opaque: handoff.ChildRunnerResolverFunc(func(
-		_ context.Context,
-		delegation handoff.Delegation,
-	) (handoff.ChildRunner, error) {
-		if delegation.MemberID == "a2a:remote" {
-			return remote, nil
+	rt, local, provider := deferredFixture(t, nil)
+	parent, d := verifiedHandoffParent(), remoteHandoff()
+	shadow := remoteHandoffChild(parent.Run, d)
+	shadow.Run.Status, shadow.Result = kernel.RunStatusRunning, nil
+	wire := &remoteChildFixture{runtime: rt, start: shadow, loadErr: kernel.ErrNotFound}
+	c, err := handoff.New(handoff.Config{Local: local, Remote: handoff.ChildRunnerResolverFunc(func(_ context.Context, requested handoff.Delegation) (handoff.ChildRunner, error) {
+		if !reflect.DeepEqual(requested, d) {
+			t.Fatalf("foreign route selection: %+v", requested)
 		}
-		return local, nil
+		return wire, nil
 	})})
 	if err != nil {
 		t.Fatal(err)
 	}
-	parent := kernel.Snapshot{Run: kernel.Run{
-		ID: "team_1", Actor: kernel.ActorRef{TenantID: "tenant", ActorID: "actor"},
-		Thread: kernel.ThreadRef{Kind: "conversation", ID: "thread"},
-	}}
-	delegation := handoff.Delegation{
-		ID: "handoff_remote", MemberID: "a2a:remote", ChildRunID: "run_remote",
-		Goal: "research remotely", Status: handoff.StatusQueued,
-	}
-	projected, err := coordinator.StartOrLoad(t.Context(), parent, delegation)
-	if !errors.Is(err, handoff.ErrChildPending) || projected.Status != handoff.StatusRunning {
-		t.Fatalf("projected=%#v err=%v", projected, err)
-	}
-	if remote.starts != 1 || local.starts != 0 {
-		t.Fatalf("remote starts=%d local starts=%d", remote.starts, local.starts)
+	got, err := c.StartOrLoad(t.Context(), parent, d)
+	if !errors.Is(err, handoff.ErrChildPending) || got.Status != handoff.StatusRunning || wire.starts != 1 || provider.calls != 0 {
+		t.Fatalf("wrong executor: %+v %v, remote=%d local=%d", got, err, wire.starts, provider.calls)
 	}
 }
 
 func TestRoutedCoordinatorFailsClosedWithoutChild(t *testing.T) {
 	t.Parallel()
-	coordinator, err := handoff.New(handoff.Config{Opaque: handoff.ChildRunnerResolverFunc(func(
-		context.Context,
-		handoff.Delegation,
-	) (handoff.ChildRunner, error) {
-		return nil, nil
+	cause := errors.New("unknown route")
+	c, err := handoff.New(handoff.Config{Remote: handoff.ChildRunnerResolverFunc(func(context.Context, handoff.Delegation) (handoff.ChildRunner, error) {
+		return nil, cause
 	})})
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = coordinator.Refresh(t.Context(), verifiedHandoffParent(), handoff.Delegation{
-		ID: "handoff", MemberID: "unknown", ChildRunID: "run", Goal: "goal", Status: handoff.StatusRunning,
-	})
-	if !errors.Is(err, handoff.ErrChildUnavailable) {
+	if _, err = c.Refresh(t.Context(), verifiedHandoffParent(), remoteHandoff()); !errors.Is(err, handoff.ErrChildUnavailable) || !errors.Is(err, cause) {
 		t.Fatalf("expected unavailable child, got %v", err)
 	}
 }
@@ -154,90 +149,82 @@ func TestResolveJoinPolicies(t *testing.T) {
 	}
 }
 
-type fakeChildren struct {
-	runs   map[string]kernel.Snapshot
-	starts int
+type modelFunc func(context.Context, model.Request) (model.Response, error)
+
+func (f modelFunc) Generate(ctx context.Context, request model.Request) (model.Response, error) {
+	return f(ctx, request)
 }
 
-func newFakeChildren() *fakeChildren {
-	return &fakeChildren{runs: make(map[string]kernel.Snapshot)}
-}
+type unusedDiscovery struct{}
 
-func (children *fakeChildren) StartRun(
-	_ context.Context,
-	request agent.StartRequest,
-) (kernel.Snapshot, error) {
-	children.starts++
-	snapshot := kernel.Snapshot{Run: kernel.Run{
-		ID: request.ID, Kind: agent.RunKind, Actor: request.Actor,
-		Thread: request.Thread, Goal: request.Goal, RequestID: request.RequestID, Status: kernel.RunStatusRunning, Revision: 1,
-	}}
-	children.runs[request.ID] = snapshot
-	return snapshot, nil
-}
-
-func (children *fakeChildren) LoadRun(_ context.Context, runID string) (kernel.Snapshot, error) {
-	snapshot, ok := children.runs[runID]
-	if !ok {
-		return kernel.Snapshot{}, kernel.ErrNotFound
-	}
-	return snapshot, nil
-}
-
-func (children *fakeChildren) complete(runID string) {
-	snapshot := children.runs[runID]
-	snapshot.Run.Status = kernel.RunStatusCompleted
-	snapshot.Result = &kernel.Result{ContentType: "text", Content: json.RawMessage(`"done"`)}
-	children.runs[runID] = snapshot
-}
-
-type captureInitialChildRunner struct {
-	*fakeChildren
-	lastRequest agent.StartRequest
-}
-
-func (child *captureInitialChildRunner) StartRun(
-	ctx context.Context, request agent.StartRequest,
-) (kernel.Snapshot, error) {
-	child.lastRequest = request
-	return child.fakeChildren.StartRun(ctx, request)
+func (unusedDiscovery) Search(context.Context, agent.ToolDiscoveryRequest) ([]string, error) {
+	panic("the Model completed without asking to discover Tools")
 }
 
 func TestHandoffForwardsOnlyAuthorizedChildInitialToolKeys(t *testing.T) {
 	t.Parallel()
-	children := &captureInitialChildRunner{fakeChildren: newFakeChildren()}
-	coordinator, err := handoff.New(handoff.Config{Local: children})
+	const contextReadKey = "harness.read_context_artifact"
+	keys := []string{contextReadKey}
+	for i := 1; i < 16; i++ {
+		keys = append(keys, fmt.Sprintf("mcp.search_docs_%d", i))
+	}
+	registrations := make([]tools.Registration, 0, len(keys))
+	for i, key := range keys {
+		registrations = append(registrations, tools.Registration{
+			Definition: tools.Definition{Key: key, Name: fmt.Sprintf("tool_%d", i), InputSchema: json.RawMessage("{}")},
+			Handler: tools.HandlerFunc(func(context.Context, tools.ExecutionRequest) (tools.ExecutionResult, error) {
+				t.Fatal("an initial capability must not execute automatically")
+				return tools.ExecutionResult{}, nil
+			}),
+		})
+	}
+	catalog, err := tools.NewRegistry(registrations)
 	if err != nil {
 		t.Fatal(err)
 	}
-	parent := kernel.Snapshot{Run: kernel.Run{
-		ID: "parent", Actor: kernel.ActorRef{TenantID: "tenant", ActorID: "actor"},
-		Thread: kernel.ThreadRef{Kind: "conversation", ID: "thread"},
-	}}
-	const contextReadKey = "harness.read_context_artifact"
-	delegation := handoff.Delegation{
-		ID: "handoff_context_read", MemberID: "researcher",
-		ChildRunID: "child_context_read", Goal: "Summarize evidence",
-		Status:          handoff.StatusQueued,
-		ToolKeys:        []string{contextReadKey, "mcp.search_docs"},
-		InitialToolKeys: []string{contextReadKey},
+	rt, _, _ := deferredFixture(t, nil)
+	calls := 0
+	provider := modelFunc(func(_ context.Context, request model.Request) (model.Response, error) {
+		calls++
+		var visible []string
+		for _, item := range request.Tools {
+			visible = append(visible, item.Key)
+		}
+		slices.Sort(visible)
+		if !slices.Equal(visible, []string{agent.ToolDiscoveryKey, contextReadKey}) {
+			t.Fatalf("initially visible Tools: %v", visible)
+		}
+		return model.Response{Content: "done"}, nil
+	})
+	child, err := agent.NewRunner(agent.Dependencies{Runtime: rt, Model: provider, Catalog: catalog, Executor: catalog, ToolDiscovery: unusedDiscovery{}})
+	if err != nil {
+		t.Fatal(err)
 	}
-	result, err := coordinator.StartOrLoad(t.Context(), parent, delegation)
-	if !errors.Is(err, handoff.ErrChildPending) || result.Status != handoff.StatusRunning {
-		t.Fatalf("child not started: result=%+v err=%v", result, err)
+	c, err := handoff.New(handoff.Config{Local: child})
+	if err != nil {
+		t.Fatal(err)
 	}
-	if len(children.lastRequest.InitialToolKeys) != 1 ||
-		children.lastRequest.InitialToolKeys[0] != contextReadKey ||
-		len(children.lastRequest.RequiredToolKeys) != 0 ||
-		len(children.lastRequest.ToolKeys) != 2 {
-		t.Fatalf("context read was not initially visible or changed grant limits: %+v", children.lastRequest)
+	parent := persistHandoffParent(t, rt, verifiedHandoffParent())
+	d := handoff.Delegation{ID: "authorized-context", MemberID: "researcher", NativeLocal: true,
+		ChildRunID: "child-context", Goal: "Summarize evidence", Status: handoff.StatusQueued,
+		ToolKeys: keys, InitialToolKeys: []string{contextReadKey}}
+	frozen := []byte("{}")
+	got, err := c.StartNative(t.Context(), rt, child, parent, d, frozen)
+	if err != nil || got.Run.Status != kernel.RunStatusCompleted || calls != 1 {
+		t.Fatalf("child=%+v, err=%v, calls=%d", got.Run, err, calls)
+	}
+	view, err := agent.ViewState(got)
+	if err != nil || len(view.RequiredToolKeys) != 0 || !slices.Equal(view.ToolKeys, keys) {
+		t.Fatalf("initial visibility altered the authorized or required set: %+v %v", view, err)
 	}
 
-	// An ungranted initial key may not reach any Agent Start or Executor.
-	delegation.ID, delegation.ChildRunID = "illegal_context_grant", "child_illegal"
-	delegation.InitialToolKeys = []string{"mcp.not_authorized"}
-	_, err = coordinator.StartOrLoad(t.Context(), parent, delegation)
-	if !errors.Is(err, handoff.ErrInvalidDelegation) || children.starts != 1 {
-		t.Fatalf("child initial set expanded beyond authorized tools: starts=%d err=%v", children.starts, err)
+	d.ID, d.ChildRunID = "unauthorized-context", "illegal-child"
+	d.InitialToolKeys = []string{"mcp.not_authorized"}
+	_, err = c.StartNative(t.Context(), rt, child, parent, d, frozen)
+	if !errors.Is(err, handoff.ErrInvalidDelegation) || calls != 1 {
+		t.Fatalf("an unauthorized initial Tool reached the Agent: err=%v calls=%d", err, calls)
+	}
+	if _, err := rt.Load(t.Context(), d.ChildRunID); !errors.Is(err, kernel.ErrNotFound) {
+		t.Fatalf("unauthorized child created a Run: %v", err)
 	}
 }

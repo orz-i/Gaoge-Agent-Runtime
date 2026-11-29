@@ -10,94 +10,157 @@ import (
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
 )
 
-type unverifiedChildRunner struct {
-	loadSnapshot  kernel.Snapshot
-	loadErr       error
-	startSnapshot kernel.Snapshot
-	startErr      error
-	starts        int
+func verifiedHandoffParent() kernel.Snapshot {
+	return kernel.Snapshot{Run: kernel.Run{
+		ID: "parent", Actor: kernel.ActorRef{TenantID: "tenant-A", ActorID: "actor-A"},
+		Thread: kernel.ThreadRef{Kind: "conversation", ID: "thread-A"},
+	}}
 }
 
-func (child *unverifiedChildRunner) LoadRun(context.Context, string) (kernel.Snapshot, error) {
-	return child.loadSnapshot, child.loadErr
+func persistHandoffParent(t *testing.T, rt *kernel.Runtime, parent kernel.Snapshot) kernel.Snapshot {
+	t.Helper()
+	created, err := rt.Create(t.Context(), kernel.CreateRequest{
+		ID: parent.Run.ID, Kind: "handoff.test_parent", Actor: parent.Run.Actor,
+		Thread: parent.Run.Thread, Goal: "coordinate", State: []byte("{}"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return created
 }
 
-func (child *unverifiedChildRunner) StartRun(context.Context, agent.StartRequest) (kernel.Snapshot, error) {
-	child.starts++
-	return child.startSnapshot, child.startErr
+// This adapter scripts the wire boundary. Its Kernel is real; the route still
+// needs to verify every returned snapshot against the original delegation.
+type remoteChildFixture struct {
+	runtime *kernel.Runtime
+	start   kernel.Snapshot
+	load    kernel.Snapshot
+	loadErr error
+	starts  int
+	loads   int
 }
 
-func TestHandoffStartOrLoadRejectsUnverifiedChildSnapshots(t *testing.T) {
+func (f *remoteChildFixture) RemoteRuntime() *kernel.Runtime { return f.runtime }
+func (f *remoteChildFixture) MatchesRemoteDelegation(d handoff.Delegation) bool {
+	return d.MemberID == "remote" && d.MemberRevision == "r1"
+}
+func (f *remoteChildFixture) ObservesFrozenRemoteShadow(rt *kernel.Runtime, _ handoff.Delegation, _ kernel.Snapshot) bool {
+	return rt == f.runtime
+}
+func (f *remoteChildFixture) StartRun(context.Context, agent.StartRequest) (kernel.Snapshot, error) {
+	f.starts++
+	return f.start, nil
+}
+func (f *remoteChildFixture) LoadRun(context.Context, string) (kernel.Snapshot, error) {
+	f.loads++
+	return f.load, f.loadErr
+}
+func (*remoteChildFixture) CancelRemote(context.Context, string, uint64) (kernel.Snapshot, error) {
+	panic("cancellation is outside the scripted start and read boundary")
+}
+
+func remoteHandoff() handoff.Delegation {
+	return handoff.Delegation{ID: "delegate", MemberID: "remote", MemberRevision: "r1",
+		Remote: true, ChildRunID: "child", Goal: "inspect", Status: handoff.StatusQueued}
+}
+
+func remoteHandoffChild(parent kernel.Run, d handoff.Delegation) kernel.Snapshot {
+	return kernel.Snapshot{Run: kernel.Run{
+		ID: d.ChildRunID, Kind: handoff.RemoteAgentRunKind, Actor: parent.Actor, Thread: parent.Thread,
+		Goal: d.Goal, RequestID: parent.ID + ":" + d.ID, LogicalParentRunID: parent.ID,
+		Status: kernel.RunStatusCompleted, Revision: 1,
+	}, Result: &kernel.Result{ContentType: "application/json", Content: []byte(`{"answer":"correct"}`)}}
+}
+
+func TestHandoffRejectsUnverifiedRemoteSnapshots(t *testing.T) {
 	t.Parallel()
-	const wantedID = "expected-child"
-	for _, tc := range []struct {
-		name          string
-		fromStart     bool
-		id            string
-		status        kernel.RunStatus
-		expectedStart int
+	parent, d := verifiedHandoffParent(), remoteHandoff()
+	cases := []struct {
+		name   string
+		change func(*kernel.Run)
 	}{
-		{name: "loaded other run", id: "other-child", status: kernel.RunStatusRunning},
-		{name: "loaded empty identity", status: kernel.RunStatusRunning},
-		{name: "loaded invalid status", id: wantedID, status: "unknown"},
-		{name: "started other run", fromStart: true, id: "other-child", status: kernel.RunStatusRunning, expectedStart: 1},
-		{name: "started empty identity", fromStart: true, status: kernel.RunStatusRunning, expectedStart: 1},
-		{name: "started invalid status", fromStart: true, id: wantedID, status: "unknown", expectedStart: 1},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			child := &unverifiedChildRunner{
-				loadSnapshot:  kernel.Snapshot{Run: kernel.Run{ID: tc.id, Kind: agent.RunKind, Status: tc.status}},
-				startSnapshot: kernel.Snapshot{Run: kernel.Run{ID: tc.id, Kind: agent.RunKind, Status: tc.status}},
-			}
-			if tc.fromStart {
-				child.loadErr = kernel.ErrNotFound
-			}
-			coordinator, err := handoff.New(handoff.Config{Local: child})
-			if err != nil {
-				t.Fatal(err)
-			}
-			delegation := handoff.Delegation{
-				ID: "handoff", MemberID: "analyst", ChildRunID: wantedID,
-				Goal: "inspect", Status: handoff.StatusQueued,
-			}
-			parent := verifiedHandoffParent()
-			observed, err := coordinator.StartOrLoad(t.Context(), parent, delegation)
-			if !errors.Is(err, handoff.ErrChildRunUnverified) || observed.ChildRunID != "" ||
-				observed.ID != "" || child.starts != tc.expectedStart {
-				t.Fatalf("unverified child was accepted: result=%+v err=%v starts=%d", observed, err, child.starts)
-			}
-		})
+		{"other ID", func(r *kernel.Run) { r.ID = "other" }},
+		{"empty ID", func(r *kernel.Run) { r.ID = "" }},
+		{"unknown status", func(r *kernel.Run) { r.Status = "unknown" }},
+		{"foreign tenant", func(r *kernel.Run) { r.Actor.TenantID = "foreign" }},
+		{"foreign actor", func(r *kernel.Run) { r.Actor.ActorID = "foreign" }},
+		{"missing tenant", func(r *kernel.Run) { r.Actor.TenantID = "" }},
+		{"foreign thread kind", func(r *kernel.Run) { r.Thread.Kind = "foreign" }},
+		{"foreign thread ID", func(r *kernel.Run) { r.Thread.ID = "foreign" }},
+		{"foreign goal", func(r *kernel.Run) { r.Goal = "other task" }},
+		{"foreign request", func(r *kernel.Run) { r.RequestID = "other-parent:other-delegation" }},
+		{"blank goal", func(r *kernel.Run) { r.Goal = "" }},
+		{"blank request", func(r *kernel.Run) { r.RequestID = "" }},
+		{"foreign logical parent", func(r *kernel.Run) { r.LogicalParentRunID = "foreign" }},
+	}
+	for _, kind := range []kernel.RunKind{"", agent.RunKind, "workflow", "team", "group_chat", "unrecognized"} {
+		cases = append(cases, struct {
+			name   string
+			change func(*kernel.Run)
+		}{"wrong kind " + string(kind), func(r *kernel.Run) { r.Kind = kind }})
+	}
+	for _, tc := range cases {
+		for _, source := range []string{"load", "start", "refresh"} {
+			t.Run(tc.name+"/"+source, func(t *testing.T) {
+				rt, _, _ := deferredFixture(t, nil)
+				child := remoteHandoffChild(parent.Run, d)
+				tc.change(&child.Run)
+				wire := &remoteChildFixture{runtime: rt, start: child, load: child}
+				wantStarts := 0
+				if source == "start" {
+					wire.loadErr = kernel.ErrNotFound
+					wantStarts = 1
+				}
+				c, err := handoff.New(handoff.Config{Remote: handoff.ChildRunnerResolverFunc(func(context.Context, handoff.Delegation) (handoff.ChildRunner, error) {
+					return wire, nil
+				})})
+				if err != nil {
+					t.Fatal(err)
+				}
+				var got handoff.Delegation
+				if source == "refresh" {
+					got, err = c.Refresh(t.Context(), parent, d)
+				} else {
+					got, err = c.StartOrLoad(t.Context(), parent, d)
+				}
+				if !errors.Is(err, handoff.ErrChildRunUnverified) || got.ID != "" || got.ChildRunID != "" ||
+					len(got.Result) != 0 || wire.loads != 1 || wire.starts != wantStarts {
+					t.Fatalf("foreign result escaped: %+v, err=%v, loads=%d, starts=%d", got, err, wire.loads, wire.starts)
+				}
+			})
+		}
 	}
 }
 
-func TestHandoffRefreshRejectsUnverifiedChildSnapshots(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name   string
-		id     string
-		status kernel.RunStatus
-	}{
-		{name: "wrong identity", id: "unrelated", status: kernel.RunStatusCompleted},
-		{name: "missing identity", status: kernel.RunStatusRunning},
-		{name: "invalid status", id: "expected-child", status: "invalid"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			child := &unverifiedChildRunner{
-				loadSnapshot: kernel.Snapshot{Run: kernel.Run{ID: tc.id, Kind: agent.RunKind, Status: tc.status}},
-			}
-			coordinator, err := handoff.New(handoff.Config{Local: child})
-			if err != nil {
-				t.Fatal(err)
-			}
-			projected, err := coordinator.Refresh(t.Context(), verifiedHandoffParent(), handoff.Delegation{
-				ID: "handoff", MemberID: "analyst", ChildRunID: "expected-child",
-				Goal: "inspect", Status: handoff.StatusRunning,
-			})
-			if !errors.Is(err, handoff.ErrChildRunUnverified) || projected.ID != "" || child.starts != 0 {
-				t.Fatalf("invalid refresh projection: result=%+v err=%v", projected, err)
-			}
-		})
+func TestHandoffRefreshRequiresParentOrigin(t *testing.T) {
+	rt, _, _ := deferredFixture(t, nil)
+	parent, d := persistHandoffParent(t, rt, verifiedHandoffParent()), remoteHandoff()
+	child := remoteHandoffChild(parent.Run, d)
+	if _, err := rt.Create(t.Context(), kernel.CreateRequest{
+		ID: child.Run.ID, Kind: child.Run.Kind, Actor: child.Run.Actor, Thread: child.Run.Thread,
+		Goal: child.Run.Goal, RequestID: child.Run.RequestID, LogicalParentRunID: child.Run.LogicalParentRunID,
+		State: []byte(`{}`),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	wire := &remoteChildFixture{runtime: rt, load: child}
+	c, err := handoff.New(handoff.Config{Remote: handoff.ChildRunnerResolverFunc(func(context.Context, handoff.Delegation) (handoff.ChildRunner, error) {
+		return wire, nil
+	})})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := c.Refresh(t.Context(), parent, d)
+	if err != nil || got.Status != handoff.StatusCompleted || string(got.Result) != string(child.Result.Content) {
+		t.Fatalf("original remote result unavailable: %+v %v", got, err)
+	}
+	foreign := parent
+	foreign.Run.Actor.ActorID = "foreign"
+	if got, err = c.Refresh(t.Context(), foreign, d); !errors.Is(err, handoff.ErrChildRunUnverified) ||
+		len(got.Result) != 0 || wire.loads != 1 || wire.starts != 0 {
+		t.Fatalf("unverified persisted child reached the protocol: %+v %v, loads=%d, starts=%d", got, err, wire.loads, wire.starts)
+	}
+	if _, err = c.Refresh(t.Context(), kernel.Snapshot{}, d); !errors.Is(err, handoff.ErrInvalidDelegation) {
+		t.Fatalf("missing parent authorized refresh: %v", err)
 	}
 }

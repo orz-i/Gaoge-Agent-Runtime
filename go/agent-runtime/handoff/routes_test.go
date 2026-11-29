@@ -2,13 +2,13 @@ package handoff_test
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"reflect"
 	"testing"
 
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/agent"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/handoff"
+	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
 )
 
 func TestRoutesSeparateLocalProofFromRemoteResolution(t *testing.T) {
@@ -23,16 +23,16 @@ func TestRoutesSeparateLocalProofFromRemoteResolution(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	local := handoff.Delegation{ID: "local", MemberID: "local", ChildRunID: "local-child", Goal: "finish", Model: "test", Status: handoff.StatusQueued}
+	local := handoff.Delegation{ID: "local", MemberID: "local", NativeLocal: true, ChildRunID: "local-child", Goal: "finish", Model: "test", Status: handoff.StatusQueued}
 	remote := handoff.Delegation{ID: "remote", MemberID: "remote", Remote: true, ChildRunID: "remote-child", Goal: "remote goal", Status: handoff.StatusQueued}
-	if !c.ObservesLocalDelegation(rt, local) || c.LocalAgent(rt) != original || original.OwnsKernelRuntime(rt) {
-		t.Fatal("local observation/physical authority separation")
+	if !c.ObservesLocalDelegation(rt, local) || c.LocalAgent(rt) != original {
+		t.Fatal("original native Agent was not selected")
 	}
 	if c.ObservesLocalDelegation(rt, remote) || resolves != 0 {
 		t.Fatal("remote proof resolved or accepted")
 	}
-	parent := verifiedHandoffParent()
-	if _, err = c.StartOrLoad(t.Context(), parent, local); !errors.Is(err, handoff.ErrChildPending) || provider.calls != 0 || resolves != 0 {
+	parent := persistHandoffParent(t, rt, verifiedHandoffParent())
+	if _, err = c.StartNative(t.Context(), rt, original, parent, local, []byte("{}")); err != nil || provider.calls != 0 || resolves != 0 {
 		t.Fatalf("local Prepare: %v", err)
 	}
 	if _, err = c.StartOrLoad(t.Context(), parent, remote); !errors.Is(err, handoff.ErrInvalidDelegation) || resolves != 1 || provider.calls != 0 {
@@ -49,30 +49,37 @@ func TestRoutesSeparateLocalProofFromRemoteResolution(t *testing.T) {
 	if c.LocalAgent(rt) == second || c.ObservesLocalDelegation(foreign, local) {
 		t.Fatal("replacement accepted")
 	}
+	local.ID, local.ChildRunID = "replacement", "replacement-child"
+	if _, err = c.StartNative(t.Context(), rt, second, parent, local, []byte("{}")); !errors.Is(err, handoff.ErrInvalidDelegation) {
+		t.Fatal("replacement accepted")
+	}
 }
 
-func TestOpaqueResolverIsolationAndUnavailableRoute(t *testing.T) {
-	d := handoff.Delegation{ID: "d", MemberID: "opaque", ChildRunID: "c", Goal: "g", Status: handoff.StatusQueued, ModelOptions: json.RawMessage(`{"x":1}`), ToolKeys: []string{"tool"}}
+func TestRemoteResolverIsolationAndUnavailableRoute(t *testing.T) {
+	d := remoteHandoff()
+	d.Status, d.Result = handoff.StatusRunning, []byte("{\"original\":true}")
 	before := d
-	before.ModelOptions = append(json.RawMessage(nil), d.ModelOptions...)
-	before.ToolKeys = append([]string(nil), d.ToolKeys...)
-	c, err := handoff.New(handoff.Config{Opaque: handoff.ChildRunnerResolverFunc(func(_ context.Context, v handoff.Delegation) (handoff.ChildRunner, error) {
-		v.ModelOptions[0], v.ToolKeys[0] = '!', "changed"
-		return nil, errors.New("unavailable")
+	before.Result = append([]byte(nil), d.Result...)
+	cause := errors.New("unavailable")
+	c, err := handoff.New(handoff.Config{Remote: handoff.ChildRunnerResolverFunc(func(_ context.Context, v handoff.Delegation) (handoff.ChildRunner, error) {
+		v.Result[0] = '!'
+		return nil, cause
 	})})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = c.StartOrLoad(t.Context(), verifiedHandoffParent(), d); !errors.Is(err, handoff.ErrChildUnavailable) || !reflect.DeepEqual(before, d) {
-		t.Fatalf("resolver mutated source or dispatched: %v", err)
+	if _, err = c.Refresh(t.Context(), verifiedHandoffParent(), d); !errors.Is(err, handoff.ErrChildUnavailable) ||
+		!errors.Is(err, cause) || !reflect.DeepEqual(before, d) || c.LocalAgent(&kernel.Runtime{}) != nil {
+		t.Fatalf("resolver mutated original or lent local authority: %v", err)
 	}
 }
 
-func TestConfigRejectsAmbiguousOrUnsupportedLocalComposition(t *testing.T) {
-	_, local, _ := deferredFixture(t, nil)
-	opaque := handoff.ChildRunnerResolverFunc(func(context.Context, handoff.Delegation) (handoff.ChildRunner, error) { return local, nil })
-	var absent *agent.Runner
-	for _, config := range []handoff.Config{{}, {Local: absent}, {Local: local, Opaque: opaque}, {PrepareLocal: true}, {Local: newFakeChildren(), PrepareLocal: true}} {
+func TestConfigRejectsMissingNativeComposition(t *testing.T) {
+	resolver := handoff.ChildRunnerResolverFunc(func(context.Context, handoff.Delegation) (handoff.ChildRunner, error) {
+		t.Fatal("configuration must not resolve a route")
+		return nil, nil
+	})
+	for _, config := range []handoff.Config{{}, {PrepareLocal: true}, {Remote: resolver, PrepareLocal: true}} {
 		if _, err := handoff.New(config); !errors.Is(err, handoff.ErrInvalidDelegation) {
 			t.Fatalf("invalid composition accepted: %+v %v", config, err)
 		}

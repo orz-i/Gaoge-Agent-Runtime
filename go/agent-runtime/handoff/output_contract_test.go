@@ -43,15 +43,16 @@ func TestHandoffFreezesAndVerifiesIndependentChildOutputContract(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	parent := verifiedHandoffParent()
+	parent := persistHandoffParent(t, runtime, verifiedHandoffParent())
 	original := handoff.Delegation{
-		ID: "typed-delegation", MemberID: "named", MemberRevision: "r1",
+		ID: "typed-delegation", MemberID: "named", NativeLocal: true, MemberRevision: "r1",
 		ChildRunID: "typed-child-run", Goal: "produce typed result", Model: "typed-child",
 		Status:         handoff.StatusQueued,
 		OutputContract: &model.OutputContract{Name: "named_answer", Schema: json.RawMessage(schema)},
 	}
-	prepared, err := coordinator.StartOrLoad(t.Context(), parent, original)
-	if !errors.Is(err, handoff.ErrChildPending) || modelClient.calls != 0 {
+	frozen := []byte("{}")
+	prepared, err := coordinator.StartNative(t.Context(), runtime, runner, parent, original, frozen)
+	if err != nil || prepared.Run.Status != kernel.RunStatusRunning || modelClient.calls != 0 {
 		t.Fatalf("preparation dispatched model or lost pending child: %+v err=%v", prepared, err)
 	}
 	child, err := runtime.Load(t.Context(), original.ChildRunID)
@@ -59,13 +60,13 @@ func TestHandoffFreezesAndVerifiesIndependentChildOutputContract(t *testing.T) {
 		t.Fatal(err)
 	}
 	view, err := agent.ViewState(child)
-	if err != nil || !reflect.DeepEqual(view.OutputContract, original.OutputContract) || !handoff.VerifiedChildRun(prepared, parent.Run, child) {
+	if err != nil || !reflect.DeepEqual(view.OutputContract, original.OutputContract) || !handoff.VerifiedChildRun(original, parent.Run, child) {
 		t.Fatalf("physical child lost original output schema: %+v err=%v", view, err)
 	}
 	modified := original
 	modified.OutputContract = model.CloneOutputContract(original.OutputContract)
 	modified.OutputContract.Name = "foreign_answer"
-	if _, err := coordinator.StartOrLoad(t.Context(), parent, modified); !errors.Is(err, handoff.ErrChildRunUnverified) {
+	if _, err := coordinator.StartNative(t.Context(), runtime, runner, parent, modified, []byte("{\"other\":true}")); !errors.Is(err, kernel.ErrAlreadyExists) {
 		t.Fatalf("same-ID forged output contract borrowed original run: %v", err)
 	}
 	if handoff.VerifiedChildRun(modified, parent.Run, child) {
@@ -82,7 +83,7 @@ func TestHandoffFreezesAndVerifiesIndependentChildOutputContract(t *testing.T) {
 	if _, err := coordinator.Refresh(t.Context(), parent, modified); !errors.Is(err, handoff.ErrChildRunUnverified) {
 		t.Fatalf("forged child schema refreshed another physical run: %v", err)
 	}
-	if _, err := coordinator.StartOrLoad(t.Context(), parent, original); err != nil || modelClient.calls != 1 {
+	if _, err := coordinator.StartNative(t.Context(), runtime, runner, parent, original, frozen); !errors.Is(err, kernel.ErrAlreadyExists) || modelClient.calls != 1 {
 		t.Fatalf("terminal typed child replayed the Model: err=%v calls=%d", err, modelClient.calls)
 	}
 }
@@ -92,69 +93,31 @@ func TestHandoffFreezesAndVerifiesIndependentChildOutputContract(t *testing.T) {
 // dispatch at the existing Handoff child-resolution boundary, not after Send.
 func TestHandoffRejectsUnattestableStrictOutputBeforeRemoteEffects(t *testing.T) {
 	const schema = `{"type":"object","properties":{"answer":{"type":"string"}},"required":["answer"],"additionalProperties":false}`
-	delegation := handoff.Delegation{
-		ID: "strict", MemberID: "remote", MemberRevision: "r1",
-		ChildRunID: "remote-child", Goal: "return typed output", Status: handoff.StatusQueued,
-		OutputContract: &model.OutputContract{Name: "answer", Schema: json.RawMessage(schema)},
-	}
+	d := remoteHandoff()
+	d.OutputContract = &model.OutputContract{Name: "answer", Schema: json.RawMessage(schema)}
 	parent := verifiedHandoffParent()
-	for _, routed := range []bool{false, true} {
-		t.Run(map[bool]string{true: "routed", false: "static"}[routed], func(t *testing.T) {
-			remote := &unverifiedChildRunner{loadErr: kernel.ErrNotFound}
-			var coordinator *handoff.Coordinator
-			var err error
-			if routed {
-				coordinator, err = handoff.New(handoff.Config{Opaque: handoff.ChildRunnerResolverFunc(func(context.Context, handoff.Delegation) (handoff.ChildRunner, error) {
-					return remote, nil
-				})})
-			} else {
-				coordinator, err = handoff.New(handoff.Config{Local: remote})
+	for _, localAlsoConfigured := range []bool{false, true} {
+		t.Run(map[bool]string{true: "mixed", false: "remote-only"}[localAlsoConfigured], func(t *testing.T) {
+			_, local, provider := deferredFixture(t, nil)
+			config := handoff.Config{Remote: handoff.ChildRunnerResolverFunc(func(context.Context, handoff.Delegation) (handoff.ChildRunner, error) {
+				t.Fatal("an unsupported output contract reached remote resolution")
+				return nil, nil
+			})}
+			if localAlsoConfigured {
+				config.Local = local
 			}
+			c, err := handoff.New(config)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if result, startErr := coordinator.StartOrLoad(t.Context(), parent, delegation); !errors.Is(startErr, handoff.ErrInvalidDelegation) ||
-				result.ID != "" || remote.starts != 0 {
-				t.Fatalf("unsupported strict child reached external StartRun: result=%+v err=%v starts=%d", result, startErr, remote.starts)
+			if result, startErr := c.StartOrLoad(t.Context(), parent, d); !errors.Is(startErr, handoff.ErrInvalidDelegation) ||
+				result.ID != "" || provider.calls != 0 {
+				t.Fatalf("unsupported strict child reached an executor: %+v %v", result, startErr)
 			}
-			if result, refreshErr := coordinator.Refresh(t.Context(), parent, delegation); !errors.Is(refreshErr, handoff.ErrInvalidDelegation) ||
-				result.ID != "" || remote.starts != 0 {
-				t.Fatalf("unsupported strict child could observe foreign Run: result=%+v err=%v starts=%d", result, refreshErr, remote.starts)
+			if result, refreshErr := c.Refresh(t.Context(), parent, d); !errors.Is(refreshErr, handoff.ErrInvalidDelegation) ||
+				result.ID != "" || provider.calls != 0 {
+				t.Fatalf("unsupported strict child could observe foreign Run: %+v %v", result, refreshErr)
 			}
 		})
-	}
-}
-
-func TestHandoffRoutedNativeAgentRetainsStrictOutput(t *testing.T) {
-	store := memory.NewStore()
-	runtime, err := kernel.New(kernel.Dependencies{Store: store})
-	if err != nil {
-		t.Fatal(err)
-	}
-	provider := &deferredStructuredModel{}
-	native, err := agent.NewRunner(agent.Dependencies{Runtime: runtime, Model: provider})
-	if err != nil {
-		t.Fatal(err)
-	}
-	coordinator, err := handoff.New(handoff.Config{Local: native, PrepareLocal: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	delegation := handoff.Delegation{
-		ID: "strict-routed", MemberID: "local", ChildRunID: "strict-routed-run", Goal: "typed output",
-		Model: "typed-child", Status: handoff.StatusQueued,
-		OutputContract: &model.OutputContract{Name: "named_answer", Schema: json.RawMessage(`{"type":"object","properties":{"answer":{"type":"string"}},"required":["answer"],"additionalProperties":false}`)},
-	}
-	got, startErr := coordinator.StartOrLoad(t.Context(), verifiedHandoffParent(), delegation)
-	if !errors.Is(startErr, handoff.ErrChildPending) || got.Status != handoff.StatusRunning || provider.calls != 0 {
-		t.Fatalf("routed native strict child was denied: status=%s err=%v provider_calls=%d", got.Status, startErr, provider.calls)
-	}
-	persisted, loadErr := runtime.Load(t.Context(), delegation.ChildRunID)
-	if loadErr != nil {
-		t.Fatal(loadErr)
-	}
-	view, viewErr := agent.ViewState(persisted)
-	if viewErr != nil || !reflect.DeepEqual(view.OutputContract, delegation.OutputContract) {
-		t.Fatalf("strict output not frozen: %+v err=%v", view.OutputContract, viewErr)
 	}
 }
