@@ -17,6 +17,7 @@ Read the JSON fields precisely:
   states observed at the actual Memory `Create`/fenced `ApplyExecution` ports.
   They include the ACK-lost commit once. These are logical submitted JSON bytes,
   **not disk writes, PostgreSQL WAL, database CPU or all grant/lease/outbox costs**.
+- `physicalStatePayloadBytesSubmitted`: bytes installed by the Memory Store. Since beta.25, Memory retains the original logical State directly, so this equals the logical submitted byte count. Earlier beta.24 measured a simulated partitioned Memory representation. For durable storage write reduction, use the SQLite WAL and PostgreSQL WAL benchmarks, not the Memory counter.
 - `maxAggregateStateBytes`/`finalAggregateStateBytes`: actual serialized states,
   not a struct-size estimate. Consumed requests must be released; the command
   rejects a result that retains them.

@@ -11,7 +11,6 @@ import (
 
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/budget"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
-	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel/statehistory"
 )
 
 // Store is the single-process atomic Kernel adapter used by minimal hosts and tests.
@@ -28,51 +27,31 @@ type Store struct {
 
 // A Run owns its snapshot, execution fence and event history together.
 type memoryRun struct {
-	physical        kernel.Snapshot
+	snapshot        kernel.Snapshot
+	validState      bool
 	execution       memoryExecutionState
 	events          []kernel.Event
-	archives        map[historyKey][]json.RawMessage
 	stateWriteBytes int64
 }
 
-type historyKey struct {
-	Stream     int
-	Generation uint64
-}
-
-func (r memoryRun) snapshot() (kernel.Snapshot, error) {
-	out := r.physical
-	hot, manifest, e := statehistory.OpenPhysical(out.State)
-	if e != nil {
-		return kernel.Snapshot{}, e
-	}
-	if manifest.Empty() {
-		return out, nil
-	}
-	state, e := statehistory.Restore(hot, manifest, func(stream int, gen uint64, count int) ([]json.RawMessage, error) {
-		items := r.archives[historyKey{stream, gen}]
-		if len(items) < count {
-			return nil, kernel.ErrExecutionConflict
-		}
-		return items[:count], nil
-	})
-	if e != nil {
-		return kernel.Snapshot{}, e
-	}
-	out.State = state
-	return out, nil
-}
 func (s *Store) snapshotLocked(id string) (kernel.Snapshot, error) {
 	run, ok := s.runs[id]
 	if !ok {
 		return kernel.Snapshot{}, kernel.ErrNotFound
 	}
-	return run.snapshot()
+	return run.readSnapshot()
 }
 
-// StateWriteBytes reports the actual hot JSON, manifest and newly appended
-// history payload bytes submitted to the in-memory commit representation.
-// It excludes allocator and journal overhead; it is not an execution port.
+func (r memoryRun) readSnapshot() (kernel.Snapshot, error) {
+	if !r.validState {
+		return kernel.Snapshot{}, fmt.Errorf("invalid persisted state")
+	}
+	return r.snapshot, nil
+}
+
+// StateWriteBytes reports bytes of logical State installed by Memory commits.
+// Memory keeps one immutable logical snapshot; durable SQL stores partition
+// their physical history independently. This is not a disk or allocator metric.
 func (s *Store) StateWriteBytes(id string) (int64, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -147,7 +126,7 @@ func (store *Store) Create(ctx context.Context, record kernel.Record, events []k
 	}
 	store.runs[record.Run.ID] = run
 	next := snapshotFromRecord(record)
-	return store.commitRunLocked(next, events, nil, statehistory.Prepare(string(next.Run.Kind), nil, next.State, statehistory.Manifest{}, next.Run.Revision)), nil
+	return store.commitRunLocked(next, events, nil), nil
 }
 
 // DecideBeforeCreate and Create share the same native mutex and ledger CAS.
@@ -235,14 +214,8 @@ func (store *Store) Load(_ context.Context, runID string) (kernel.Snapshot, erro
 }
 
 // applyLocked is reached only after ordinary or fenced eligibility checks.
-func (store *Store) applyLocked(ctx context.Context, runID string, expectedRevision uint64, mutation kernel.StoreMutation, control bool) (kernel.Snapshot, error) {
-	current, readErr := store.snapshotLocked(runID)
-	if readErr != nil {
-		return kernel.Snapshot{}, readErr
-	}
-	if current.Run.Revision != expectedRevision {
-		return kernel.Snapshot{}, kernel.ErrConflict
-	}
+func (store *Store) applyLocked(ctx context.Context, runID string, current kernel.Snapshot, mutation kernel.StoreMutation, control bool) (kernel.Snapshot, error) {
+	// Commit already loaded and validated this revision under the same mutex.
 	if current.Run.ParentRunID != mutation.Record.Run.ParentRunID {
 		return kernel.Snapshot{}, kernel.ErrExecutionConflict
 	}
@@ -253,39 +226,25 @@ func (store *Store) applyLocked(ctx context.Context, runID string, expectedRevis
 		return kernel.Snapshot{}, err
 	}
 
-	_, manifest, e := statehistory.OpenPhysical(store.runs[runID].physical.State)
-	if e != nil {
-		return kernel.Snapshot{}, e
-	}
-	plan := statehistory.Prepare(string(next.Run.Kind), current.State, next.State, manifest, next.Run.Revision)
-	return store.commitRunLocked(next, mutation.Events, ledger, plan), nil
+	return store.commitRunLocked(next, mutation.Events, ledger), nil
 }
 
 // commitRunLocked commits the already-qualified Run, original accounting
 // delta, journal and outbox under the same native mutex. Admission, control
 // and receipt recovery validate their original facts before reaching here.
-func (s *Store) commitRunLocked(next kernel.Snapshot, drafts []kernel.EventDraft, ledger *budget.LedgerMutation, plan statehistory.Plan) kernel.Snapshot {
+func (s *Store) commitRunLocked(next kernel.Snapshot, drafts []kernel.EventDraft, ledger *budget.LedgerMutation) kernel.Snapshot {
 	if ledger != nil {
 		s.ledgers[ledger.ScopeID()] = ledger.Next()
 	}
 	run := s.runs[next.Run.ID]
 	run.events = appendEvents(run.events, drafts, next.Run.UpdatedAt)
 	next.EventHead = int64(len(run.events))
-	hot := next
-	hot.State = nil
-	run.physical = cloneSnapshot(hot)
-	run.physical.State = plan.Physical()
-	run.stateWriteBytes += int64(len(run.physical.State))
-	for _, delta := range plan.Appends {
-		if run.archives == nil {
-			run.archives = make(map[historyKey][]json.RawMessage)
-		}
-		key := historyKey{delta.Stream, delta.Generation}
-		run.archives[key] = append(run.archives[key], delta.Entries...)
-		for _, entry := range delta.Entries {
-			run.stateWriteBytes += int64(len(entry))
-		}
-	}
+	// next.State was already copied at the record boundary. Keep only this
+	// logical value, not the durable adapters' hot/history serialization.
+	run.snapshot = next
+	run.snapshot.Run = cloneRun(next.Run)
+	run.validState = json.Valid(next.State)
+	run.stateWriteBytes += int64(len(next.State))
 	s.runs[next.Run.ID] = run
 	s.appendCommittedTransition(next.Run, drafts)
 	return cloneSnapshot(next)
