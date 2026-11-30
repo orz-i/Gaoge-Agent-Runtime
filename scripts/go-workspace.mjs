@@ -5,6 +5,8 @@ import { fileURLToPath } from "node:url";
 import { writeGoCoverageReport } from "./go-coverage-report.mjs";
 import { coverageProfileName, detachedModules, modules, selectModules } from "./go-workspace-layout.mjs";
 import { measureCI } from "./ci-timings.mjs";
+import { runGoTests } from "./go-test-timings.mjs";
+import { discoverTaskAgentRaceTests, taskAgentModule, taskAgentRaceRuns } from "./go-task-agent-shards.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 export { modules };
@@ -36,17 +38,23 @@ if (mode === "coverage") {
 for (const modulePath of selected) {
   measureCI({ kind: "go-module", name: modulePath, mode }, () => {
     const cwd = path.join(root, modulePath);
+    const test = (args) => modulePath === taskAgentModule ? runGoTests(args, cwd) : run("go", args, cwd);
     console.log(`==> ${mode} ${modulePath}`);
     if (mode === "fmt-check") checkFormatting(cwd);
     if (mode === "tidy-check") checkTidy(cwd, modulePath);
     if (mode === "build") run("go", ["build", "./..."], cwd);
-    if (mode === "test") run("go", ["test", "./...", "-count=1"], cwd);
-    if (mode === "race") run("go", ["test", "-race", "./...", "-count=1"], cwd);
+    if (mode === "test") test(["test", "./...", "-count=1"]);
+    if (mode === "race") {
+      if (shard && modulePath === taskAgentModule) {
+        const inventory = discoverTaskAgentRaceTests(cwd);
+        for (const { args, expectedTests } of taskAgentRaceRuns(inventory, shard)) runGoTests(args, cwd, { expectedTests });
+      } else test(["test", "-race", "./...", "-count=1"]);
+    }
     if (mode === "vet") run("go", ["vet", "./..."], cwd);
     if (mode === "lint") run("golangci-lint", ["run", "./..."], cwd);
     if (mode === "coverage") {
       const profile = path.join(coverageDirectory, coverageProfileName(modulePath));
-      run("go", ["test", "./...", "-count=1", "-covermode=atomic", "-coverpkg=./...", `-coverprofile=${profile}`], cwd);
+      test(["test", "./...", "-count=1", "-covermode=atomic", "-coverpkg=./...", `-coverprofile=${profile}`]);
       coverageProfiles.push(profile);
     }
     if (mode === "vuln") {
