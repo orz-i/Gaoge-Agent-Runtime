@@ -10,7 +10,7 @@ The current development cohort is **beta.24** (unreleased); source consumers
 must use matching Core and SQLite modules. The already published beta.23
 tags are immutable. This module remains experimental; its exact release
 and profile restrictions are described in the
-[beta.24 upgrade notes](../../docs/releases/v0.1.0-beta.24.md).
+[beta.24 upgrade notes](../../docs/releases/v0.1.0-beta.25.md).
 No production support is implied by `go.work`.
 
 **Schema v17:** initialize a fresh Profile. `OpenExisting` rejects earlier

@@ -1,6 +1,6 @@
 # Gaoge Agent Runtime
 
-> **BREAKING CHANGE (unreleased beta.24):** Team, GroupChat and Dynamic Workflow
+> **BREAKING CHANGE (introduced in beta.24):** Team, GroupChat and Dynamic Workflow
 > orchestration are deleted across Go, Harness, HTTP, TypeScript and contracts.
 > **Only Agent/SubAgent orchestration is supported.** There are no compatibility
 > facades or replay of obsolete in-flight Runs. See
@@ -9,7 +9,7 @@
 > Model dispatch and pre-intent preparation have additional breaking contracts;
 > see [ADR 0010](docs/adr/0010-prestable-model-dispatch-contract.md).
 
-> **Execution authority hard cut (unreleased beta.24):** qualified local Root
+> **Execution authority hard cut (introduced in beta.24):** qualified local Root
 > and Named Agent execution uses the original Runtime Store for identity,
 > admission, accounting, receipts and recovery. Host selection and product
 > projection remain separate. Stop old writers and follow the
@@ -20,8 +20,10 @@ agents. It separates the deterministic run state machine from optional agent,
 harness, HTTP, protocol, and persistence capabilities.
 
 This repository is the canonical public source. The current development
-cohort targets **v0.1.0-beta.24** (unreleased). The last published cohort
-is **v0.1.0-beta.23**; see the [beta.24 upgrade notes](docs/releases/v0.1.0-beta.24.md).
+cohort targets **v0.1.0-beta.25** (candidate). The beta.24 tags are immutable,
+but its release gate did not pass; the last completed prerelease is **v0.1.0-beta.23**.
+See [beta.24 upgrade notes](docs/releases/v0.1.0-beta.24.md) and
+[beta.25 notes](docs/releases/v0.1.0-beta.25.md).
 
 ## Packages
 

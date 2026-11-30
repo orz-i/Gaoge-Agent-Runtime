@@ -3,7 +3,13 @@
 All notable changes are documented here. This project follows Semantic
 Versioning once it reaches `v1.0.0`; prereleases use SemVer prerelease labels.
 
-## [0.1.0-beta.24] — unreleased architecture hard cut
+## [0.1.0-beta.25] — candidate
+
+- Memory installs a single immutable logical State per committed Run revision. It no longer pays SQL history partition/reconstruction costs. `StateWriteBytes` remains a diagnostic counter, now measuring the full State actually installed by Memory.
+- SQLite/PostgreSQL retain the beta.24 v18 history envelope and archive layout. Restore the hot frozen request before assembling the full logical State; compare previous archive selections directly and avoid redundant array copies. Exact original bytes, digest validation, transaction and receipt semantics are unchanged.
+- One complete candidate qualification (`make beta`), followed by a lightweight publisher bound to the accepted merged PR and identical tree. Published Go consumers, standalone SQLite and the exact packed TypeScript archive are verified before prerelease creation.
+
+## [0.1.0-beta.24] — immutable tags; release gate failed
 
 - **One Root/Named Agent capability definition:** `AgentSpec` is the sole
   Host-selected immutable Model, Instructions, output contract, local Tool,
