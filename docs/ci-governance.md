@@ -157,8 +157,14 @@ tag passes all modern release gates. No publishing operation is used as a test.
 monotonic duration, exit code/signal). No argv, environment, Provider content,
 or credentials are copied. Summaries and per-job/shard/attempt artifacts retain
 seven days; failures stop subsequent validation targets, not timing publication.
-Nested target/module times overlap: **do not sum both levels**. No duration gate
-is introduced. To record a local static baseline:
+Task-agent test/race/coverage commands also collect Go JSON events, retaining
+top-level and subtest identities, durations, and pass/fail/skip/incomplete
+outcomes. Raw test output stays in the job log and is not copied to timing
+artifacts. The summary separates parent and child timings: **do not sum nested
+target/module/test/subtest levels**. The scripted command's internal 40-case loop
+has no Go subtests, so it has one parent duration. Interrupted tests remain
+visible when Go emits their start but no terminal event. No duration gate is
+introduced. To record a local static baseline:
 
 ```bash
 CI_TIMING_DIRECTORY="$PWD/artifacts/ci-timings" make ci-static
@@ -168,22 +174,35 @@ CI_TIMING_DIRECTORY="$PWD/artifacts/ci-timings" node scripts/ci-timings.mjs --su
 ## P1: complete suites and coverage
 
 `scripts/go-workspace-layout.mjs` partitions all 15 workspace modules exactly
-once in each full coverage/race matrix, with `fail-fast: false` and isolated
-runners. Historically expensive SQLite, Harness SQLite, and nested task-agent
-modules have independent jobs so they cannot serialize behind unrelated
-modules. Core and independent Transport remain mandatory.
+once in the full coverage matrix, with `fail-fast: false` and isolated runners.
+The race matrix uses the same module ownership, but divides nested task-agent
+tests across four independent jobs. Historically expensive SQLite and Harness
+SQLite retain independent jobs. Core and independent Transport remain mandatory.
 
 | Shard | Modules |
 | --- | --- |
 | core | Core, Postgres |
 | sqlite | Kernel SQLite |
 | harness-sqlite | Harness SQLite |
-| task-agent | nested task-agent |
+| task-agent (coverage) | complete nested task-agent module |
+| task-agent-command/oracle/navigation/treatment (race) | disjoint complete top-level task-agent tests |
 | harness | Harness, Harness-Postgres |
 | adapters | Provider, MCP, OTel, A2A, ACP, Redis, HTTP, Transport |
 
-All use `./... -count=1`, plus the original race or atomic `-coverpkg=./...`
-flags. Coverage execution replaces the extra plain Go pass; Vitest coverage
+All retain `-count=1`, plus the original race or atomic `-coverpkg=./...`
+flags. Ordinary module shards use `./...`. Each task-agent race job discovers
+the compiled Test/Example/Fuzz inventory with race instrumentation, validates
+the union of all four assignments exactly once, then executes its complete
+top-level tests and every child using anchored per-package selectors. Missing
+seeds, duplicates, omissions, unknown identities, empty assignments, and a
+successful process that did not actually run/pass its assigned inventory fail
+validation. New tests enter the deterministic assignment automatically. The four
+40-case lifecycle matrices remain intact; Acceptance tests are spread across
+the jobs. The unsharded local/release race path and full-package task-agent
+coverage remain available and unchanged in scope. No test or assertion is
+removed, and Go's default package timeout is not raised.
+
+Coverage execution replaces the extra plain Go pass; Vitest coverage
 replaces the extra TS pass. `ci-consumers` retains build, isolated/packed
 consumers, eval/benchmark/A2A smoke. Full static, detached E2E compile, real-engine,
 security, and local/release `make check`/`make coverage` scope is unchanged.
@@ -207,6 +226,7 @@ use separate worktrees):
 
 ```bash
 node scripts/go-workspace.mjs race --shard=sqlite
+CI_TIMING_DIRECTORY="$PWD/artifacts/ci-timings" node scripts/go-workspace.mjs race --shard=task-agent-command
 node scripts/go-workspace.mjs coverage --shard=core
 make ci-static
 make ci-consumers
@@ -258,6 +278,8 @@ node --test scripts/ci-impact.test.mjs
       not all low-risk classifications.
 
 The new Draft profile is a separate stage, not a hidden affected-only toggle
-for Full. Slow-test clock/lease/process semantics and paid Provider runs are
-outside this CI-only cutover. Keep unresolved items explicit instead of counting
-them done.
+for Full. Production validation, slow-test clock/lease/process semantics, and
+paid Provider runs are outside this CI-only cutover. CPU profiles must distinguish
+Prompt preflight from downstream execution before attributing a regression to
+UTF-8/message validation. Keep unresolved items explicit instead of counting them
+done.

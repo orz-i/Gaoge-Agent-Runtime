@@ -4,7 +4,8 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpat
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { allGoModules, coverageProfileName, detachedModules, modules, selectModules, shards, validateLayout } from "./go-workspace-layout.mjs";
+import { allGoModules, coverageProfileName, detachedModules, modules, raceShards, selectModules, shards, validateLayout } from "./go-workspace-layout.mjs";
+import { taskAgentModule, taskAgentRaceRuns, taskAgentRaceSeeds } from "./go-task-agent-shards.mjs";
 import { mergeGoCoverage } from "./merge-go-coverage.mjs";
 import { writeGoCoverageReport } from "./go-coverage-report.mjs";
 
@@ -30,12 +31,22 @@ test("shards partition all 15 go.work modules exactly once, including the nested
   assert.deepEqual(shards.sqlite, ["go/agent-runtime-sqlite"]);
   assert.deepEqual(shards["harness-sqlite"], ["go/agent-runtime-harness-sqlite"]);
   assert.deepEqual(shards["task-agent"], ["go/agent-runtime-harness/examples/task-agent"]);
+  assert.deepEqual(Object.keys(raceShards), ["core", "sqlite", "harness-sqlite", ...Object.keys(taskAgentRaceSeeds), "harness", "adapters"]);
+  for (const [label, selected] of Object.entries(shards)) {
+    if (label !== "task-agent") assert.deepEqual(raceShards[label], selected);
+  }
+  for (const label of Object.keys(taskAgentRaceSeeds)) assert.deepEqual(raceShards[label], [taskAgentModule]);
   for (const mode of ["test", "race", "coverage"]) {
     assert.deepEqual(selectModules(mode, []).selected, modules);
-    for (const shard of Object.keys(shards)) assert.deepEqual(selectModules(mode, [`--shard=${shard}`]).selected, shards[shard]);
+    assert.equal(selectModules(mode, []).shard, null);
+    for (const [shard, selected] of Object.entries(mode === "race" ? raceShards : shards)) {
+      assert.deepEqual(selectModules(mode, [`--shard=${shard}`]), { selected, shard });
+    }
   }
   for (const [mode, args] of [["lint", ["--shard=core"]], ["coverage", ["--shard=missing"]],
-    ["race", ["--shard="]], ["race", ["--shard=core", "--shard=sqlite"]], ["test", ["--run=small"]]]) {
+    ["race", ["--shard="]], ["race", ["--shard=core", "--shard=sqlite"]], ["test", ["--run=small"]],
+    ["race", ["--shard=task-agent"]], ["coverage", ["--shard=task-agent-command"]],
+    ["test", ["--shard=task-agent-command"]], ["race", ["--shard=task-agent-command", "--run=small"]]]) {
     assert.throws(() => selectModules(mode, args), /known --shard/u);
   }
 });
@@ -100,7 +111,7 @@ test("the real workspace CLI runs complete test/race/atomic coverage argv and ne
   const directory = temporary(t);
   const scripts = path.join(directory, "scripts");
   mkdirSync(scripts);
-  for (const name of ["go-workspace.mjs", "go-workspace-layout.mjs", "go-coverage-report.mjs", "go-coverage-summary.mjs", "ci-timings.mjs"]) {
+  for (const name of ["go-workspace.mjs", "go-workspace-layout.mjs", "go-coverage-report.mjs", "go-coverage-summary.mjs", "ci-timings.mjs", "go-test-timings.mjs", "go-task-agent-shards.mjs"]) {
     copyFileSync(new URL(`./${name}`, import.meta.url), path.join(scripts, name));
   }
   for (const module of allGoModules) {
@@ -115,7 +126,7 @@ test("the real workspace CLI runs complete test/race/atomic coverage argv and ne
 const fs = require('node:fs');
 const path = require('node:path');
 const args = process.argv.slice(2);
-fs.appendFileSync(process.env.CALLS, JSON.stringify({ cwd: process.cwd(), args, gowork: process.env.GOWORK }) + '\\n');
+fs.appendFileSync(process.env.CALLS, JSON.stringify({ cwd: process.cwd(), args, gowork: process.env.GOWORK, goflags: process.env.GOFLAGS }) + '\\n');
 if (process.env.FAIL_MODULE === path.basename(process.cwd())) process.exit(9);
 if (args[0] === 'mod' && args[1] === 'tidy' && process.env.DRIFT_MODULE === path.basename(process.cwd())) {
   fs.appendFileSync('go.mod', '\\n// stale module\\n');
@@ -123,6 +134,32 @@ if (args[0] === 'mod' && args[1] === 'tidy' && process.env.DRIFT_MODULE === path
 }
 const profile = args.find(arg => arg.startsWith('-coverprofile='));
 if (profile) fs.writeFileSync(profile.slice('-coverprofile='.length), 'mode: atomic\\nfixture/' + path.basename(process.cwd()) + '.go:1.1,2.1 1 1\\n');
+if (args.includes('-json')) {
+  let inventory = JSON.parse(process.env.INVENTORY);
+  const emit = event => console.log(JSON.stringify(event));
+  if (args.includes('-list')) {
+    if (process.env.INVENTORY_MODE === 'failed') process.exit(7);
+    if (process.env.INVENTORY_MODE === 'empty') inventory = [];
+    if (process.env.INVENTORY_MODE === 'missing-seed') inventory.shift();
+    if (process.env.INVENTORY_MODE === 'duplicate') inventory.push(inventory[0]);
+    for (const entry of inventory) emit({ Action: 'output', Package: entry.package, Output: entry.test + '\\n' });
+  } else {
+    const pkg = args.find(arg => arg.startsWith('example.com/'));
+    const pattern = new RegExp(args.find(arg => arg.startsWith('-run=')).slice('-run='.length));
+    let selected = inventory.filter(entry => entry.package === pkg && pattern.test(entry.test));
+    if (process.env.EXECUTION_MODE === 'empty') selected = [];
+    if (process.env.EXECUTION_MODE === 'missing') selected.pop();
+    if (process.env.EXECUTION_MODE === 'duplicate') selected.push(selected[0]);
+    if (process.env.EXECUTION_MODE === 'extra') selected.push({ package: pkg, test: 'TestUnexpected' });
+    for (const entry of selected) {
+      emit({ Action: 'run', Package: pkg, Test: entry.test });
+      emit({ Action: 'run', Package: pkg, Test: entry.test + '/child/grandchild' });
+      emit({ Action: 'pass', Package: pkg, Test: entry.test + '/child/grandchild', Elapsed: 0.01 });
+      emit({ Action: process.env.EXECUTION_MODE === 'skipped' ? 'skip' : 'pass', Package: pkg, Test: entry.test, Elapsed: 0.02 });
+    }
+    if (process.env.EXECUTION_MODE !== 'no-package-pass') emit({ Action: 'pass', Package: pkg, Elapsed: 0.02 });
+  }
+}
 `, { mode: 0o755 });
   if (process.platform === "win32") {
     // CreateProcess resolves go.exe, while Unix executes the fixture shebang.
@@ -136,30 +173,65 @@ if (profile) fs.writeFileSync(profile.slice('-coverprofile='.length), 'mode: ato
     }
   }
   const calls = path.join(directory, "calls");
-  const run = (mode, args = [], fail = "", drift = "") => {
+  const inventory = [
+    ...Object.values(taskAgentRaceSeeds).map((name) => ({ package: "example.com/task-agent", test: name })),
+    ...Array.from({ length: 16 }, (_, index) => ({ package: "example.com/task-agent/extra", test: `TestExtra${index}` })),
+    { package: "example.com/task-agent", test: "ExampleTask" }, { package: "example.com/task-agent", test: "FuzzTask" },
+  ];
+  const run = (mode, args = [], fail = "", drift = "", extraEnv = {}) => {
     writeFileSync(calls, "");
     return spawnSync(process.execPath, [path.join(scripts, "go-workspace.mjs"), mode, ...args], {
       encoding: "utf8", env: { ...process.env, PATH: `${bin}${path.delimiter}${process.env.PATH}`, CALLS: calls,
-        FAIL_MODULE: fail, DRIFT_MODULE: drift, GOWORK: path.join(directory, "go.work"), GITHUB_SHA: "fixture-sha", GO_COVERAGE_MIN: "70", CI_TIMING_DIRECTORY: "" },
+        FAIL_MODULE: fail, DRIFT_MODULE: drift, GOWORK: path.join(directory, "go.work"), GITHUB_SHA: "fixture-sha", GO_COVERAGE_MIN: "70", CI_TIMING_DIRECTORY: "",
+        GOFLAGS: "-tags=fixture", INVENTORY: JSON.stringify(inventory), INVENTORY_MODE: "", EXECUTION_MODE: "", ...extraEnv },
     });
   };
-  for (const mode of ["race", "coverage"]) {
-    for (const shard of Object.keys(shards)) {
+  for (const mode of ["test", "race", "coverage"]) {
+    for (const [shard, selected] of Object.entries(mode === "race" ? raceShards : shards)) {
       const result = run(mode, [`--shard=${shard}`]);
       assert.equal(result.status, 0, result.stderr);
       const commands = readFileSync(calls, "utf8").trim().split("\n").map(JSON.parse);
-      assert.deepEqual(commands.map((command) => path.relative(directory, command.cwd).split(path.sep).join("/")), shards[shard]);
+      assert.deepEqual([...new Set(commands.map((command) => path.relative(directory, command.cwd).split(path.sep).join("/")))], selected);
+      if (mode === "race" && shard.startsWith("task-agent-")) {
+        assert.deepEqual(commands[0].args, ["test", "-race", "-list", ".", "-json", "./..."]);
+        assert.deepEqual(commands.slice(1).map(({ args }) => args), taskAgentRaceRuns(inventory, shard).map(({ args }) => [...args, "-json"]));
+        assert.ok(commands.every((command) => command.goflags === "-tags=fixture" && command.gowork === path.join(directory, "go.work")));
+        continue;
+      }
       for (const { args } of commands) {
         if (mode === "race") assert.deepEqual(args, ["test", "-race", "./...", "-count=1"]);
+        else if (mode === "test") assert.deepEqual(args, ["test", "./...", "-count=1"]);
         else assert.deepEqual(args.slice(0, -1), ["test", "./...", "-count=1", "-covermode=atomic", "-coverpkg=./..."]);
       }
       if (mode === "coverage") {
         const manifest = JSON.parse(readFileSync(path.join(directory, "coverage/go/manifest.json"), "utf8"));
-        assert.deepEqual(manifest.modules, shards[shard]);
+        assert.deepEqual(manifest.modules, selected);
         assert.equal(manifest.commit, "fixture-sha");
         assert.ok(!existsSync(path.join(directory, "coverage/go/summary.json")));
       }
     }
+  }
+  for (const mode of ["test", "race", "coverage"]) {
+    const result = run(mode);
+    assert.equal(result.status, 0, result.stderr);
+    const commands = readFileSync(calls, "utf8").trim().split("\n").map(JSON.parse);
+    assert.deepEqual(commands.map(({ cwd }) => path.relative(directory, cwd).split(path.sep).join("/")), modules);
+    for (const { args } of commands) {
+      assert.ok(!args.includes("-list") && !args.some((arg) => arg.startsWith("-run=")));
+      if (mode === "test") assert.deepEqual(args, ["test", "./...", "-count=1"]);
+      if (mode === "race") assert.deepEqual(args, ["test", "-race", "./...", "-count=1"]);
+      if (mode === "coverage") assert.deepEqual(args.slice(0, -1), ["test", "./...", "-count=1", "-covermode=atomic", "-coverpkg=./..."]);
+    }
+  }
+  for (const inventoryMode of ["failed", "empty", "missing-seed", "duplicate"]) {
+    const result = run("race", ["--shard=task-agent-command"], "", "", { INVENTORY_MODE: inventoryMode });
+    assert.equal(result.status, 1, result.stderr);
+    assert.equal(readFileSync(calls, "utf8").trim().split("\n").length, 1, "invalid inventory must fail before execution");
+  }
+  for (const executionMode of ["empty", "missing", "duplicate", "extra", "skipped", "no-package-pass"]) {
+    const result = run("race", ["--shard=task-agent-command"], "", "", { EXECUTION_MODE: executionMode });
+    assert.equal(result.status, 1, result.stderr);
+    assert.match(result.stderr, /complete shard exactly once|package did not pass/u);
   }
   // Static dependency validation covers the same detached module identities
   // used by impact analysis, but never changes their source replacements.
@@ -176,7 +248,7 @@ if (profile) fs.writeFileSync(profile.slice('-coverprofile='.length), 'mode: ato
     ]);
     const result = run("tidy-check", [], "", path.basename(module));
     assert.equal(result.status, 1, result.stderr);
-    assert.ok(result.stderr.includes(`go mod tidy changed ${module}/go.mod, ${module}/go.sum`), result.stderr);
+    assert.ok(result.stderr.includes(`go mod tidy changed ${path.join(module, "go.mod")}, ${path.join(module, "go.sum")}`), result.stderr);
     assert.equal(readFileSync(path.join(directory, module, "go.mod"), "utf8"), "module example.com/fixture\n");
     assert.equal(readFileSync(path.join(directory, module, "go.sum"), "utf8"), "fixture hash\n");
   }
@@ -191,7 +263,7 @@ test("CI runs each full coverage/race shard, collects complete artifacts, and re
   const ci = read(".github/workflows/ci.yml");
   const makefile = read("Makefile");
   const matrixes = [...ci.matchAll(/shard: \[([^\]]+)\]/gu)].map((match) => match[1].split(", "));
-  assert.deepEqual(matrixes, [Object.keys(shards), Object.keys(shards)]);
+  assert.deepEqual(matrixes, [Object.keys(raceShards), Object.keys(shards)]);
   assert.equal([...ci.matchAll(/fail-fast: false/gu)].length, 4);
   assert.match(ci, /coverage --shard=\$\{\{ matrix.shard \}\}/u);
   assert.match(ci, /race --shard=\$\{\{ matrix.shard \}\}/u);

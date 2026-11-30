@@ -52,21 +52,25 @@ export function timingSummary(directory) {
   const records = existsSync(directory) ? readdirSync(directory).filter((name) => name.endsWith(".jsonl"))
     .flatMap((name) => readFileSync(path.join(directory, name), "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line))) : [];
   for (const record of records) {
-    if (record.schemaVersion !== 1 || !["target", "go-module", "command"].includes(record.kind) ||
+    if (record.schemaVersion !== 1 || !["target", "go-module", "command", "go-test", "go-subtest"].includes(record.kind) ||
         typeof record.name !== "string" || !Number.isFinite(record.durationMs) || record.durationMs < 0 ||
         !Number.isInteger(record.exitCode) || record.exitCode < 0) {
       throw new Error("invalid CI timing record");
     }
+    if (["go-test", "go-subtest"].includes(record.kind) && !["pass", "fail", "skip", "incomplete"].includes(record.result)) throw new Error("invalid Go test timing result");
   }
-  let summary = "## CI timing baseline\n\nInformational wall-clock durations, not performance gates. Nested target/module times overlap; do not add them together.\n\n";
+  let summary = "## CI timing baseline\n\nInformational wall-clock durations, not performance gates. Nested target/module/test/subtest times overlap; do not add them together.\n\n";
   if (!records.length) return summary + "No measured commands completed (the job may have stopped during setup).\n";
   for (const [heading, rows] of [
-    ["Targets and commands", records.filter((record) => record.kind !== "go-module")],
+    ["Targets and commands", records.filter((record) => ["target", "command"].includes(record.kind))],
     ["Slowest Go module operations (up to 20)", records.filter((record) => record.kind === "go-module")],
+    ["Slowest Go top-level tests (up to 20)", records.filter((record) => record.kind === "go-test")],
+    ["Slowest Go subtests (up to 20)", records.filter((record) => record.kind === "go-subtest")],
   ]) {
     summary += `### ${heading}\n\n| Check | Seconds | Result |\n| --- | ---: | --- |\n`;
     for (const row of rows.sort((a, b) => b.durationMs - a.durationMs).slice(0, 20)) {
-      summary += `| ${markdown(row.name)}${row.mode ? ` / ${markdown(row.mode)}` : ""} | ${(row.durationMs / 1000).toFixed(3)} | ${row.exitCode === 0 ? "PASS" : `FAIL (${row.exitCode}${row.signal ? `, ${markdown(row.signal)}` : ""})`} |\n`;
+      const result = row.result ? row.result.toUpperCase() : row.exitCode === 0 ? "PASS" : `FAIL (${row.exitCode}${row.signal ? `, ${markdown(row.signal)}` : ""})`;
+      summary += `| ${markdown(row.name)}${row.mode ? ` / ${markdown(row.mode)}` : ""} | ${(row.durationMs / 1000).toFixed(3)} | ${result} |\n`;
     }
     summary += "\n";
   }

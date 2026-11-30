@@ -196,7 +196,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [core, sqlite, harness-sqlite, task-agent, harness, adapters]
+        shard: [core, sqlite, harness-sqlite, task-agent-command, task-agent-oracle, task-agent-navigation, task-agent-treatment, harness, adapters]
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/setup-go

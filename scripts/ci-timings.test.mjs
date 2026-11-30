@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -74,7 +74,8 @@ test("command CLI preserves exit status, literal arguments, and launch/signal fa
   assert.notEqual(run(path.join(env.CI_TIMING_DIRECTORY, "missing-executable"), []).status, 0);
   assert.notEqual(run(process.execPath, ["-e", "process.kill(process.pid, 'SIGTERM')"]).status, 0);
   assert.deepEqual(records().map((row) => row.exitCode), [7, 0, 1, 1]);
-  assert.equal(records()[3].signal, "SIGTERM");
+  // Windows reports process termination as a numeric exit status.
+  assert.equal(records()[3].signal, process.platform === "win32" ? null : "SIGTERM");
 });
 
 test("summaries retain failed operations, sort slowest modules, and escape labels", (t) => {
@@ -106,18 +107,28 @@ test("summary CLI writes the GitHub step summary without creating a fake timing 
 });
 
 test("workspace timing preserves every module and test/race flag, and records module failures before stopping", (t) => {
-  const script = fileURLToPath(new URL("./go-workspace.mjs", import.meta.url));
   for (const mode of ["test", "race"]) {
     for (const fail of [false, true]) {
       const { directory, env, records } = fixture(t);
+      cpSync(fileURLToPath(new URL("./", import.meta.url)), path.join(directory, "scripts"), { recursive: true });
+      const script = path.join(directory, "scripts", "go-workspace.mjs");
       const calls = path.join(directory, "calls");
-      writeFileSync(path.join(directory, "go"), `#!/bin/sh
-printf '%s|%s\\n' "$PWD" "$*" >> "$CALLS"
-if [ "$FAIL_MODULE" = 1 ] && [ "\${PWD##*/}" = agent-runtime-provider ]; then exit 9; fi
-exit 0
+      const bin = path.join(directory, "bin");
+      mkdirSync(bin);
+      writeFileSync(path.join(bin, "go"), `#!/usr/bin/env node
+const fs = require('node:fs');
+const path = require('node:path');
+fs.appendFileSync(process.env.CALLS, process.cwd() + '|' + process.argv.slice(2).join(' ') + '\\n');
+if (process.env.FAIL_MODULE === '1' && path.basename(process.cwd()) === 'agent-runtime-provider') process.exit(9);
 `, { mode: 0o755 });
+      if (process.platform === "win32") copyFileSync(process.execPath, path.join(bin, "go.exe"));
+      for (const module of modules) {
+        mkdirSync(path.join(directory, module), { recursive: true });
+        if (process.platform === "win32") writeFileSync(path.join(directory, module, "test"),
+          `process.argv.splice(2, 0, 'test'); require(${JSON.stringify(path.join(bin, "go"))});`);
+      }
       const result = spawnSync(process.execPath, [script, mode], {
-        encoding: "utf8", env: { ...process.env, ...env, PATH: `${directory}${path.delimiter}${process.env.PATH}`,
+        encoding: "utf8", env: { ...process.env, ...env, PATH: `${bin}${path.delimiter}${process.env.PATH}`,
           CALLS: calls, FAIL_MODULE: fail ? "1" : "0" },
       });
       assert.equal(result.status, fail ? 1 : 0, result.stderr);
@@ -130,7 +141,9 @@ exit 0
         assert.equal(rows.at(-1).name, "go/provider-transport");
       }
       for (const line of readFileSync(calls, "utf8").trim().split("\n")) {
-        assert.equal(line.split("|")[1], mode === "race" ? "test -race ./... -count=1" : "test ./... -count=1");
+        const [cwd, args] = line.split("|");
+        const base = mode === "race" ? "test -race ./... -count=1" : "test ./... -count=1";
+        assert.equal(args, base + (path.basename(cwd) === "task-agent" ? " -json" : ""));
       }
     }
   }

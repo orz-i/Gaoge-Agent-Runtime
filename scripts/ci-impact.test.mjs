@@ -7,6 +7,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { allGoModules, analyzeImpact, dependencyGraph, impactSummary, reverseClosure } from "./ci-impact-policy.mjs";
 import { collectImpact, impactContext, parseChangedFiles } from "./ci-impact.mjs";
+import { raceShards, shards } from "./go-workspace-layout.mjs";
 
 const readModule = (module) => readFileSync(new URL(`../${module}/go.mod`, import.meta.url), "utf8");
 const graph = dependencyGraph(readModule);
@@ -223,7 +224,8 @@ test("shadow CI publishes evidence but has no outputs or validation-job consumer
   assert.doesNotMatch(ci, /needs\.impact\.outputs|fromJSON\([^\n]*impact|CI_IMPACT_MODE|paths-ignore:|\n\s+paths:/u);
   assert.match(ci, /needs: \[quality-main, race,/u);
   assert.doesNotMatch(ci, /needs: \[[^\]]*\bimpact\b/u);
-  assert.equal([...ci.matchAll(/shard: \[core, sqlite, harness-sqlite, task-agent, harness, adapters\]/gu)].length, 2);
+  assert.deepEqual([...ci.matchAll(/shard: \[([^\]]+)\]/gu)].map((match) => match[1].split(", ")),
+    [Object.keys(raceShards), Object.keys(shards)]);
   assert.match(ci, /merge-go-coverage\.mjs coverage\/go-shards/u);
   const makefile = readFileSync(new URL("../Makefile", import.meta.url), "utf8");
   assert.match(makefile, /node --test[^\n]*scripts\/ci-impact\.test\.mjs/u);
