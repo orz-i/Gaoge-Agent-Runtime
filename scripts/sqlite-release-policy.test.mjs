@@ -50,9 +50,9 @@ test("publisher verifies actual tagged modules without source replacements", () 
   const workflow = read(".github/workflows/release.yml");
   assert.match(script, /const replacements = published \? "" : modules/);
   assert.match(script, /GOWORK: "off"/);
-  assert.match(script, /if \(!published\) checkTypeScriptConsumer\(\)/);
+  assert.match(script, /if \(!published\) checkTypeScriptConsumer\(temporary\)/);
   assert.ok(read("contracts/consumers/go/agent-runtime-sqlite_test.go").includes("TestStandaloneSQLiteConsumerPersistsSnapshotAndRelation"));
-  const fullGate = workflow.indexOf("- name: Run Beta gate");
+  const fullGate = workflow.indexOf("- name: Verify accepted candidate evidence");
   const published = workflow.indexOf("- name: Verify published Go module versions without local replacements");
   const release = workflow.indexOf("- name: Create GitHub prerelease");
   assert.ok(fullGate >= 0 && fullGate < published && published < release);

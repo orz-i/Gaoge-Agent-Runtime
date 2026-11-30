@@ -200,9 +200,9 @@ test("CI runs each full coverage/race shard, collects complete artifacts, and re
   assert.match(ci, /merge-go-coverage\.mjs coverage\/go-shards/u);
   assert.match(ci, /run-ci-targets\.mjs ts-coverage/u);
   assert.doesNotMatch(ci, /make ci-execution-no-race|make ci-coverage|GO_COVERAGE_MIN|--run=|continue-on-error: \$\{/u);
-  assert.match(makefile, /ci-consumers:\n\tnode scripts\/run-ci-targets\.mjs \$\(filter-out go-test go-race ts-test,\$\(CHECK_EXECUTION_TARGETS\)\)/u);
+  assert.match(makefile, /ci-consumers:\n\tnode scripts\/run-ci-targets\.mjs \$\(filter-out go-test go-race ts-test ts-build,\$\(CHECK_EXECUTION_TARGETS\)\)/u);
   assert.match(read("ts/agent-runtime-client/package.json"), /"coverage": "vitest run --coverage"/u);
-  assert.match(read(".github/workflows/release.yml"), /make check && make coverage && make security && make integration-test/u);
+  assert.match(makefile, /beta: ci-static ci-consumers ci-race ci-coverage security integration integration-otel/u);
 });
 
 test("matrix artifact names are distinct and build caches cannot multiply per PR commit or cross mode/shard boundaries", () => {

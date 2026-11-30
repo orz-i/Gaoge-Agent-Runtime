@@ -27,8 +27,7 @@ successful security scan.
 
 CI reports static/consumer checks separately from complete Go coverage and race
 matrices. Ordinary CI unit validation is performed by coverage, without an extra
-plain test pass. Local/release `make check` and `make coverage` retain their full
-scope. Timed entry points include `make ci-static` and `make ci-consumers`;
+plain test pass. `make beta` is the complete one-time local candidate gate: coverage replaces the separate ordinary test pass, and race, security, real backends and consumers remain required. The publisher verifies the accepted merged tree and public artifacts without repeating that gate. Timed entry points include `make ci-static` and `make ci-consumers`;
 `node scripts/go-workspace.mjs race --shard=sqlite` reproduces one complete shard.
 See [CI governance](docs/ci-governance.md) for coverage-union validation, cache
 scope, timing evidence, and the staged PR-description cutover. Run coverage

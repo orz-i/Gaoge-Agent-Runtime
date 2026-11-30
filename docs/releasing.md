@@ -41,12 +41,8 @@ avoid vague summaries and unrelated promotion.
 
 1. Update `VERSION`, package metadata, internal Go requirements, and the
    changelog in one pull request.
-2. Run `pnpm install --frozen-lockfile`, `make beta`, and verify a clean
-   worktree. `make beta` includes the real PostgreSQL/Redis suites and the
-   OpenTelemetry Collector trace/metric gate. If the default GHCR path is not
-   reachable, preload the pinned Collector or set `OTEL_COLLECTOR_IMAGE` to an
-   approved mirror/digest rather than skipping the gate.
-3. Merge the accepted commit to `main` and protect it from force pushes.
+2. Run `pnpm install --frozen-lockfile`, then `make beta` on one fixed candidate. It runs the complete static and consumer checks, race, coverage (ordinary tests execute here once), security, real PostgreSQL/Redis, and OpenTelemetry Collector gates. The full task-agent corpus remains in race and coverage. Keep actual results, SHA/tree and an independent acceptance decision; failed or unavailable checks are not passes. If the pinned Collector is unreachable, preload it or use an approved mirror/digest rather than skipping it.
+3. Merge the accepted candidate to protected `main` and compare the resulting Git tree to the tested candidate tree. A squash commit may have a different SHA but must have the same tree. If the tree differs, requalify the final tree before tagging.
 4. Keep npm registry publication disabled for all prereleases. Beta artifacts
    are Go module tags and the TypeScript archive attached to GitHub Releases;
    no npm publication credentials are required.
@@ -74,32 +70,48 @@ node scripts/release-tags.mjs --version "$(cat VERSION)" --create
 # NEVER move existing immutable tags.
 ```
 
-The next candidate cohort includes twelve Go modules, including the standalone Provider and separate Kernel and Harness SQLite adapters.
-`make check` validates local source consumers under `GOWORK=off` with
-*temporary test-module replacements*, not an independently published version.
-Once the root and all twelve Go module tags have been pushed, the release
-workflow runs `node scripts/check-release.mjs --published` against the real
-tagged modules with **no replace directives**, before creating a GitHub Release.
-The SQLite adapter's `go.mod` must depend on the *same* Core release version;
-all active modules must use the same new beta.24 version; beta.23 tags remain immutable.
+The canonical module list lives in `agent-runtime-boundary.json` (currently 13 coordinated Go modules, excluding the independent Provider Transport and developer-only task-agent). The root and every module tag must point to the same accepted merge commit. Go and TypeScript source consumers are checked during candidate acceptance; published Go consumers must resolve the actual public versions with no replacements and checksum verification enabled.
 
-GitHub does not create a push event when one push updates more than three tags.
-Because this repository deliberately pushes the complete tag set atomically,
-start the release workflow against the existing immutable root tag after the
-push:
+## Publish the accepted commit
 
-```bash
-gh workflow run release.yml --ref main -f release_tag="v$(cat VERSION)"
+After the complete local `make beta` and independent acceptance, a repository
+maintainer records the actual evidence on the **merged PR** in this format
+(use actual SHAs and references, not placeholders):
+
+```text
+GAR-BETA-ACCEPTANCE-V1
+release-sha: <40-char merged SHA>
+candidate-sha: <40-char accepted PR head SHA>
+tree-sha: <40-char identical Git tree SHA>
+gate: make beta PASS
+evidence: <complete test evidence reference>
+independent-review: <actual independent decision reference>
 ```
 
-The workflow checks out the root tag, re-runs the quality/coverage/security and
-real PostgreSQL/Redis gates, authenticates to GHCR, runs the OpenTelemetry
-Collector trace/metric gate, verifies that every module tag points to the same
-commit, packs and checks the TypeScript package, and attaches it to a GitHub
-prerelease with the reviewed notes in
-`docs/releases/<root-tag>.md`. It never publishes to the npm registry. npm
-publication remains reserved for a future stable-release workflow. A root-tag
-push event remains supported for release sets small enough to emit one.
+The verifier checks the PR's actual merged commit and head tree against the tag,
+the comment's PR and repository collaborator association, and the unambiguous
+acceptance fields. It is not a substitute for the maintainer's independent review
+or a cryptographic attestation of the local test logs. Never record a PASS for a
+failed or incomplete local gate. The maintainer explicitly dispatches the
+publisher from `main` using the actual comment ID:
 
-Never move a published tag. If a release fails after tags are public, fix the
-problem in a new prerelease version.
+```bash
+gh workflow run release.yml --ref main \
+  -f release_tag="v$(cat VERSION)" \
+  -f accepted_sha="<merged SHA>" \
+  -f acceptance_pr="<PR number>" \
+  -f acceptance_comment="<comment ID>"
+```
+
+The publisher verifies the immutable tag set and accepted tree before installing
+build dependencies. It runs the public no-replace Go consumer gate, resolves
+standalone SQLite with public checksums, builds and verifies the actual packed
+TypeScript archive, then creates the GitHub prerelease with the reviewed notes
+and acceptance link. It does not rerun the complete local candidate matrix or
+start database services. Full candidate acceptance and publication are separate
+and neither can be replaced by a declaration of the other's success. No npm
+registry publication is performed. The old automatic root-tag trigger is retired.
+
+Never move a published tag. If a release fails because its source is defective,
+fix the problem in a new prerelease version. If only a public service fails,
+retain the same immutable tags and retry the publication checks after recovery.

@@ -205,7 +205,7 @@ ci-execution-no-race:
 # Full ordinary tests now execute once in the coverage shards / Vitest coverage.
 # Isolated consumers, deterministic smoke, and packed archive validation remain.
 ci-consumers:
-	node scripts/run-ci-targets.mjs $(filter-out go-test go-race ts-test,$(CHECK_EXECUTION_TARGETS))
+	node scripts/run-ci-targets.mjs $(filter-out go-test go-race ts-test ts-build,$(CHECK_EXECUTION_TARGETS))
 
 ci-race:
 	node scripts/run-ci-targets.mjs go-race
@@ -217,4 +217,6 @@ check: $(CHECK_TARGETS)
 
 check-no-race: $(filter-out go-race,$(CHECK_TARGETS))
 
-beta: check coverage security integration integration-otel
+# One complete candidate acceptance: coverage executes ordinary tests,
+# race remains independent, and the consumer gate builds the packed client.
+beta: ci-static ci-consumers ci-race ci-coverage security integration integration-otel

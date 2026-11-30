@@ -12,18 +12,25 @@ const temporary = mkdtempSync(path.join(tmpdir(), "gaoge-agent-runtime-release-"
 // replacements and actually resolves the immutable versioned module graph.
 const boundary = JSON.parse(readFileSync(path.join(root, "agent-runtime-boundary.json"), "utf8"));
 const modules = boundary.goModules.map((name) => name.split("/").at(-1));
-const published = process.argv.includes("--published");
-if (process.argv.length > 3 || (process.argv[2] && !published)) {
-  throw new Error("usage: node scripts/check-release.mjs [--published]");
+const argument = process.argv[2];
+const published = argument === "--published";
+const packDirectory = argument?.startsWith("--pack-ts=") && argument.slice("--pack-ts=".length);
+if (process.argv.length > 3 || (argument && !published && !packDirectory)) {
+  throw new Error("usage: node scripts/check-release.mjs [--published|--pack-ts=<directory>]");
 }
 const consumers = path.join(root, "contracts", "consumers");
 
 try {
-  for (const name of modules) checkGoConsumer(name);
-  if (!published) checkTypeScriptConsumer();
-  console.log(published
-    ? `Agent Runtime ${version} published Go consumer gate passed (no replaces)`
-    : `Agent Runtime ${version} clean-consumer local-cohort gate passed`);
+  if (packDirectory) {
+    checkTypeScriptConsumer(path.resolve(root, packDirectory));
+    console.log(`Agent Runtime ${version} packed TypeScript consumer gate passed`);
+  } else {
+    for (const name of modules) checkGoConsumer(name);
+    if (!published) checkTypeScriptConsumer(temporary);
+    console.log(published
+      ? `Agent Runtime ${version} published Go consumer gate passed (no replaces)`
+      : `Agent Runtime ${version} clean-consumer local-cohort gate passed`);
+  }
 } finally {
   rmSync(temporary, { recursive: true, force: true });
 }
@@ -44,13 +51,13 @@ function checkGoConsumer(name) {
   }
 }
 
-function checkTypeScriptConsumer() {
+function checkTypeScriptConsumer(archiveDirectory) {
   const packageRoot = path.join(root, "ts", "agent-runtime-client");
-  run("pnpm", ["test"], packageRoot);
   run("pnpm", ["build"], packageRoot);
-  const packed = JSON.parse(run("npm", ["pack", "--json", "--pack-destination", temporary], packageRoot, process.env, true));
-  if (!Array.isArray(packed) || packed.length !== 1) throw new Error("npm pack returned an unexpected manifest");
-  const archivePath = path.join(temporary, packed[0].filename);
+  mkdirSync(archiveDirectory, { recursive: true });
+  const packed = JSON.parse(run("npm", ["pack", "--json", "--pack-destination", archiveDirectory], packageRoot, process.env, true));
+  if (!Array.isArray(packed) || packed.length !== 1 || packed[0].version !== version) throw new Error("npm pack returned an unexpected manifest");
+  const archivePath = path.join(archiveDirectory, packed[0].filename);
   if (!existsSync(archivePath)) throw new Error("npm pack did not create an archive");
   const files = new Set((packed[0].files ?? []).map((entry) => entry.path));
   for (const required of ["dist/index.js", "dist/index.d.ts", "LICENSE", "README.md", "package.json"]) {
