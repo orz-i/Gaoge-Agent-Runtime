@@ -58,7 +58,7 @@ func TestKernelStoreConformance(t *testing.T) {
 	})
 }
 func sampleCreate(id string) kernel.CreateRequest {
-	return kernel.CreateRequest{ID: id, Kind: kernel.RunKind("agent"), Actor: kernel.ActorRef{TenantID: "local", ActorID: "profile-1"}, Thread: kernel.ThreadRef{Kind: "conversation", ID: "thread-1"}, Goal: "durable local agent", State: json.RawMessage(`{"messages":[{"role":"user","content":"hello"}]}`)}
+	return kernel.CreateRequest{ID: id, Kind: "test", Actor: kernel.ActorRef{TenantID: "local", ActorID: "profile-1"}, Thread: kernel.ThreadRef{Kind: "conversation", ID: "thread-1"}, Goal: "durable local agent", State: json.RawMessage(`{"messages":[{"role":"user","content":"hello"}]}`)}
 }
 func TestReopenSnapshotCheckpointEventAndTransition(t *testing.T) {
 	path := filepath.Join(privateDir(t), "runtime.sqlite")
@@ -204,19 +204,4 @@ func TestRejectUnknownSchemaWithoutDataLoss(t *testing.T) {
 func privateDir(tb testing.TB) string {
 	tb.Helper()
 	return testprofile.Dir(tb)
-}
-func TestIssue107SQLiteChildExecutionConformance(t *testing.T) {
-	conformance.RunChildExecutionSuite(t, func(child *testing.T) kernel.Store {
-		return openStore(child)
-	})
-}
-func TestAuditIssue107SQLiteChildSelfPhysicalGrantFence(t *testing.T) {
-	conformance.RunAuditPhysicalChildSelfFence(t, func(child *testing.T) kernel.Store {
-		return openStore(child)
-	})
-}
-func TestEA1P0SourceAdmissionNativeSQLite(t *testing.T) {
-	conformance.RunEA1P0SourceAdmissionSuite(t, func(sub *testing.T) kernel.Store {
-		return openStore(sub)
-	})
 }

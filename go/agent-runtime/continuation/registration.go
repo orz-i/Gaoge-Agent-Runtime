@@ -18,20 +18,6 @@ func RegisterResumer(kind kernel.RunKind, resumer Resumer) ResumerRegistration {
 	return ResumerRegistration{kind: kind, resumer: resumer}
 }
 
-// SelfTriggerResolver maps one feature-owned durable event into a continuation trigger.
-type SelfTriggerResolver func(kernel.EventDraft) (Trigger, bool)
-
-// TriggerRegistration binds self-trigger semantics to one Runtime kind.
-type TriggerRegistration struct {
-	kind     kernel.RunKind
-	resolver SelfTriggerResolver
-}
-
-// RegisterTriggers creates one explicit feature self-trigger binding.
-func RegisterTriggers(kind kernel.RunKind, resolver SelfTriggerResolver) TriggerRegistration {
-	return TriggerRegistration{kind: kind, resolver: resolver}
-}
-
 func validRegistrationKind(kind kernel.RunKind) bool {
 	value := string(kind)
 	return value != "" && strings.TrimSpace(value) == value

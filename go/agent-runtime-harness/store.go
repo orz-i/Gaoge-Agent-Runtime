@@ -57,19 +57,6 @@ func NormalizeContextCheckpointPathQuery(value ContextCheckpointPathQuery) (Cont
 	return value, nil
 }
 
-// ItemChildProofScope selects the original-parent evidence needed for a
-// bounded, globally indexed sibling read. An Interaction source may have
-// arbitrary ordinary Artifact attachments; only Diagnostics and reserved
-// Host response IDs compete as authority. Physical Dispatch grants and
-// Host response receipts require every child, whatever its Kind.
-type ItemChildProofScope uint8
-
-const (
-	ItemChildProofAll ItemChildProofScope = iota + 1
-	ItemChildProofHostAuthority
-	ItemChildProofDelegation
-)
-
 // Store is the trusted durable Harness execution-integrity boundary (ADR 0017),
 // not an untrusted source of independently forgeable owner records. Implementations
 // must clone values and preserve exact Session/Turn/Invocation owner identity
@@ -103,10 +90,6 @@ type Store interface {
 	// Attempt and its execution reference back into Accepted.
 	UpdateInvocation(context.Context, Invocation, uint64) (Invocation, error)
 	RetryInvocation(context.Context, string, uint64, string, time.Time) (Invocation, error)
-	// SettleUncreatedRoot commits the original no-physical-admission Root
-	// Invocation AND Turn terminal revisions under their admission lock. Both
-	// first Accepted Roots and accepted Retry generations use this authority.
-	SettleUncreatedRoot(context.Context, Invocation, Turn) (Invocation, Turn, error)
 	ListInvocations(context.Context, string) ([]Invocation, error)
 	CreateInteraction(context.Context, Interaction, uint64, uint64) (Interaction, bool, error)
 	GetInteraction(context.Context, string) (Interaction, error)
@@ -123,33 +106,12 @@ type Store interface {
 	CommitContextCheckpoint(context.Context, ContextCheckpointCommit) (Turn, error)
 	PutContextArtifact(context.Context, runtimecontext.Artifact) (runtimecontext.Artifact, bool, error)
 	GetContextArtifact(context.Context, string) (runtimecontext.Artifact, error)
-	// AppendItem is an execution-authority boundary for diagnostic Items:
-	// a fresh ExecutionDispatchParentItemID grant MUST atomically reject
-	// active cancellation intents, terminal Turn/Invocation owners, and
-	// unfinished grants for the same Invocation. A cancellation-intent
-	// insertion MUST serialize against these grants on the same Turn lock.
-	// Runner-bound cancellation admission MUST also recheck its exact immutable
-	// Root/target Attempt in that same critical section (CancellationAttemptForStore).
-	// Captured native approval dispatches additionally require the exact
-	// original waiting request and no decision at fresh admission. On
-	// completion, the Store verifies ValidOriginalApprovalSettlement and
-	// uses PlanOriginalApprovalSettlement under the same Turn lock to
-	// atomically append the decision (unless already exact) and receipt.
-	// Managed closure uses the same reducer with its opaque closure proof.
-	// Custom Stores must implement the hard-cut semantics; a loose
-	// append-only implementation is no longer a safe execution Store.
+	// AppendItem writes an immutable product fact.
 	AppendItem(context.Context, Item) (Item, bool, error)
 	// GetItem retrieves one immutable Item by its globally unique ID.
 	// Child-effect ancestry checks must not scan full Turn histories.
 	// Missing IDs return ErrNotFound; callers still verify the Turn owner.
 	GetItem(context.Context, string) (Item, error)
-	// ListItemChildren returns at most TWO globally indexed children of an
-	// exact immutable ParentItemID, across ALL Turns. ItemChildProofAll
-	// includes every Kind; ItemChildProofHostAuthority includes Diagnostics
-	// or reserved Host response IDs, not ordinary Artifact attachments.
-	// The scope is explicit, with no fallback to current-Turn filtering.
-	// Two matches already refute unique physical/Host authority.
-	ListItemChildren(context.Context, string, ItemChildProofScope) ([]Item, error)
 	ListItems(context.Context, string, uint64, int) ([]Item, error)
 }
 

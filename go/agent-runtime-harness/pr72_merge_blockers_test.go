@@ -99,40 +99,32 @@ func TestPR72ConcurrentStartReplayDoesNotTerminalizeActiveDispatch(t *testing.T)
 		t.Fatal(err)
 	}
 	for _, item := range items {
-		if item.ParentItemID == harness.ExecutionDispatchParentItemID {
+		if harness.IsRetiredAuthorityItem(item) {
 			t.Fatal("concurrent native Start created Host grant")
 		}
 	}
 }
 
 type pr72DispatchReceiptObserver struct {
-	harness.Store
+	*memory.Store
 	mu          sync.Mutex
-	grantID     string
 	observed    bool
 	hasDeadline bool
 }
 
-func (s *pr72DispatchReceiptObserver) AppendItem(ctx context.Context, item harness.Item) (harness.Item, bool, error) {
-	s.mu.Lock()
-	if item.Kind == harness.ItemDiagnostic && item.Status == harness.ItemCompleted && item.ParentItemID == s.grantID && s.grantID != "" {
+func (s *pr72DispatchReceiptObserver) Commit(ctx context.Context, id string, rev uint64, m kernel.StoreMutation, a kernel.CommitAuthority) (kernel.Snapshot, bool, error) {
+	if a.ReceiptOnly() {
+		s.mu.Lock()
 		s.observed = true
 		_, s.hasDeadline = ctx.Deadline()
-	}
-	s.mu.Unlock()
-	saved, fresh, err := s.Store.AppendItem(ctx, item)
-	if err == nil && fresh && item.ParentItemID == harness.ExecutionDispatchParentItemID {
-		s.mu.Lock()
-		s.grantID = saved.ID
 		s.mu.Unlock()
 	}
-	return saved, fresh, err
+	return s.Store.Commit(ctx, id, rev, m, a)
 }
 
-type pr72OpaqueAgent struct{ *agent.Runner }
-
 func TestPR72DispatchCompletionUsesBoundedIndependentContext(t *testing.T) {
-	runtime, err := kernel.New(kernel.Dependencies{Store: memory.NewStore(), Clock: fixedClock{}})
+	store := &pr72DispatchReceiptObserver{Store: memory.NewStore()}
+	runtime, err := kernel.New(kernel.Dependencies{Store: store, Clock: fixedClock{}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -140,8 +132,7 @@ func TestPR72DispatchCompletionUsesBoundedIndependentContext(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	store := &pr72DispatchReceiptObserver{Store: harness.NewMemoryStore()}
-	runner, err := harness.NewRunner(harness.Dependencies{Runtime: runtime, Agent: &pr72OpaqueAgent{direct}, Store: store, Clock: fixedClock{}})
+	runner, err := harness.NewRunner(harness.Dependencies{Runtime: runtime, Agent: direct, Store: harness.NewMemoryStore(), Clock: fixedClock{}})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/agent"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
@@ -20,10 +21,10 @@ func (contextGrantAuditModel) Generate(context.Context, model.Request) (model.Re
 func TestDelegatedAgentDoesNotInheritSupervisorContextArtifactTool(t *testing.T) {
 	for _, nested := range []bool{false, true} {
 		t.Run(map[bool]string{false: "root", true: "nested"}[nested], func(t *testing.T) {
-			f := newPR82HandoffFixture(t)
+			f := newDelegationPolicyFixture(t, agent.StartRequest{})
 			config, err := SealConfigSnapshot(f.turn.ID, ConfigSnapshot{
 				AdmissionHash: strings.Repeat("a", 64), AgentSpec: AgentSpec{Model: "supervisor", ToolKeys: []string{ContextArtifactToolKey}},
-			}, pr82HandoffClock{}.Now())
+			}, time.Now().UTC())
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -47,7 +48,7 @@ func TestDelegatedAgentDoesNotInheritSupervisorContextArtifactTool(t *testing.T)
 				if err != nil {
 					t.Fatal(err)
 				}
-				owner = Invocation{ID: "nested-invocation", TurnID: turn.ID, ParentItemID: f.startedItemID,
+				owner = Invocation{ID: "nested-invocation", TurnID: turn.ID, ParentItemID: "nested-source",
 					ExecutionRefID: parent.Run.ID}
 			}
 			scope, _, err := f.runner.prepareDelegation(t.Context(), turn, owner, DelegateRequest{MemberID: "child", Goal: "inspect"})

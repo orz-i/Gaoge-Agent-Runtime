@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"reflect"
 	"testing"
 	"time"
 
@@ -117,9 +118,9 @@ func nativePendingToolReceipt(t *testing.T, parented bool) {
 	var e error
 	var lease kernel.ExecutionLease
 	if parented {
-		request.ParentRunID = "parent"
+		request.LogicalParentRunID = "parent"
 		request.OriginFingerprint = agent.FrozenOriginFingerprint([]byte(`{"source":"parent"}`))
-		if _, e = rt.Create(t.Context(), kernel.CreateRequest{ID: request.ParentRunID, Kind: "agent", Actor: request.Actor, Thread: request.Thread, Goal: "parent", State: json.RawMessage(`{}`)}); e != nil {
+		if _, e = rt.Create(t.Context(), kernel.CreateRequest{ID: request.LogicalParentRunID, Kind: "agent", Actor: request.Actor, Thread: request.Thread, Goal: "parent", State: json.RawMessage(`{}`)}); e != nil {
 			t.Fatal(e)
 		}
 		prepared, prepareErr := runner.PrepareRun(t.Context(), request)
@@ -139,10 +140,6 @@ func nativePendingToolReceipt(t *testing.T, parented bool) {
 			t.Fatal(e)
 		}
 		first, e = runner.Resume(t.Context(), prepared.Run.ID, prepared.Run.Revision)
-		if !errors.Is(e, kernel.ErrChildExecutionBusy) {
-			t.Fatalf("parented unknown physical grant was not retained: %v", e)
-		}
-		e = nil
 	} else {
 		first, e = runner.StartRun(t.Context(), request)
 	}
@@ -155,30 +152,22 @@ func nativePendingToolReceipt(t *testing.T, parented bool) {
 	if e = json.Unmarshal(first.State, &persisted); e != nil || persisted.ToolDispatchID != "late-call" {
 		t.Fatalf("Pending lost durable operation identity: %+v err=%v", persisted, e)
 	}
+	original, e := rt.LoadEffect(t.Context(), first.Run.Frontier)
+	if e != nil || original.RunID != first.Run.ID || original.Phase != kernel.EffectPending || len(original.Outcome) != 0 {
+		t.Fatalf("wrong original Effect: %v err=%v", original, e)
+	}
 	if _, e = runner.Resume(t.Context(), first.Run.ID, first.Run.Revision); !errors.Is(e, agent.ErrToolOutcomeUnknown) || effects != 1 {
-		t.Fatalf("Pending Tool was reexecuted: effects=%d err=%v", effects, e)
-	}
-	grant, e := rt.LookupChildExecution(t.Context(), first.Run.ID)
-	if e != nil || grant.IsOwned() == parented {
-		t.Fatalf("wrong original Grant: %v err=%v", grant, e)
-	}
-	if _, e = runner.ReconcileToolOutcome(t.Context(), first.Run.ID, first.Run.Revision, "late-call"); !errors.Is(e, agent.ErrToolOutcomeUnknown) || effects != 1 {
 		t.Fatalf("unverified result was accepted: %v effects=%d", e, effects)
 	}
 	if parented {
 		if e = deps.Runtime.RequireExecution(t.Context(), first.Run.ID); e != nil || verifyCalls != 1 {
 			t.Fatalf("read-only lookup released borrowed lease: %v calls=%d", e, verifyCalls)
 		}
-		if retained, e := rt.LookupChildExecution(t.Context(), first.Run.ID); e != nil || retained != grant {
-			t.Fatalf("unknown Tool changed original Grant: %v %v", retained, e)
+		if retained, e := rt.LoadEffect(t.Context(), original.ID); e != nil || !reflect.DeepEqual(retained, original) {
+			t.Fatalf("unknown Tool changed original Effect: %v %v", retained, e)
 		}
-		if e = rt.ReleaseExecution(t.Context(), lease); e != nil {
-			t.Fatal(e)
-		}
-		return
 	}
-	// Failed and mismatched provider verifications must each release the
-	// read-only reconciliation lease; no Tool reentry is permitted.
+	// Failed and mismatched verification preserve the original Effect.
 	if _, e = runner.ReconcileToolOutcome(t.Context(), first.Run.ID, first.Run.Revision, "late-call"); !errors.Is(e, agent.ErrToolReceiptMismatch) || effects != 1 {
 		t.Fatalf("wrong provider receipt was committed: err=%v effects=%d", e, effects)
 	}
@@ -189,5 +178,10 @@ func nativePendingToolReceipt(t *testing.T, parented bool) {
 	done, e := runner.Resume(t.Context(), completed.Run.ID, completed.Run.Revision)
 	if e != nil || done.Run.Status != kernel.RunStatusCompleted || effects != 1 {
 		t.Fatalf("pending Tool was replayed after verified receipt: %+v effects=%d err=%v", done.Run, effects, e)
+	}
+	if parented {
+		if err := rt.ReleaseExecution(t.Context(), lease); err != nil {
+			t.Fatalf("Agent released its caller's lease: %v", err)
+		}
 	}
 }

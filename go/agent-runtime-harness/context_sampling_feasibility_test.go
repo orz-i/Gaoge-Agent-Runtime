@@ -126,7 +126,7 @@ func TestContextSharedBudgetCandidateFeasibilityMatrix(t *testing.T) {
 			_, err = s.Prompt(t.Context(), tc.name, "current question")
 			out, run, view, ledger := feasibilityState(t, s, opts, store, tc.name)
 			if tc.wantCode != "" {
-				if !errors.Is(err, budget.ErrExhausted) || errors.Is(err, agent.ErrRootOutcomeUnknown) ||
+				if !errors.Is(err, budget.ErrExhausted) ||
 					run.Run.Status != kernel.RunStatusFailed || run.Run.ErrorCode != tc.wantCode ||
 					len(client.requests) != 0 || len(view.ModelInvocations) != 0 || len(ledger.Reservations) != 0 ||
 					out.Turn.ContextRef.Generation != 1 || out.Turn.Status != harness.TurnFailed {
@@ -185,7 +185,7 @@ func TestContextSharedBudgetExhaustedAfterSettledReceipt(t *testing.T) {
 			}
 			_, err = s.Prompt(t.Context(), string(dimension), "look up a fact")
 			out, run, view, ledger := feasibilityState(t, s, opts, store, string(dimension))
-			if !errors.Is(err, budget.ErrExhausted) || errors.Is(err, agent.ErrRootOutcomeUnknown) ||
+			if !errors.Is(err, budget.ErrExhausted) ||
 				run.Run.Status != kernel.RunStatusFailed || run.Run.ErrorCode != "agent.shared_"+string(dimension)+"_budget" ||
 				out.Turn.Status != harness.TurnFailed || len(client.requests) != 1 || toolCalls != 1 ||
 				len(view.ModelInvocations) != 1 || len(ledger.Reservations) != 2 ||
@@ -212,7 +212,7 @@ func TestContextSharedBudgetHostErrorCannotCertifyExhaustion(t *testing.T) {
 			}
 			_, err = s.Prompt(t.Context(), "failure", "request")
 			_, run, view, ledger := feasibilityState(t, s, opts, store, "failure")
-			if !errors.Is(err, failure) || !errors.Is(err, agent.ErrRootOutcomeUnknown) ||
+			if !errors.Is(err, failure) || agent.IsNativeStartNoEffect(err) ||
 				run.Run.Status != kernel.RunStatusRunning || len(view.ModelInvocations) != 0 ||
 				len(client.requests) != 0 || len(ledger.Reservations) != 0 {
 				t.Fatalf("unproven Host failure became a terminal admission proof: %v status=%s", err, run.Run.Status)
@@ -259,7 +259,7 @@ func TestContextSharedBudgetPreexistingHoldWaitsWithoutReplanning(t *testing.T) 
 	}
 	_, err = s.Prompt(t.Context(), "waiting", "request")
 	out, run, view, ledger := feasibilityState(t, s, opts, store, "waiting")
-	if !errors.Is(err, budget.ErrWaiting) || errors.Is(err, agent.ErrRootOutcomeUnknown) || run.Run.Status != kernel.RunStatusRunning ||
+	if !errors.Is(err, budget.ErrWaiting) || run.Run.Status != kernel.RunStatusRunning ||
 		len(client.requests) != 0 || len(view.ModelInvocations) != 1 || view.ModelInvocations[0].SamplingPlan == nil ||
 		out.Turn.ContextRef.Generation != 1 {
 		t.Fatalf("transient contention did not preserve a waiting plan: err=%v run=%s", err, run.Run.Status)

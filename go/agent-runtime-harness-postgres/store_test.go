@@ -333,7 +333,9 @@ func TestStoreFindContextCheckpointForPathChoosesNearestSourceAlignedAncestor(t 
 		t.Fatal(err)
 	}
 	requirePutContextCheckpoint(t, store, branchA2)
-	runtimeTail, err := manager.Capture(t.Context(), runtimecontext.CaptureRequest{Previous: branchA2, StaticFingerprint: branchA2.StaticFingerprint, RunID: "run-a2", Messages: append(runtimecontext.Materialize(branchA2.Window), model.Message{Role: model.RoleAssistant, Content: model.TextParts("runtime tail")})})
+	window := runtimecontext.CloneWindow(branchA2.Window)
+	window.Entries = append(window.Entries, runtimecontext.Entry{ID: "runtime-tail", Message: model.Message{Role: model.RoleAssistant, Content: model.TextParts("runtime tail")}})
+	runtimeTail, err := manager.Rollover(t.Context(), runtimecontext.RolloverRequest{Previous: branchA2, Window: window, Reason: "pressure"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -382,12 +384,24 @@ func TestStoreRejectsRetiredNativeChildAttemptRotation(t *testing.T) {
 	}
 }
 func TestStoreRetriesTopLevelInvocationAndReopensTurnAtomically(t *testing.T) {
-	store := newStore(t)
-	now := time.Date(2026, 8, 20, 4, 25, 0, 0, time.UTC)
-	turn, invocation := createTopLevelRetryFixture(t, store, now)
-	retried, err := store.RetryInvocation(t.Context(), invocation.ID, invocation.Revision, "run_retry_root_pg_2", now.Add(time.Second))
-	assertTopLevelInvocationRetried(t, retried, err)
-	assertTopLevelTurnReopened(t, store, turn.ID)
+	r, store, rt, _, req := newGenerationHarnessBackend(t, "sql", &generationModel{failFirst: true})
+	first, err := r.StartAgentTurn(t.Context(), req)
+	root, ok := harness.TopLevelInvocation(first)
+	if !ok || first.Turn.Status != harness.TurnFailed || err == nil {
+		t.Fatalf("native original rejection: %+v %v", first.Turn, err)
+	}
+	original, err := rt.Load(t.Context(), root.ExecutionRefID)
+	if err != nil || original.Run.Status != kernel.RunStatusFailed {
+		t.Fatalf("native original terminal: %+v %v", original.Run, err)
+	}
+	if _, err := store.RetryInvocation(t.Context(), root.ID, root.Revision, "bare-status-next", root.UpdatedAt); !errors.Is(err, harness.ErrConflict) {
+		t.Fatalf("bare Failed status granted retry: %v", err)
+	}
+	next, err := r.RetryInvocation(t.Context(), root.ID)
+	retried, ok := harness.TopLevelInvocation(next)
+	if err != nil || !ok || retried.Attempt != 2 || retried.ExecutionRefID == root.ExecutionRefID || next.Turn.Status != harness.TurnCompleted || next.Turn.ErrorCode != "" || next.Turn.ErrorDetail != "" {
+		t.Fatalf("native retry/reopen: %+v %+v %v", next.Turn, retried, err)
+	}
 }
 func TestStorePersistsInteractionResolutionBeforeOwnersResume(t *testing.T) {
 	store := newStore(t)
@@ -459,33 +473,6 @@ func createWaitingInteractionFixture(t *testing.T, store *harnesspostgres.Store,
 		t.Fatal(err)
 	}
 	return turn, invocation, interaction
-}
-func createTopLevelRetryFixture(t *testing.T, store *harnesspostgres.Store, now time.Time) (harness.Turn, harness.Invocation) {
-	t.Helper()
-	turn := harness.Turn{ID: "turn_retry_root_pg", SessionID: "session_retry_root_pg", HostTurn: harness.HostRef{Kind: "conversation_turn", ID: "retry-root"}, ConfigSnapshotID: "config_retry_root_pg", Status: harness.TurnFailed, Revision: 1, ErrorCode: "fixture.failed", ErrorDetail: "first attempt failed", CreatedAt: now, UpdatedAt: now}
-	if _, fresh, err := store.CreateTurn(t.Context(), turn); err != nil || !fresh {
-		t.Fatalf("create root retry turn fresh=%v err=%v", fresh, err)
-	}
-	input := json.RawMessage(`{"goal":"retry root"}`)
-	hash := sha256.Sum256(input)
-	invocation := harness.Invocation{ID: "hiv_retry_root_pg", TurnID: turn.ID, Input: input, InputHash: fmt.Sprintf("%x", hash[:]), ExecutionRefID: "run_retry_root_pg_1", Status: harness.InvocationFailed, Attempt: 1, OutputRefs: []harness.HostRef{}, Revision: 1, CreatedAt: now, UpdatedAt: now}
-	if _, fresh, err := store.CreateInvocation(t.Context(), invocation); err != nil || !fresh {
-		t.Fatalf("create root retry invocation fresh=%v err=%v", fresh, err)
-	}
-	return turn, invocation
-}
-func assertTopLevelInvocationRetried(t *testing.T, retried harness.Invocation, err error) {
-	t.Helper()
-	if err != nil || retried.Attempt != 2 || retried.Status != harness.InvocationAccepted {
-		t.Fatalf("retry root invocation = %#v err=%v", retried, err)
-	}
-}
-func assertTopLevelTurnReopened(t *testing.T, store *harnesspostgres.Store, turnID string) {
-	t.Helper()
-	reopened, err := store.GetTurn(t.Context(), turnID)
-	if err != nil || reopened.Status != harness.TurnRunning || reopened.Revision != 2 || reopened.ErrorCode != "" || reopened.ErrorDetail != "" {
-		t.Fatalf("reopened root turn = %#v err=%v", reopened, err)
-	}
 }
 func createRetryInvocationFixture(t *testing.T, store *harnesspostgres.Store, now time.Time) harness.Invocation {
 	t.Helper()

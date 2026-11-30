@@ -46,7 +46,7 @@ func TestIndependentAuditLegacyInteractionCannotApplyHostEffect(t *testing.T) {
 	}
 	_, parentItemID := seedFeatureInvocationParent(t, runtime, store, tid, actor, thread, now)
 	handler := &auditCountingInteractionHandler{}
-	runner, err := harness.NewRunner(harness.Dependencies{Runtime: runtime, Agent: loadingFeatureAgent{runtime: runtime}, Store: store, Clock: featureInvocationClock{}, Interactions: handler})
+	runner, err := harness.NewRunner(harness.Dependencies{Runtime: runtime, Agent: newFeatureInvocationAgent(t, runtime), Store: store, Clock: featureInvocationClock{}, Interactions: handler})
 	if err != nil {
 		t.Fatal(err)
 	}

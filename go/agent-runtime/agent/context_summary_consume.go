@@ -2,27 +2,20 @@ package agent
 
 import (
 	"context"
-	"fmt"
 
 	runtimecontext "github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/context"
-	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/internal/callbackscope"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/model"
 )
 
-func (runner *Runner) consumeContextSummary(ctx context.Context, snapshot kernel.Snapshot, state runState) (kernel.Snapshot, error) {
+func (runner *Runner) consumeContextSummary(ctx context.Context, snapshot kernel.Snapshot, state runState, invocation ModelInvocation, response model.Response) (kernel.Snapshot, error) {
 	adapter := runner.contextSummary
 	if adapter == nil {
 		return snapshot, ErrInvalidRequest
 	}
-	last, ok := activeModelInvocation(state)
-	if !ok || last.Status != ModelInvocationCompleted || last.Purpose != ModelInvocationContextSummary || !validContextSummaryInvocation(*last) {
+	if invocation.Status != ModelInvocationConsumed || invocation.Purpose != ModelInvocationContextSummary || !validContextSummaryInvocation(invocation) {
 		return snapshot, ErrInvalidRequest
 	}
-	if runner.rootCallbacks != nil {
-		runner.rootCallbacks.summaryPhaseEntered.Store(true)
-	}
-	invocation := cloneModelInvocation(*last)
 	binding := invocation.ContextSummary
 	read, err := adapter.ports.ReadSummary(ctx, *cloneContextSummaryBinding(binding))
 	if err != nil {
@@ -30,14 +23,14 @@ func (runner *Runner) consumeContextSummary(ctx context.Context, snapshot kernel
 	}
 	read.SourceCheckpoint = cloneSummaryCheckpoint(read.SourceCheckpoint)
 	read.Cursor = cloneSummaryCursor(read.Cursor)
-	if !callbackscope.Operation(ctx, adapter.bounded, "context.summary.read", read) || read.Root != binding.Root ||
+	if read.Root != binding.Root ||
 		!summarySourceMatches(binding.Source, read.SourceCheckpoint) || read.SourceCheckpoint.ScopeID != binding.Cursor.Turn.SessionID ||
 		read.Cursor.ExpectedHeadCheckpointID != binding.Cursor.ExpectedHeadCheckpointID ||
 		!runtimecontext.ValidCheckpoint(read.Cursor.Checkpoint) || read.Cursor.Turn.ContextCheckpointID != read.Cursor.Checkpoint.ID ||
 		!sameBoundedValue(read.Cursor.Turn.ContextRef, summaryRef(read.Cursor.Checkpoint)) {
 		return snapshot, ErrInvalidRequest
 	}
-	working, parseErr := WorkingStateFromSummaryInvocation(invocation)
+	working, parseErr := WorkingStateFromSummaryInvocation(invocation, response)
 	var target *runtimecontext.Checkpoint
 	var artifacts []runtimecontext.Artifact
 	if parseErr == nil {
@@ -71,19 +64,7 @@ func (runner *Runner) consumeContextSummary(ctx context.Context, snapshot kernel
 	if err != nil {
 		return snapshot, err
 	}
-	// Compute the same native usage mutation before any additional Host write.
-	// An exhausted budget consumes the known bill but never starts business work.
-	consumed, consumedOK := consumeLastModelInvocation(&state, runner.clock.Now())
-	if !consumedOK {
-		return snapshot, ErrInvalidRequest
-	}
-	dimension, usageErr := chargeConsumedModelUsage(&state, consumed)
-	if usageErr != nil {
-		return runner.fail(ctx, snapshot, state, "agent.usage_invalid", usageErr)
-	}
-	if dimension != "" {
-		return runner.fail(ctx, snapshot, state, "agent."+string(dimension)+"_budget", fmt.Errorf("%w: %s", ErrBudgetExceeded, dimension))
-	}
+
 	if target != nil {
 		if err = runner.runtime.RequireExecution(ctx, snapshot.Run.ID); err != nil {
 			return snapshot, err
@@ -93,7 +74,7 @@ func (runner *Runner) consumeContextSummary(ctx context.Context, snapshot kernel
 			if putErr != nil {
 				return snapshot, putErr
 			}
-			if !sameBoundedValue(saved, artifact) || !callbackscope.Operation(ctx, adapter.bounded, "context.summary.artifact:"+artifact.ID, artifact) {
+			if !sameBoundedValue(saved, artifact) {
 				return snapshot, ErrInvalidRequest
 			}
 		}
@@ -110,8 +91,7 @@ func (runner *Runner) consumeContextSummary(ctx context.Context, snapshot kernel
 			expected.Revision++
 			expected.UpdatedAt = cursor.UpdatedAt
 			if !sameBoundedValue(receipt.Turn, expected) || !sameBoundedValue(receipt.Checkpoint, *target) ||
-				receipt.ExpectedTurnCheckpointID != cursor.ExpectedTurnCheckpointID || receipt.ExpectedHeadCheckpointID != cursor.ExpectedHeadCheckpointID ||
-				!callbackscope.Operation(ctx, adapter.bounded, "context.summary.commit:"+target.ID, receipt) {
+				receipt.ExpectedTurnCheckpointID != cursor.ExpectedTurnCheckpointID || receipt.ExpectedHeadCheckpointID != cursor.ExpectedHeadCheckpointID {
 				return snapshot, ErrInvalidRequest
 			}
 		}
@@ -123,7 +103,7 @@ func (runner *Runner) consumeContextSummary(ctx context.Context, snapshot kernel
 			return snapshot, bindErr
 		}
 		if bound.TurnID != cursor.Turn.ID || bound.Access != "owner" || !sameBoundedValue(bound.Previous, cursor.Checkpoint) ||
-			!sameBoundedValue(bound.Current, *target) || !callbackscope.Operation(ctx, adapter.bounded, "context.summary.bind:"+target.ID, bound) {
+			!sameBoundedValue(bound.Current, *target) {
 			return snapshot, ErrInvalidRequest
 		}
 		state.ModelInvocations[len(state.ModelInvocations)-1].SummaryTargetHash = workingStateFingerprint(working)

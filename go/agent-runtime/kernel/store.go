@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/budget"
+	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/internal/featurecontrol"
 )
 
 var (
@@ -26,10 +27,15 @@ type Record struct {
 	// This flag is NOT another persisted status or mutable Run field.
 	ExecutionRequired bool
 	BudgetEnrollment  *budget.RunEnrollment // creation-only, never a mutable binding
+	RetryOf           string                // creation-only predecessor of a selected root Retry
 	Run               Run
 	State             json.RawMessage
 	Checkpoint        *Checkpoint
 	Result            *Result
+}
+
+func (r Record) CanRetryRoot() bool {
+	return r.ExecutionRequired && r.Run.Kind == "agent" && RunParentID(r.Run) == ""
 }
 
 // NeedsTransitionProjection reports whether one committed transition must be
@@ -54,13 +60,41 @@ type StoreMutation struct {
 	Events []EventDraft
 	// Ledger is the original accounting CAS, committed or rolled back with the Run.
 	// Only the existing fenced execution/control write paths may accept it.
-	Ledger *budget.LedgerMutation
-	// PhysicalPermit proves an Agent's original active execution
-	// segment for precisely the current Run state/revision. Only a first-party
-	// Kernel scoped Runtime can populate this nonforgeable field.
-	PhysicalPermit PhysicalApplyPermit
-	// ManagedSafePoint is a private first-party T0 proof, committed with this mutation.
-	ManagedSafePoint ManagedSafePointProof
+	Ledger  *budget.LedgerMutation
+	Effects []EffectChange
+}
+
+// CommitAuthority carries the original authority of one Run write. It is
+// transient, never a second persisted execution identity. The zero value
+// allows only the existing unclaimed/ancestor-fenced CAS.
+type CommitAuthority struct {
+	Lease       *ExecutionLease
+	Control     *ControlGuard
+	evidence    *featurecontrol.Proof
+	receiptOnly bool
+}
+
+func LeaseCommit(l ExecutionLease) CommitAuthority { return CommitAuthority{Lease: &l} }
+func ControlCommit(g ControlGuard) CommitAuthority { return CommitAuthority{Control: &g} }
+
+// Validate checks the command shape only. The original authority is always
+// qualified against locked Store facts by the committing adapter.
+func (a CommitAuthority) Validate(id string, rev uint64, m StoreMutation) error {
+	if id == "" || rev == 0 {
+		return ErrInvalidInput
+	}
+	if a.Lease != nil {
+		if a.Control != nil || a.receiptOnly || !validExecutionLease(*a.Lease) || a.Lease.RunID != id || m.Record.Run.ID != id || m.Record.Run.Revision != rev+1 {
+			return ErrInvalidInput
+		}
+	}
+	if a.evidence != nil && a.Control != nil {
+		return ErrInvalidInput
+	}
+	if m.Record.Run.ID != id || m.Record.Run.Revision != rev+1 {
+		return ErrConflict
+	}
+	return nil
 }
 
 // CommittedTransition is the feature-neutral durable projection of one
@@ -124,15 +158,30 @@ type EventJournal interface {
 	ListEvents(context.Context, string, int64, int) ([]Event, error)
 }
 
-// Store persists the minimal Run root, opaque feature state, Event journal, and
-// committed-transition outbox. The outbox append is part of Create/Apply's
-// transaction boundary; projector claim/ack is deliberately separate.
+// Store is the mandatory transactional execution boundary for Run state,
+// ownership, physical effects, quarantine and recovery. Implementations must
+// preserve the native atomicity of each method rather than advertise optional
+// capability ports.
 type Store interface {
 	Create(context.Context, Record, []EventDraft) (Snapshot, error)
 	DecideBeforeCreate(context.Context, RunCreationDecision) (RunCreationDecision, error)
 	LoadCreationDecision(context.Context, string) (RunCreationDecision, error)
 	Load(context.Context, string) (Snapshot, error)
-	Apply(context.Context, string, uint64, StoreMutation) (Snapshot, error)
+	// Commit returns the committed snapshot and whether control revoked an owner.
+	Commit(context.Context, string, uint64, StoreMutation, CommitAuthority) (Snapshot, bool, error)
+	AcquireExecution(context.Context, ExecutionAcquireRequest) (ExecutionLease, error)
+	RenewExecution(context.Context, ExecutionRenewRequest) (ExecutionLease, error)
+	ReleaseExecution(context.Context, ExecutionLease) error
+	// CheckExecution is a Store-time, pre-dispatch authorization check.
+	// nil token allows only a Run never claimed by execution fencing.
+	// It does not promise physical exactly-once effects after a check.
+	CheckExecution(context.Context, string, *ExecutionLease) error
+	LoadEffect(context.Context, string) (Effect, error)
+	ListChildren(context.Context, string) ([]Snapshot, error)
+	// Quarantine fences the current revision atomically; repair requires
+	// the original trusted identity, never a Queue ACK.
+	QuarantineExecution(context.Context, ExecutionQuarantine) error
+	RepairExecutionQuarantine(context.Context, ExecutionQuarantine) error
 	EventJournal
 	TransitionOutbox
 }

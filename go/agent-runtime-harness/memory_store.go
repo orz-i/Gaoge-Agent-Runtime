@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"reflect"
 	"slices"
 	"sort"
@@ -12,17 +11,13 @@ import (
 	"sync"
 	"time"
 
-	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/budget"
 	runtimecontext "github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/context"
-	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
 )
 
 const maxListItems = 500
 
 // MemoryStore is the reference Store implementation used by conformance and small embedded hosts.
 type MemoryStore struct {
-	managedAuthority kernel.ManagedAuthority
-	*budget.MemoryLedgerStore
 	mu                      sync.RWMutex
 	sessions                map[string]Session
 	turns                   map[string]Turn
@@ -35,7 +30,6 @@ type MemoryStore struct {
 	contextArtifacts        map[string]runtimecontext.Artifact
 	items                   map[string][]Item
 	itemIDs                 map[string]Item
-	itemChildren            map[string][]Item // global immutable ParentItemID index
 }
 
 func sameInvocationIdentity(left, right Invocation) bool {
@@ -51,9 +45,6 @@ func (store *MemoryStore) CreateInvocation(_ context.Context, value Invocation) 
 	}
 	store.mu.Lock()
 	defer store.mu.Unlock()
-	if _, replay := store.invocations[value.ID]; !replay && store.activeCancellationFenceLocked(value.TurnID) {
-		return Invocation{}, false, ErrConflict
-	}
 	if value.ParentItemID == "" {
 		for _, existing := range store.invocations {
 			if existing.TurnID == value.TurnID && strings.TrimSpace(existing.ParentItemID) == "" && existing.ID != value.ID {
@@ -116,26 +107,6 @@ func (store *MemoryStore) UpdateInvocation(ctx context.Context, value Invocation
 	if current.ExecutionRefID != value.ExecutionRefID {
 		return Invocation{}, ErrConflict
 	}
-	// Every terminal CAS must assess the same globally complete original
-	// Dispatch evidence as the new-grant and Retry admission paths. Do not
-	// reenter public Store readers while holding the exclusive Store mutex.
-	var physicalItems []Item
-	if terminalInvocationStatus(value.Status) {
-		var proofErr error
-		physicalItems, proofErr = store.globalPhysicalEvidenceLocked(value.TurnID)
-		if proofErr != nil {
-			return Invocation{}, proofErr
-		}
-		if current.Status != value.Status {
-			scope := value.ExecutionRefID
-			if value.ParentItemID == "" {
-				scope = ""
-			}
-			if !CancellationEffectProjectionReady(physicalItems, scope) {
-				return Invocation{}, ErrCancellationOutcomeUnknown
-			}
-		}
-	}
 	// A terminal Invocation cannot return to an active state or switch to
 	// another terminal outcome within the same Attempt. RetryInvocation owns
 	// explicit Attempt and Run-ID rotation under the Store's separate fences.
@@ -143,37 +114,8 @@ func (store *MemoryStore) UpdateInvocation(ctx context.Context, value Invocation
 		return Invocation{}, ErrConflict
 	}
 	if terminalInvocationStatus(value.Status) && current.Status != value.Status &&
-		!ValidInvocationTerminalTransitionWithEvidence(
-			ctx, current, value, VerifiedOriginalStartNoEffect(physicalItems, current),
-		) {
+		!ValidInvocationTerminalTransition(ctx, current, value) {
 		return Invocation{}, ErrConflict
-	}
-	// This proof is observed and consumed under the SAME Store mutex as
-	// Host continuation Claim append. A prior read-only Refresh cannot
-	// race a newly admitted claim into a terminal Invocation CAS.
-	if (value.Status == InvocationCompleted || value.Status == InvocationFailed) &&
-		current.Status != value.Status &&
-		!store.validTerminalProjectionLocked(ctx, value.TurnID, value.ID) {
-		return Invocation{}, ErrConflict
-	}
-	if current.Status != InvocationRunning && value.Status == InvocationRunning &&
-		store.activeCancellationFenceLocked(value.TurnID) {
-		return Invocation{}, ErrConflict
-	}
-	// A verified no-effect Start can finish its grant just before another
-	// worker takes the next physical grant. Marking Failed must compete with
-	// that admission under the same mutex, not terminalize the new owner.
-	if (value.Status == InvocationFailed || value.Status == InvocationCompleted ||
-		value.Status == InvocationCancelled) &&
-		PendingExecutionDispatch(physicalItems, value.ID) {
-		// Terminal projection of physical execution requires its original
-		// receipt. The sole exception is an InvocationCancelled CAS while
-		// an admitted Turn cancellation intent protects the real physical
-		// Kernel stop. This is NOT evidence that the Start itself returned;
-		// the cancellation fence remains until descendant/Kernel proof.
-		if value.Status != InvocationCancelled || !store.activeCancellationFenceLocked(value.TurnID) {
-			return Invocation{}, ErrConflict
-		}
 	}
 	value.Revision = expectedRevision + 1
 	store.invocations[value.ID] = cloneInvocation(value)
@@ -198,50 +140,14 @@ func (store *MemoryStore) RetryInvocation(
 	if !ok {
 		return Invocation{}, ErrNotFound
 	}
-	physicalItems, proofErr := store.globalPhysicalEvidenceLocked(current.TurnID)
-	if proofErr != nil {
-		return Invocation{}, proofErr
-	}
-	// Retrying even an intermediate parent cannot outlive a descendant's
-	// pre-effect dispatch grant. Take the conservative Turn-wide barrier:
-	// grants do not encode a transactional transitive ownership snapshot.
 	if !validInvocationExecutionAuthority(current) || current.ParentItemID != "" ||
-		current.Revision != expectedRevision || !retryableInvocationStatus(current.Status) || len(current.Input) == 0 ||
-		store.activeCancellationFenceLocked(current.TurnID) ||
-		PendingExecutionDispatch(physicalItems, "") ||
-		!RetryOriginalOperationEvidenceValid(ctx, physicalItems, current) {
+		current.Revision != expectedRevision || !retryableInvocationStatus(current.Status) ||
+		!VerifiedInvocationTerminalWitness(ctx, current, current.Status) {
 		return Invocation{}, ErrConflict
 	}
-	// Check all potentially executing children. An acknowledged Agent/Handoff
-	// Start settles its
-	// grant while its child may still run; status and grant proof are inspected
-	// under this same Turn mutex before rotating any Attempt.
-	children := make([]Invocation, 0)
-	for _, child := range store.invocations {
-		if child.TurnID == current.TurnID && child.ParentItemID != "" && child.ID != current.ID {
-			children = append(children, child)
-		}
-	}
-	var retryLedger *budget.Ledger
-	if store.MemoryLedgerStore != nil {
-		loaded, loadErr := store.LoadBudget(ctx, current.TurnID)
-		if loadErr != nil && !errors.Is(loadErr, budget.ErrLedgerNotFound) {
-			return Invocation{}, loadErr
-		}
-		if loadErr == nil {
-			retryLedger = &loaded
-		}
-	}
-	if err := RetryChildEffectFenceWithBudget(children, physicalItems, current, retryLedger); err != nil {
-		return Invocation{}, err
-	}
-	var rootTurn Turn
-	if strings.TrimSpace(current.ParentItemID) == "" {
-		var found bool
-		rootTurn, found = store.turns[current.TurnID]
-		if !found || !terminalTurnStatus(rootTurn.Status) {
-			return Invocation{}, ErrConflict
-		}
+	rootTurn, found := store.turns[current.TurnID]
+	if !found || rootTurn.Status != TurnFailed && rootTurn.Status != TurnCancelled {
+		return Invocation{}, ErrConflict
 	}
 	if owner := store.invocationExecutionRefs[nextExecutionRefID]; owner != "" && owner != current.ID {
 		return Invocation{}, ErrConflict
@@ -253,54 +159,12 @@ func (store *MemoryStore) RetryInvocation(
 	if _, collision := store.itemIDs[transition.ID]; collision {
 		return Invocation{}, ErrConflict
 	}
-	// The frozen Turn configuration and existing ledger are authoritative
-	// even when a privileged Store caller bypasses the Harness Runner.
-	// A direct Retry cannot rotate a budgeted Invocation without the
-	// original private admission and accounting in this same Store CAS.
-	budgetRequired := false
-	if config, exists := store.configs[rootTurn.ConfigSnapshotID]; exists {
-		var configErr error
-		budgetRequired, configErr = FrozenRetryBudgetRequirement(config, current.TurnID, rootTurn.ConfigSnapshotID)
-		if configErr != nil {
-			return Invocation{}, configErr
-		}
-	} else if strings.HasPrefix(rootTurn.ConfigSnapshotID, "hcfg_") {
-		// A once-sealed configuration cannot silently become an
-		// unbudgeted legacy Turn after durable data loss.
-		return Invocation{}, ErrConflict
-	}
-	if retryLedger != nil {
-		budgetRequired = true
-	}
-	// This is the last fallible step under the original Turn lock. Budget
-	// admission and Attempt rotation must commit as one Memory operation;
-	// no external physical effect is authorized between the two writes.
-	atomicBudget, budgetErr := AtomicRetryBudgetForStore(ctx, current, nextExecutionRefID, budgetRequired)
-	if budgetErr != nil {
-		return Invocation{}, budgetErr
-	}
-	if atomicBudget {
-		previous, loadErr := store.LoadBudget(ctx, current.TurnID)
-		if loadErr != nil {
-			return Invocation{}, loadErr
-		}
-		planned, planErr := budget.PlanRootRetry(previous, current.ID, current.ExecutionRefID, nextExecutionRefID, current.Attempt+1)
-		if planErr != nil {
-			return Invocation{}, planErr
-		}
-		if planned.Revision != previous.Revision {
-			if saveErr := store.SaveBudget(ctx, planned, previous.Revision); saveErr != nil {
-				return Invocation{}, saveErr
-			}
-		}
-	}
 	delete(store.invocationExecutionRefs, current.ExecutionRefID)
-	// All fallible checks, including budget CAS, have completed. Persist the
+	// All fallible selection checks have completed. Persist the
 	// immutable transition and both mutable records under this same mutex.
 	transition.Seq = uint64(len(store.items[current.TurnID]) + 1)
 	store.items[current.TurnID] = append(store.items[current.TurnID], transition)
 	store.itemIDs[transition.ID] = transition
-	store.itemChildren[transition.ParentItemID] = append(store.itemChildren[transition.ParentItemID], transition)
 	current.Attempt++
 	current.ExecutionRefID = nextExecutionRefID
 	current.Status = InvocationAccepted
@@ -348,9 +212,6 @@ func (store *MemoryStore) CreateInteraction(
 	defer store.mu.Unlock()
 	if replay, found, err := memoryInteractionReplay(store.interactions, value); found || err != nil {
 		return replay, false, err
-	}
-	if store.activeCancellationFenceLocked(value.TurnID) {
-		return Interaction{}, false, ErrConflict
 	}
 	turn, turnFound := store.turns[value.TurnID]
 	invocation, invocationFound := store.invocations[value.InvocationID]
@@ -438,8 +299,7 @@ func (store *MemoryStore) ResolveInteraction(
 	if !interactionFound || !turnFound || !invocationFound {
 		return InteractionResolution{}, ErrConflict
 	}
-	if !memoryInteractionCanResolve(current, value, turn, invocation, expectedRevision) ||
-		store.activeCancellationFenceLocked(value.TurnID) {
+	if !memoryInteractionCanResolve(current, value, turn, invocation, expectedRevision) {
 		return InteractionResolution{}, ErrConflict
 	}
 	value.Revision = expectedRevision + 1
@@ -540,18 +400,12 @@ func listMemoryStoreValues[T any](
 
 // NewMemoryStore creates an empty isolated Harness Store.
 func NewMemoryStore() *MemoryStore {
-	authority, err := NewManagedHostAuthority()
-	if err != nil {
-		panic(err)
-	}
 	return &MemoryStore{
-		managedAuthority:  authority,
-		MemoryLedgerStore: budget.NewMemoryLedgerStore(),
-		sessions:          map[string]Session{}, turns: map[string]Turn{}, configs: map[string]ConfigSnapshot{},
+		items: make(map[string][]Item), itemIDs: make(map[string]Item),
+		sessions: map[string]Session{}, turns: map[string]Turn{}, configs: map[string]ConfigSnapshot{},
 		invocations: map[string]Invocation{}, invocationExecutionRefs: map[string]string{},
 		interactions: map[string]Interaction{}, contextCheckpoints: map[string]runtimecontext.Checkpoint{},
 		contextHeads: map[string]string{}, contextArtifacts: map[string]runtimecontext.Artifact{},
-		items: map[string][]Item{}, itemIDs: map[string]Item{}, itemChildren: map[string][]Item{},
 	}
 }
 
@@ -831,13 +685,7 @@ func (store *MemoryStore) UpdateTurn(ctx context.Context, value Turn, expectedRe
 	if terminalTurnStatus(current.Status) && current.Status != value.Status {
 		return Turn{}, ErrConflict
 	}
-	var physicalItems []Item
 	if terminalTurnStatus(value.Status) && current.Status != value.Status {
-		var proofErr error
-		physicalItems, proofErr = store.globalPhysicalEvidenceLocked(value.ID)
-		if proofErr != nil {
-			return Turn{}, proofErr
-		}
 		var root Invocation
 		roots := 0
 		for _, owner := range store.invocations {
@@ -846,50 +694,7 @@ func (store *MemoryStore) UpdateTurn(ctx context.Context, value Turn, expectedRe
 				root = owner
 			}
 		}
-		owners := make([]Invocation, 0)
-		for _, candidate := range store.invocations {
-			if candidate.TurnID == value.ID {
-				owners = append(owners, candidate)
-			}
-		}
-		var ledger *budget.Ledger
-		if store.MemoryLedgerStore != nil {
-			loaded, loadErr := store.LoadBudget(ctx, value.ID)
-			if loadErr != nil && !errors.Is(loadErr, budget.ErrLedgerNotFound) {
-				return Turn{}, loadErr
-			}
-			if loadErr == nil {
-				ledger = &loaded
-			}
-		}
-		if roots != 1 || !ValidTurnTerminalDescendantsWithBudget(root, owners, physicalItems, ledger) ||
-			!ValidTurnTerminalTransitionWithEvidence(
-				ctx, current, value, root, VerifiedOriginalStartNoEffect(physicalItems, root),
-			) {
-			return Turn{}, ErrConflict
-		}
-	}
-	if (value.Status == TurnCompleted || value.Status == TurnFailed ||
-		value.Status == TurnCancelled) && current.Status != value.Status {
-		if !CancellationEffectProjectionReady(physicalItems, "") {
-			return Turn{}, ErrCancellationOutcomeUnknown
-		}
-		// The original Host business continuation is not a generic Kernel
-		// terminal projection. This check is needed for Completed/Failed;
-		// Cancelled has its own native control and descendant proof.
-		if (value.Status == TurnCompleted || value.Status == TurnFailed) &&
-			!store.validTerminalProjectionLocked(ctx, value.ID, "") {
-			return Turn{}, ErrConflict
-		}
-		// All three terminal Turn statuses share the same original physical
-		// Grant/Cancel receipt contract under this Store mutex. The private
-		// cancellation context is a capability issued only after Kernel
-		// and descendant cleanup by the elected Cancel caller.
-		if !ValidTurnTerminalEffectProjection(
-			ctx, value.ID, value.Status,
-			PendingExecutionDispatch(physicalItems, ""),
-			store.activeCancellationFenceLocked(value.ID),
-		) {
+		if roots != 1 || !ValidTurnTerminalTransition(ctx, current, value, root) {
 			return Turn{}, ErrConflict
 		}
 	}
@@ -933,14 +738,8 @@ func (store *MemoryStore) AppendItem(ctx context.Context, value Item) (Item, boo
 	value.Payload = normalizedItemPayload(value.Payload)
 	store.mu.Lock()
 	defer store.mu.Unlock()
-	if !ValidReservedAuthorityOrigin(value) {
+	if IsRetiredAuthorityItem(value) || value.ParentItemID == RootRetryTransitionParentItemID || strings.HasPrefix(value.ID, "hrootretry_") {
 		return Item{}, false, ErrConflict
-	}
-	if IsCancellationCompletionID(value.ID) || IsExecutionDispatchCompletionID(value.ID) {
-		parent, found := store.itemIDs[value.ParentItemID]
-		if !ValidReservedAuthorityCompletion(value, parent, found) {
-			return Item{}, false, ErrConflict
-		}
 	}
 	if existing, ok := store.itemIDs[value.ID]; ok {
 		if !sameItemIdentity(existing, value) {
@@ -948,142 +747,7 @@ func (store *MemoryStore) AppendItem(ctx context.Context, value Item) (Item, boo
 		}
 		return cloneItem(existing), false, nil
 	}
-	if IsManagedDispatchClosure(value) {
-		return Item{}, false, ErrConflict
-	}
-	if value.Kind == ItemDiagnostic && value.Status == ItemStarted {
-		switch value.ParentItemID {
-		case CancellationFenceParentItemID:
-			expectedRoot, _, _ := CancellationAttemptForStore(ctx)
-			root := store.invocations[expectedRoot.ID]
-			target := store.invocations[store.invocationExecutionRefs[value.RunID]]
-			if !ValidCancellationAttemptAdmission(ctx, value, root, target) {
-				return Item{}, false, ErrConflict
-			}
-			if store.activeCancellationFenceLocked(value.TurnID) {
-				return Item{}, false, ErrConflict
-			}
-		case ExecutionDispatchParentItemID:
-			physicalItems, proofErr := store.globalPhysicalEvidenceLocked(value.TurnID)
-			if proofErr != nil {
-				return Item{}, false, proofErr
-			}
-			phase, valid := ValidExecutionDispatchGrantAdmission(value)
-			if !valid {
-				return Item{}, false, ErrConflict
-			}
-			turn, turnFound := store.turns[value.TurnID]
-			owner, ownerFound := store.invocations[value.InvocationID]
-			if !turnFound || !ownerFound || store.activeCancellationFenceLocked(value.TurnID) ||
-				executionDispatchAdmissionBlocked(physicalItems, value.InvocationID, phase) {
-				return Item{}, false, ErrConflict
-			}
-			if err := ValidateHostExecutionDispatchOwner(value, owner, turn.Status, func(id string) (Invocation, error) {
-				if target, ok := store.invocations[store.invocationExecutionRefs[id]]; ok {
-					return target, nil
-				}
-				return Invocation{}, ErrNotFound
-			}); err != nil {
-				return Item{}, false, err
-			}
-		}
-	}
 	value.Seq = uint64(len(store.items[value.TurnID]) + 1)
-	if value.ParentItemID == ExecutionDispatchParentItemID {
-		if parent, ok := OriginalApprovalRequestID(value); ok {
-			decision, err := PlanOriginalApprovalAdmission(value, store.itemIDs[parent], store.itemChildren[parent])
-			if err != nil {
-				return Item{}, false, err
-			}
-			if _, exists := store.itemIDs[decision.ID]; exists {
-				return Item{}, false, ErrConflict
-			}
-		}
-	}
-	if value.Kind == ItemSubtask {
-		facts, err := store.globalPhysicalEvidenceLocked(value.TurnID)
-		if err != nil {
-			return Item{}, false, err
-		}
-		if !CancellationConfirmationAppendReady(ctx, value, facts) {
-			return Item{}, false, ErrCancellationOutcomeUnknown
-		}
-	}
-	if CancellationEffectAppendRelevant(value) {
-		facts, err := store.globalPhysicalEvidenceLocked(value.TurnID)
-		if err != nil {
-			return Item{}, false, err
-		}
-		expected, _, _ := CancellationAttemptForStore(ctx)
-		if !ValidCancellationEffectAppend(ctx, value, facts, store.invocations[expected.ID], store.invocations[store.invocationExecutionRefs[value.RunID]]) {
-			return Item{}, false, ErrConflict
-		}
-	}
-	if interactionID, reserved := InteractionAuthorityFactID(value); reserved {
-		interaction, interactionFound := store.interactions[interactionID]
-		owner, ownerFound := store.invocations[interaction.InvocationID]
-		physicalFacts, proofErr := store.globalPhysicalEvidenceLocked(value.TurnID)
-		if proofErr != nil {
-			return Item{}, false, proofErr
-		}
-		if interactionID == "" || !interactionFound || !ownerFound ||
-			!VerifiedInteractionAuthorityAppend(value, interaction, owner, physicalFacts) {
-			return Item{}, false, ErrConflict
-		}
-	}
-	if intent, found := store.itemIDs[value.ParentItemID]; found &&
-		intent.Kind == ItemDiagnostic && intent.Status == ItemStarted &&
-		intent.ParentItemID == CancellationFenceParentItemID {
-		// A synthetic or foreign completion cannot retire a live
-		// cancellation and authorize another Invocation/physical dispatch.
-		if !VerifiedCancellationFenceReceipt(intent, []Item{value}) {
-			return Item{}, false, ErrConflict
-		}
-		facts, err := store.globalPhysicalEvidenceLocked(value.TurnID)
-		if err != nil {
-			return Item{}, false, err
-		}
-		if !CancellationEffectsSettled(intent, facts) {
-			return Item{}, false, ErrCancellationOutcomeUnknown
-		}
-		// Cancellation settlement is a globally unique original intent.
-		// Its historically damaged foreign-Turn children cannot vanish
-		// behind a Turn-filtered duplicate completion check.
-		if len(store.itemChildren[intent.ID]) != 0 {
-			return Item{}, false, ErrConflict
-		}
-	}
-	var approval Item
-	var appendApproval bool
-	if grant, found := store.itemIDs[value.ParentItemID]; found &&
-		grant.Kind == ItemDiagnostic && grant.Status == ItemStarted &&
-		grant.ParentItemID == ExecutionDispatchParentItemID {
-		// Each physical grant can be settled exactly once, with the same
-		// durable owner and Run. An unrelated/contradictory completion never
-		// changes an unknown physical outcome into a trusted receipt.
-		if _, valid := VerifiedExecutionDispatchReceipt(grant, []Item{value}); !valid {
-			return Item{}, false, ErrConflict
-		}
-		// A prior child of this globally unique Grant may belong to a
-		// historically damaged different Turn. Global ParentItemID is
-		// the authority, never a Turn-filtered scan.
-		if len(store.itemChildren[grant.ID]) != 0 {
-			return Item{}, false, ErrConflict
-		}
-		if !ValidOriginalApprovalSettlement(ctx, grant, value) {
-			return Item{}, false, ErrConflict
-		}
-		var err error
-		approval, appendApproval, err = store.planOriginalApprovalLocked(grant, value)
-		if err != nil {
-			return Item{}, false, err
-		}
-	}
-	if appendApproval {
-		approval.Seq = value.Seq
-		store.appendSettlementItemLocked(approval)
-		value.Seq++
-	}
 	store.appendSettlementItemLocked(value)
 	return cloneItem(value), true, nil
 }
@@ -1102,33 +766,6 @@ func (store *MemoryStore) GetItem(_ context.Context, id string) (Item, error) {
 		return Item{}, ErrNotFound
 	}
 	return cloneItem(item), nil
-}
-
-// ListItemChildren uses a globally indexed parent identity, not a
-// caller-supplied Turn. Historical foreign-Turn siblings remain visible.
-func (store *MemoryStore) ListItemChildren(_ context.Context, parentItemID string, scope ItemChildProofScope) ([]Item, error) {
-	parentItemID = strings.TrimSpace(parentItemID)
-	if store == nil || parentItemID == "" ||
-		(scope != ItemChildProofAll && scope != ItemChildProofHostAuthority && scope != ItemChildProofDelegation) {
-		return nil, ErrInvalidRequest
-	}
-	store.mu.RLock()
-	defer store.mu.RUnlock()
-	result := make([]Item, 0, 2)
-	for _, value := range store.itemChildren[parentItemID] {
-		if scope == ItemChildProofDelegation && value.Kind != ItemDelegation {
-			continue
-		}
-		if scope == ItemChildProofHostAuthority && value.Kind != ItemDiagnostic &&
-			!strings.HasPrefix(value.ID, "hbizverified_") {
-			continue // ordinary application Artifact, not Host authority
-		}
-		result = append(result, cloneItem(value))
-		if len(result) == 2 {
-			break
-		}
-	}
-	return result, nil
 }
 
 func (store *MemoryStore) ListItems(_ context.Context, turnID string, afterSeq uint64, limit int) ([]Item, error) {
@@ -1201,4 +838,10 @@ func sameHostRef(left, right *HostRef) bool {
 		return left == nil && right == nil
 	}
 	return *left == *right
+}
+
+func (s *MemoryStore) appendSettlementItemLocked(item Item) {
+	item = cloneItem(item)
+	s.items[item.TurnID] = append(s.items[item.TurnID], item)
+	s.itemIDs[item.ID] = item
 }

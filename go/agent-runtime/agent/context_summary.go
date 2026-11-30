@@ -8,7 +8,6 @@ import (
 	"strings"
 
 	runtimecontext "github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/context"
-	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/internal/callbackscope"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/jsoncontract"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/model"
@@ -19,7 +18,7 @@ func workingStateSummaryContract() *model.OutputContract {
 }
 
 func summaryEligible(snapshot kernel.Snapshot, state runState) bool {
-	return state.WorkingStateSummary != nil && snapshot.Run.ParentRunID == "" && len(state.ModelInvocations) == 0 &&
+	return state.WorkingStateSummary != nil && kernel.RunParentID(snapshot.Run) == "" && len(state.ModelInvocations) == 0 &&
 		len(state.Messages) == 1 && state.Messages[0].Role == model.RoleUser && state.Messages[0].ProviderReplay == nil &&
 		len(state.Messages[0].ToolCalls) == 0 && len(state.PendingCalls) == 0 && state.ToolDispatchID == "" &&
 		state.Budget.Limits.MaxLLMCalls-state.Budget.Usage.LLMCalls >= 2 &&
@@ -41,9 +40,6 @@ func (adapter *ContextSummaryAdapter) plan(ctx context.Context, runner *Runner, 
 		copy := cloneSummarySnapshot(*plan.PriorSummaryRun)
 		plan.PriorSummaryRun = &copy
 	}
-	if !callbackscope.Operation(ctx, adapter.bounded, "context.summary.plan", plan) {
-		return ModelInvocation{}, false, ErrInvalidRequest
-	}
 	if !plan.Owner || !plan.ArtifactReader || plan.ExplicitWorkingState || !runtimecontext.SourceAlignedCheckpoint(plan.Cursor.Checkpoint) {
 		return ModelInvocation{}, false, nil
 	}
@@ -64,7 +60,7 @@ func (adapter *ContextSummaryAdapter) plan(ctx context.Context, runner *Runner, 
 	priorVersion := 0
 	var oldEvidence []string
 	if previous.Window.WorkingState != nil {
-		if plan.PriorSummaryRun == nil || !VerifyWorkingStateSummaryOrigin(*plan.PriorSummaryRun, previous.Window.WorkingState, previous.ScopeID, snapshot.Run.Actor, snapshot.Run.Thread) {
+		if plan.PriorSummaryRun == nil || !VerifyWorkingStateSummaryOrigin(ctx, runner.runtime, *plan.PriorSummaryRun, previous.Window.WorkingState, previous.ScopeID, snapshot.Run.Actor, snapshot.Run.Thread) {
 			return ModelInvocation{}, false, nil
 		}
 		priorVersion = previous.Window.WorkingState.Version
@@ -311,12 +307,11 @@ func summaryArchiveJSON(artifacts []runtimecontext.Artifact) []json.RawMessage {
 
 // WorkingStateFromSummaryInvocation reconstructs only derived task data. It
 // neither authorizes Context installation nor verifies a historical root owner.
-func WorkingStateFromSummaryInvocation(invocation ModelInvocation) (*runtimecontext.WorkingState, error) {
+func WorkingStateFromSummaryInvocation(invocation ModelInvocation, response model.Response) (*runtimecontext.WorkingState, error) {
 	if invocation.Purpose != ModelInvocationContextSummary || !validSummaryBinding(invocation.ContextSummary) ||
 		(invocation.Status != ModelInvocationCompleted && invocation.Status != ModelInvocationConsumed) || invocation.ErrorCode != "" {
 		return nil, ErrInvalidModelResponse
 	}
-	response := invocation.Response
 	if response.Refused || response.Continue || len(response.ToolCalls) != 0 || len(response.HostedToolCalls) != 0 ||
 		len(response.Artifacts) != 0 || len(response.Citations) != 0 || len(response.Content) > runtimecontext.MaxWorkingStateBytes ||
 		jsoncontract.ValidateCanonicalUTF8(response.Content) != nil || jsoncontract.ValidateUniqueJSONObject([]byte(response.Content)) != nil ||

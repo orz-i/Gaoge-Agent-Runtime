@@ -20,17 +20,31 @@ type ExecutionBudgetStore struct {
 	Reopen func(*testing.T) (kernel.Store, budget.LedgerStore)
 }
 
+// DispatchToolFixture commits an isolated synthetic original obligation using
+// the actual first-party planner. It never invokes a Tool handler.
+func DispatchToolFixture(ctx context.Context, c budget.Coordinator, scope string, q budget.Reservation) error {
+	source, err := c.Store.LoadBudget(ctx, scope)
+	if err != nil {
+		return err
+	}
+	plan, err := budget.PlanDispatch(ctx, source, q, true)
+	if err != nil {
+		return err
+	}
+	return c.Store.SaveBudget(ctx, plan.Next(), plan.ExpectedRevision())
+}
+
 func RunExecutionBudgetSuite(t *testing.T, factory func(*testing.T) ExecutionBudgetStore) {
 	t.Run("native_model", func(t *testing.T) { runNativeModelBudget(t, factory) })
 	t.Run("native_tool", func(t *testing.T) { runNativeToolBudget(t, factory) })
 	t.Run("native_control", func(t *testing.T) { runNativeBudgetControl(t, factory) })
 	t.Run("native_binding", func(t *testing.T) { runNativeBudgetBinding(t, factory) })
-	t.Run("logical_owner", func(t *testing.T) { runNativeLogicalOwner(t, factory) })
+	t.Run("retry_creation", func(t *testing.T) { runNativeRetryCreation(t, factory) })
 	const id = "run"
 	const scope = "scope"
 	atomic := func(f ExecutionBudgetStore, ctx context.Context, lease *kernel.ExecutionLease, guard *kernel.ControlGuard, m kernel.StoreMutation, change func(budget.Coordinator) error) error {
 		if guard != nil {
-			_, _, e := f.Store.(kernel.ControlStore).ApplyControl(ctx, m.Record.Run.ID, m.Record.Run.Revision-1, *guard, m)
+			_, _, e := f.Store.Commit(ctx, m.Record.Run.ID, m.Record.Run.Revision-1, m, kernel.ControlCommit(*guard))
 			return e
 		}
 		original, e := f.Ledger.LoadBudget(ctx, scope)
@@ -43,17 +57,17 @@ func RunExecutionBudgetSuite(t *testing.T, factory func(*testing.T) ExecutionBud
 		}
 		m.Ledger = plan
 		rev := m.Record.Run.Revision - 1
-		_, e = f.Store.(kernel.ExecutionStore).ApplyExecution(ctx, *lease, rev, m)
+		_, _, e = f.Store.Commit(ctx, (*lease).RunID, rev, m, kernel.LeaseCommit(*lease))
 		return e
 	}
 
-	request := budget.Reservation{ID: "tool:run:call", RunID: id, RequestHash: "original", Requested: budget.Usage{ToolCalls: 1}}
+	request := budget.Reservation{ID: budget.ToolReservationID(id, "call"), RunID: id, RequestHash: "original", Requested: budget.Usage{ToolCalls: 1}}
 	receipt := json.RawMessage(`{"call":"call","result":"ok"}`)
 	reserve := func(ctx context.Context) func(budget.Coordinator) error {
 		return func(c budget.Coordinator) error { _, e := c.Reserve(ctx, scope, request, true); return e }
 	}
 	dispatch := func(ctx context.Context) func(budget.Coordinator) error {
-		return func(c budget.Coordinator) error { _, e := c.DispatchTool(ctx, scope, request); return e }
+		return func(c budget.Coordinator) error { return DispatchToolFixture(ctx, c, scope, request) }
 	}
 	settle := func(ctx context.Context) func(budget.Coordinator) error {
 		return func(c budget.Coordinator) error {
@@ -106,11 +120,11 @@ func RunExecutionBudgetSuite(t *testing.T, factory func(*testing.T) ExecutionBud
 		f := factory(t)
 		ctx := t.Context()
 		now := time.Now().UTC()
-		s, e := f.Store.Create(ctx, kernel.Record{ExecutionRequired: true, BudgetEnrollment: &budget.RunEnrollment{ScopeID: scope, Limits: budget.Limits{MaxToolCalls: 1}}, Run: kernel.Run{ID: id, BudgetScopeID: scope, Kind: "agent", Actor: kernel.ActorRef{TenantID: "tenant", ActorID: "actor"}, Thread: kernel.ThreadRef{Kind: "thread", ID: "thread"}, Goal: "execution budget", Revision: 1, Status: kernel.RunStatusRunning, CreatedAt: now, UpdatedAt: now}, State: json.RawMessage(`{"phase":"initial"}`)}, nil)
+		s, e := f.Store.Create(ctx, kernel.Record{ExecutionRequired: true, BudgetEnrollment: &budget.RunEnrollment{ScopeID: scope, Limits: budget.Limits{MaxToolCalls: 1}}, Run: kernel.Run{ID: id, BudgetScopeID: scope, Kind: "generic", Actor: kernel.ActorRef{TenantID: "tenant", ActorID: "actor"}, Thread: kernel.ThreadRef{Kind: "thread", ID: "thread"}, Goal: "execution budget", Revision: 1, Status: kernel.RunStatusRunning, CreatedAt: now, UpdatedAt: now}, State: json.RawMessage(`{"phase":"initial"}`)}, nil)
 		if e != nil {
 			t.Fatal(e)
 		}
-		lease, e := f.Store.(kernel.ExecutionStore).AcquireExecution(ctx, kernel.ExecutionAcquireRequest{RunID: id, OwnerID: "owner", LeaseDuration: time.Minute})
+		lease, e := f.Store.AcquireExecution(ctx, kernel.ExecutionAcquireRequest{RunID: id, OwnerID: "owner", LeaseDuration: time.Minute})
 		if e != nil {
 			t.Fatal(e)
 		}
@@ -170,7 +184,7 @@ func RunExecutionBudgetSuite(t *testing.T, factory func(*testing.T) ExecutionBud
 		s = prepare(t, f, lease, s)
 		_, before := load(t, f)
 		denied := request
-		denied.ID = "tool:run:other"
+		denied.ID = budget.ToolReservationID(id, "other")
 		denied.Requested.ToolCalls = 2
 		e := atomic(f, t.Context(), &lease, nil, mutation(s, kernel.RunStatusRunning, json.RawMessage(`{"phase":"forbidden"}`)), func(c budget.Coordinator) error { _, e := c.Reserve(t.Context(), scope, denied, true); return e })
 		if e == nil {
@@ -193,7 +207,7 @@ func RunExecutionBudgetSuite(t *testing.T, factory func(*testing.T) ExecutionBud
 		if after.Run.Revision != s.Run.Revision || l.Revision != before.Revision || l.RunCancelled(id) {
 			t.Fatal("rejected cancellation revoked budget")
 		}
-		x := f.Store.(kernel.ExecutionStore)
+		x := f.Store
 		if e = x.ReleaseExecution(t.Context(), lease); e != nil {
 			t.Fatal(e)
 		}
@@ -258,13 +272,13 @@ func RunExecutionBudgetSuite(t *testing.T, factory func(*testing.T) ExecutionBud
 		if e != nil {
 			t.Fatal(e)
 		}
-		x := f.Store.(kernel.ExecutionStore)
+		x := f.Store
 		lease, e := x.AcquireExecution(ctx, kernel.ExecutionAcquireRequest{RunID: childRun.ID, OwnerID: "child-owner", LeaseDuration: time.Minute})
 		if e != nil {
 			t.Fatal(e)
 		}
 		childReq := request
-		childReq.ID = "tool:child:call"
+		childReq.ID = budget.ToolReservationID("child", "call")
 		childReq.RunID = childRun.ID
 		if e = atomic(f, ctx, &lease, nil, mutation(child, kernel.RunStatusRunning, json.RawMessage(`{"phase":"prepared"}`)), func(c budget.Coordinator) error {
 			_, e := c.Reserve(ctx, scope, childReq, true)
@@ -287,8 +301,7 @@ func RunExecutionBudgetSuite(t *testing.T, factory func(*testing.T) ExecutionBud
 			defer wg.Done()
 			<-start
 			de = atomic(f, ctx, &lease, nil, mutation(child, kernel.RunStatusRunning, json.RawMessage(`{"phase":"dispatched"}`)), func(c budget.Coordinator) error {
-				_, e := c.DispatchTool(ctx, scope, childReq)
-				return e
+				return DispatchToolFixture(ctx, c, scope, childReq)
 			})
 		}()
 		go func() {
@@ -334,7 +347,7 @@ func RunExecutionBudgetSuite(t *testing.T, factory func(*testing.T) ExecutionBud
 		s = prepare(t, f, lease, s)
 		_, before := load(t, f)
 		ctx := t.Context()
-		x := f.Store.(kernel.ExecutionStore)
+		x := f.Store
 		lease, e := x.RenewExecution(ctx, kernel.ExecutionRenewRequest{Lease: lease, LeaseDuration: 50 * time.Millisecond})
 		if e != nil {
 			t.Fatal(e)
@@ -376,7 +389,7 @@ func RunExecutionBudgetSuite(t *testing.T, factory func(*testing.T) ExecutionBud
 		}
 		m := mutation(s, kernel.RunStatusRunning, json.RawMessage(`{"phase":"forbidden"}`))
 		m.Ledger = planned
-		if _, e = f.Store.(kernel.ExecutionStore).ApplyExecution(ctx, lease, s.Run.Revision, m); !errors.Is(e, budget.ErrLedgerConflict) {
+		if _, _, e = f.Store.Commit(ctx, (lease).RunID, s.Run.Revision, m, kernel.LeaseCommit(lease)); !errors.Is(e, budget.ErrLedgerConflict) {
 			t.Fatalf("stale plan accepted: %v", e)
 		}
 		after, l := load(t, f)

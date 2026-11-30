@@ -31,12 +31,12 @@ func (store *thirdKernelReadFaultStore) Load(ctx context.Context, runID string) 
 	return store.Store.Load(ctx, runID)
 }
 
-func (store *thirdKernelReadFaultStore) ApplyControl(
-	ctx context.Context, runID string, expectedRevision uint64,
-	guard kernel.ControlGuard, mutation kernel.StoreMutation,
-) (kernel.Snapshot, bool, error) {
-	store.controlCalls.Add(1)
-	return store.Store.ApplyControl(ctx, runID, expectedRevision, guard, mutation)
+func (store *thirdKernelReadFaultStore) Commit(commitCtx context.Context, commitID string, commitRev uint64, commitMutation kernel.StoreMutation, commitAuth kernel.CommitAuthority) (kernel.Snapshot, bool, error) {
+	if commitAuth.Control != nil {
+		store.controlCalls.Add(1)
+		return store.Store.Commit(commitCtx, commitID, commitRev, commitMutation, commitAuth)
+	}
+	return store.Store.Commit(commitCtx, commitID, commitRev, commitMutation, commitAuth)
 }
 
 func TestKernelControlPreStoreReadFailureReleasesNativeDispatch(t *testing.T) {
@@ -81,7 +81,6 @@ func TestKernelControlPreStoreReadFailureReleasesNativeDispatch(t *testing.T) {
 			_, firstErr := runner.GrantCallAllowance(t.Context(), paused.Turn.ID, paused.Turn.Revision, agent.CallAllowance{LLMCalls: 1})
 			kernelStore.armed.Store(false)
 			if kernelStore.reads.Load() != 3 || !errors.Is(firstErr, errKernelPreStoreRead) ||
-				!errors.Is(firstErr, agent.ErrControlNoEffect) ||
 				kernelStore.controlCalls.Load() != beforeWrites {
 				t.Fatalf("Kernel pre-Store proof missing or Store CAS entered: reads=%d calls=%d->%d err=%v",
 					kernelStore.reads.Load(), beforeWrites, kernelStore.controlCalls.Load(), firstErr)
@@ -95,7 +94,7 @@ func TestKernelControlPreStoreReadFailureReleasesNativeDispatch(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if harness.PendingExecutionDispatch(items, owner.ID) {
+			if hasRetiredAuthorityItem(items) {
 				t.Fatal("no-effect Kernel pre-Store failure stranded physical dispatch")
 			}
 			switch recovery {
@@ -123,14 +122,14 @@ type conflictingKernelControlStore struct {
 	rejectNext atomic.Bool
 }
 
-func (store *conflictingKernelControlStore) ApplyControl(
-	ctx context.Context, runID string, expectedRevision uint64,
-	guard kernel.ControlGuard, mutation kernel.StoreMutation,
-) (kernel.Snapshot, bool, error) {
-	if store.rejectNext.CompareAndSwap(true, false) {
-		return kernel.Snapshot{}, false, kernel.ErrConflict
+func (store *conflictingKernelControlStore) Commit(commitCtx context.Context, commitID string, commitRev uint64, commitMutation kernel.StoreMutation, commitAuth kernel.CommitAuthority) (kernel.Snapshot, bool, error) {
+	if commitAuth.Control != nil {
+		if store.rejectNext.CompareAndSwap(true, false) {
+			return kernel.Snapshot{}, false, kernel.ErrConflict
+		}
+		return store.Store.Commit(commitCtx, commitID, commitRev, commitMutation, commitAuth)
 	}
-	return store.Store.ApplyControl(ctx, runID, expectedRevision, guard, mutation)
+	return store.Store.Commit(commitCtx, commitID, commitRev, commitMutation, commitAuth)
 }
 
 func TestKernelStoreControlConflictNeverProvesNativeNoEffect(t *testing.T) {
@@ -162,15 +161,14 @@ func TestKernelStoreControlConflictNeverProvesNativeNoEffect(t *testing.T) {
 	}
 	kernelStore.rejectNext.Store(true)
 	_, firstErr := runner.GrantCallAllowance(t.Context(), paused.Turn.ID, paused.Turn.Revision, agent.CallAllowance{LLMCalls: 1})
-	if !errors.Is(firstErr, kernel.ErrConflict) || errors.Is(firstErr, agent.ErrControlNoEffect) {
+	if !errors.Is(firstErr, kernel.ErrConflict) {
 		t.Fatalf("Store CAS error incorrectly classified as no-effect: %v", firstErr)
 	}
-	owner, _ := harness.TopLevelInvocation(paused)
 	items, err := store.ListItems(t.Context(), paused.Turn.ID, 0, 500)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if harness.PendingExecutionDispatch(items, owner.ID) {
+	if hasRetiredAuthorityItem(items) {
 		t.Fatal("Store CAS conflict created separate Host authority")
 	}
 	stopped, e := runner.Cancel(t.Context(), paused.Turn.ID, "native cancellation after Store CAS conflict")
@@ -188,20 +186,22 @@ type forwardedKernelNoEffectStore struct {
 	forwardOnce atomic.Bool
 }
 
-func (store *forwardedKernelNoEffectStore) ApplyControl(
-	ctx context.Context, runID string, expectedRevision uint64,
-	guard kernel.ControlGuard, mutation kernel.StoreMutation,
-) (kernel.Snapshot, bool, error) {
-	snapshot, revoked, err := store.Store.ApplyControl(ctx, runID, expectedRevision, guard, mutation)
-	if err == nil && store.forwardOnce.CompareAndSwap(true, false) {
-		var unrelatedRuntime *kernel.Runtime
-		_, _, forwarded := unrelatedRuntime.ApplyControl(ctx, runID, expectedRevision, guard, kernel.Mutation{}, nil)
-		if !kernel.IsControlNoEffect(forwarded) {
-			panic("fixture did not create a genuine unrelated pre-Store proof")
+func (store *forwardedKernelNoEffectStore) Commit(commitCtx context.Context, commitID string, commitRev uint64, commitMutation kernel.StoreMutation, commitAuth kernel.CommitAuthority) (kernel.Snapshot, bool, error) {
+	if commitAuth.Control != nil {
+		guard := *commitAuth.Control
+
+		snapshot, revoked, err := store.Store.Commit(commitCtx, commitID, commitRev, commitMutation, commitAuth)
+		if err == nil && store.forwardOnce.CompareAndSwap(true, false) {
+			var unrelatedRuntime *kernel.Runtime
+			_, _, forwarded := unrelatedRuntime.ApplyControl(commitCtx, commitID, commitRev, guard, kernel.Mutation{}, nil)
+			if !errors.Is(forwarded, kernel.ErrInvalidInput) {
+				panic("fixture did not create a genuine unrelated pre-Store proof")
+			}
+			return kernel.Snapshot{}, revoked, forwarded
 		}
-		return kernel.Snapshot{}, revoked, forwarded
+		return snapshot, revoked, err
 	}
-	return snapshot, revoked, err
+	return store.Store.Commit(commitCtx, commitID, commitRev, commitMutation, commitAuth)
 }
 
 func TestCommittedStoreCannotForwardUnrelatedNoEffectProof(t *testing.T) {
@@ -233,7 +233,7 @@ func TestCommittedStoreCannotForwardUnrelatedNoEffectProof(t *testing.T) {
 	}
 	kernelStore.forwardOnce.Store(true)
 	_, err = runner.GrantCallAllowance(t.Context(), paused.Turn.ID, paused.Turn.Revision, agent.CallAllowance{LLMCalls: 1})
-	if !errors.Is(err, kernel.ErrInvalidInput) || errors.Is(err, agent.ErrControlNoEffect) {
+	if !errors.Is(err, kernel.ErrInvalidInput) {
 		t.Fatalf("Store-forwarded proof incorrectly released native authority: %v", err)
 	}
 	owner, _ := harness.TopLevelInvocation(paused)
@@ -245,7 +245,7 @@ func TestCommittedStoreCannotForwardUnrelatedNoEffectProof(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if harness.PendingExecutionDispatch(items, owner.ID) {
+	if hasRetiredAuthorityItem(items) {
 		t.Fatal("forwarded no-effect created separate Host authority")
 	}
 	stopped, e := runner.Cancel(t.Context(), paused.Turn.ID, "native cancellation after forwarded no-effect")

@@ -32,7 +32,7 @@ func (f nativeModelBudgetClient) Generate(ctx context.Context, r model.Request) 
 }
 
 type nativeBudgetFault struct {
-	*ea1AgentAdmissionStore
+	kernel.Store
 	budget.LedgerStore
 	event              string
 	after              bool
@@ -41,46 +41,46 @@ type nativeBudgetFault struct {
 	dispatch, receipts int
 }
 
-var _ kernel.OwnedRetirementStore = (*nativeBudgetFault)(nil)
-
 var errNativeModelBudgetCut = errors.New("native model budget transaction interrupted")
 
-func (s *nativeBudgetFault) ApplyExecution(ctx context.Context, l kernel.ExecutionLease, rev uint64, m kernel.StoreMutation) (kernel.Snapshot, error) {
-	for _, e := range m.Events {
-		switch e.Type {
-		case "agent.model_invocation.dispatch_intent":
-			s.dispatch++
-		case "agent.model_invocation.completed":
-			s.receipts++
-		case "tool.dispatch_intent", "tool.receipt_recovered":
-		default:
-			continue
-		}
-		if m.Ledger == nil {
-			return kernel.Snapshot{}, errors.New("physical transition without accounting")
-		}
-		if e.Type != s.event || s.hit {
-			continue
-		}
-		s.hit = true
-		if s.contend {
-			// Advance only the ledger from another registered Run. The
-			// original Run stays at its exact source revision.
-			if _, err := (budget.Coordinator{Store: s.LedgerStore}).RegisterRun(ctx, "scope", "sibling", budget.RunBudget{ParentRunID: l.RunID}); err != nil {
-				return kernel.Snapshot{}, err
+func (s *nativeBudgetFault) Commit(commitCtx context.Context, commitID string, commitRev uint64, commitMutation kernel.StoreMutation, commitAuth kernel.CommitAuthority) (kernel.Snapshot, bool, error) {
+	if commitAuth.Lease != nil || commitAuth.ReceiptOnly() {
+		for _, e := range commitMutation.Events {
+			switch e.Type {
+			case "agent.model_invocation.dispatch_intent":
+				s.dispatch++
+			case "agent.model_invocation.completed":
+				s.receipts++
+			case "tool.dispatch_intent", "tool.receipt_recovered":
+			default:
+				continue
 			}
-			return s.ExecutionStore.ApplyExecution(ctx, l, rev, m)
+			if commitMutation.Ledger == nil {
+				return kernel.Snapshot{}, false, errors.New("physical transition without accounting")
+			}
+			if e.Type != s.event || s.hit {
+				continue
+			}
+			s.hit = true
+			if s.contend {
+				// Advance only the ledger from another registered Run. The
+				// original Run stays at its exact source revision.
+				if _, err := (budget.Coordinator{Store: s.LedgerStore}).RegisterRun(commitCtx, "scope", "sibling", budget.RunBudget{ParentRunID: commitID}); err != nil {
+					return kernel.Snapshot{}, false, err
+				}
+				return s.Store.Commit(commitCtx, commitID, commitRev, commitMutation, commitAuth)
+			}
+			if !s.after {
+				return kernel.Snapshot{}, false, errNativeModelBudgetCut
+			}
+			committed, _, err := s.Store.Commit(commitCtx, commitID, commitRev, commitMutation, commitAuth)
+			if err != nil {
+				return committed, false, err
+			}
+			return kernel.Snapshot{}, false, errNativeModelBudgetCut
 		}
-		if !s.after {
-			return kernel.Snapshot{}, errNativeModelBudgetCut
-		}
-		committed, err := s.ExecutionStore.ApplyExecution(ctx, l, rev, m)
-		if err != nil {
-			return committed, err
-		}
-		return kernel.Snapshot{}, errNativeModelBudgetCut
 	}
-	return s.ExecutionStore.ApplyExecution(ctx, l, rev, m)
+	return s.Store.Commit(commitCtx, commitID, commitRev, commitMutation, commitAuth)
 }
 
 func runNativeModelBudget(t *testing.T, factory func(*testing.T) ExecutionBudgetStore) {
@@ -101,7 +101,7 @@ func runNativeModelBudget(t *testing.T, factory func(*testing.T) ExecutionBudget
 		t.Run(tc.name, func(t *testing.T) {
 			f := factory(t)
 			ctx := t.Context()
-			s := &nativeBudgetFault{ea1AgentAdmissionStore: ea1AgentAdmissionWrap(t, f.Store), LedgerStore: f.Ledger, event: tc.event, after: tc.after, contend: tc.name == "receipt-contended"}
+			s := &nativeBudgetFault{Store: f.Store, LedgerStore: f.Ledger, event: tc.event, after: tc.after, contend: tc.name == "receipt-contended"}
 			rt := ea1StartRuntime(t, s)
 			a, err := agent.NewBoundedBudgetAdapter(s, nativeModelBudgetPorts{})
 			if err != nil {
@@ -140,7 +140,7 @@ func runNativeModelBudget(t *testing.T, factory func(*testing.T) ExecutionBudget
 				t.Fatal(err)
 			}
 			result, callErr := r.StartRun(ctx, agent.StartRequest{ID: "run", Actor: kernel.ActorRef{TenantID: "tenant", ActorID: "actor"}, Thread: kernel.ThreadRef{Kind: "thread", ID: "thread"}, Goal: "finish", Model: "test"})
-			successful := tc.name == "success" || tc.name == "receipt-contended"
+			successful := tc.name == "success" || tc.name == "receipt-contended" || tc.name == "receipt-ack"
 			if successful && (callErr != nil || result.Run.Status != kernel.RunStatusCompleted) {
 				t.Fatalf("normal completion: %s %v", result.Run.Status, callErr)
 			}
@@ -186,9 +186,15 @@ func runNativeModelBudget(t *testing.T, factory func(*testing.T) ExecutionBudget
 			if tc.dispatched && !tc.settled && (res.Status != budget.ReservationHeld || res.Active || len(res.Receipt) != 0) {
 				t.Fatal("unknown effect quota released, execution slot retained, or receipt fabricated")
 			}
+			if tc.name == "receipt-ack" {
+				response, err := agent.ReadModelResponse(ctx, ea1StartRuntime(t, f.Store), inv)
+				if err != nil || response.Content != originalReceipt.Content || snap.Run.Status != kernel.RunStatusCompleted || inv.Status != agent.ModelInvocationConsumed || l.View("run").Usage.LLMCalls != 1 {
+					t.Fatalf("receipt ACK was lost without atomic recovery: %+v %s %v", response, snap.Run.Status, err)
+				}
+			}
 			// Reopen the native composition rather than retaining the
 			// in-memory invocation owner or its response.
-			if tc.name == "receipt-before" || tc.name == "receipt-ack" || tc.name == "unknown-provider" || tc.name == "dispatch-ack" {
+			if tc.name == "receipt-before" || tc.name == "unknown-provider" || tc.name == "dispatch-ack" {
 				verifierCalls := 0
 				verifier := agent.ModelOutcomeVerifierFunc(func(_ context.Context, q model.Request) (model.Response, error) {
 					verifierCalls++

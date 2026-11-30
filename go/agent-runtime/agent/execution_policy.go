@@ -18,20 +18,7 @@ import (
 // modelPreDispatchDenied distinguishes a failed ownership/authorization
 // preflight from an actual Provider error. No physical send occurred, so it
 // must not be charged, retried as a Provider failure, or terminalize the Run.
-type modelDenialScope struct{ marker byte }
-type modelPreDispatchDenied struct {
-	cause     error
-	scope     *modelDenialScope
-	original  model.Request // exact request admitted before any Model middleware
-	candidate model.Request // actual downstream request that failed at the final gate
-}
-
-func modelDeniedForRequest(ctx context.Context, original model.Request, err error) bool {
-	var denied modelPreDispatchDenied
-	call := modelCallFrom(ctx)
-	return call != nil && call.denial != nil && errors.As(err, &denied) && denied.scope == call.denial &&
-		sameBoundedValue(model.CloneRequest(denied.original), model.CloneRequest(original))
-}
+type modelPreDispatchDenied struct{ cause error }
 
 func (denied modelPreDispatchDenied) Error() string { return denied.cause.Error() }
 func (denied modelPreDispatchDenied) Unwrap() error { return denied.cause }
@@ -310,15 +297,6 @@ func waitRetry(ctx context.Context, delay time.Duration) error {
 	}
 }
 
-func (runner *Runner) modelLeaseDuration() time.Duration {
-	const minimum = 2 * time.Minute
-	duration := runner.execution.Model.Timeout + 30*time.Second
-	if duration < minimum {
-		return minimum
-	}
-	return duration
-}
-
 func (runner *Runner) generateModelWithPolicy(
 	ctx context.Context,
 	request model.Request,
@@ -349,8 +327,7 @@ func (runner *Runner) generateModelWithPolicyGuarded(
 	}
 	callCtx, cancel := callContext(ctx, timeout)
 	response, callErr := safeModelCall(func() (model.Response, error) {
-		// Validation must run after every ModelMiddleware and concurrency
-		// wait, at the final physical Provider boundary, not here.
+		// The bound Effect is checked after the permit wait, at Provider entry.
 		return runner.generateModel(callCtx, request, beforeDispatch, afterProvider...)
 	})
 	callContextErr := callCtx.Err()

@@ -1,63 +1,76 @@
 package postgres
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"testing"
 
+	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/agent"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
+	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/tools"
 )
 
 func TestKernelStoreRetainsBudgetPauseAcrossReopenAndCASGrant(t *testing.T) {
 	t.Parallel()
 	db := openKernelStoreTestDB(t)
-	first, err := kernel.New(kernel.Dependencies{Store: NewKernelStore(db)})
+	calls, effects := 0, 0
+	registry, err := tools.NewRegistry([]tools.Registration{{
+		Definition: tools.Definition{Key: "lookup", Name: "Lookup", InputSchema: json.RawMessage(`{"type":"object"}`)},
+		Handler: tools.HandlerFunc(func(_ context.Context, req tools.ExecutionRequest) (tools.ExecutionResult, error) {
+			effects++
+			return tools.ExecutionResult{Content: json.RawMessage(`{"ok":true}`), Receipt: tools.Receipt{ExecutionID: req.Call.ID, Disposition: "committed"}}, nil
+		}),
+	}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	started, err := first.Create(t.Context(), kernel.CreateRequest{
-		ID: "durable-budget-run", Kind: kernel.RunKind("agent"),
-		Actor:  kernel.ActorRef{TenantID: "tenant", ActorID: "operator"},
+	newLoop := func() *agent.Runner {
+		t.Helper()
+		rt, err := kernel.New(kernel.Dependencies{Store: NewKernelStore(db)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		runner, err := agent.NewRunner(agent.Dependencies{
+			Runtime: rt, Model: nativePostgresModel{calls: &calls}, Catalog: registry, Executor: registry, DeferResumption: true,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return runner
+	}
+	ctx := t.Context()
+	first := newLoop()
+	paused, err := first.StartRun(ctx, agent.StartRequest{
+		ID: "durable-budget-run", Actor: kernel.ActorRef{TenantID: "tenant", ActorID: "operator"},
 		Thread: kernel.ThreadRef{Kind: "conversation", ID: "thread"},
-		Goal:   "continue work", State: json.RawMessage(`{"allowance":1}`),
+		Goal:   "continue after allowance grant", ToolKeys: []string{"lookup"},
+		CallAllowance: &agent.CallAllowance{LLMCalls: 1, ToolCalls: 2},
+		Limits:        agent.Limits{MaxLLMCalls: 4, MaxToolCalls: 4},
 	})
-	if err != nil {
-		t.Fatal(err)
+	if err != nil || paused.Run.Status != kernel.RunStatusPausedBudget || paused.Run.EndedAt != nil || calls != 1 || effects != 1 {
+		t.Fatalf("native allowance pause: %+v model=%d tool=%d err=%v", paused.Run, calls, effects, err)
 	}
-	paused, err := first.Apply(t.Context(), started.Run.ID, started.Run.Revision, kernel.Mutation{
-		Status:    kernel.RunStatusPausedBudget,
-		State:     json.RawMessage(`{"allowance":1,"pendingTool":"tool-b"}`),
-		ErrorCode: "agent.tool_allowance_exhausted",
-		Events:    []kernel.EventDraft{{Type: "agent.budget_paused"}},
-	})
-	if err != nil || paused.Run.EndedAt != nil {
-		t.Fatalf("pause=%#v err=%v", paused.Run, err)
+	restored := newLoop()
+	loaded, err := restored.LoadRun(ctx, paused.Run.ID)
+	if err != nil || loaded.Run.Status != kernel.RunStatusPausedBudget || string(loaded.State) != string(paused.State) || loaded.Run.Revision != paused.Run.Revision {
+		t.Fatalf("reopen lost allowance pause: %+v %v", loaded.Run, err)
 	}
-	restored, err := kernel.New(kernel.Dependencies{Store: NewKernelStore(db)})
-	if err != nil {
-		t.Fatal(err)
+	increment := agent.CallAllowance{LLMCalls: 1}
+	granted, err := restored.GrantCallAllowance(ctx, loaded.Run.ID, loaded.Run.Revision, increment)
+	if err != nil || granted.Run.Status != kernel.RunStatusRunning || granted.Run.EndedAt != nil {
+		t.Fatalf("grant: %+v %v", granted.Run, err)
 	}
-	loaded, err := restored.Load(t.Context(), started.Run.ID)
-	if err != nil || loaded.Run.Status != kernel.RunStatusPausedBudget ||
-		string(loaded.State) != string(paused.State) || loaded.Run.Revision != paused.Run.Revision {
-		t.Fatalf("reopen lost pause or pending tool: %#v state=%s err=%v", loaded.Run, loaded.State, err)
+	if _, err = first.GrantCallAllowance(ctx, paused.Run.ID, paused.Run.Revision, increment); !errors.Is(err, kernel.ErrConflict) {
+		t.Fatalf("stale allowance CAS accepted: %v", err)
 	}
-	resumed, err := restored.Apply(t.Context(), loaded.Run.ID, loaded.Run.Revision, kernel.Mutation{
-		Status: kernel.RunStatusRunning,
-		State:  json.RawMessage(`{"allowance":2,"pendingTool":"tool-b"}`),
-		Events: []kernel.EventDraft{{Type: "agent.allowance_granted", Wakeup: true}},
-	})
-	if err != nil || resumed.Run.EndedAt != nil || resumed.Run.Status != kernel.RunStatusRunning {
-		t.Fatalf("resume=%#v err=%v", resumed.Run, err)
+	replay := newLoop()
+	observed, err := replay.LoadRun(ctx, paused.Run.ID)
+	if err != nil || observed.Run.Revision != granted.Run.Revision || string(observed.State) != string(granted.State) {
+		t.Fatalf("reopen lost granted allowance: %+v %v", observed.Run, err)
 	}
-	if _, err = first.Apply(t.Context(), paused.Run.ID, paused.Run.Revision, kernel.Mutation{
-		Status: kernel.RunStatusRunning, State: paused.State,
-	}); !errors.Is(err, kernel.ErrConflict) {
-		t.Fatalf("stale resumed Run: %v", err)
-	}
-	replay, err := restored.Load(t.Context(), started.Run.ID)
-	if err != nil || replay.Run.Revision != resumed.Run.Revision ||
-		string(replay.State) != string(resumed.State) {
-		t.Fatalf("reopen lost granted state %#v state=%s err=%v", replay.Run, replay.State, err)
+	completed, err := replay.Resume(ctx, observed.Run.ID, observed.Run.Revision)
+	if err != nil || completed.Run.Status != kernel.RunStatusCompleted || calls != 2 || effects != 1 {
+		t.Fatalf("resumption used wrong operation: %+v model=%d tool=%d err=%v", completed.Run, calls, effects, err)
 	}
 }

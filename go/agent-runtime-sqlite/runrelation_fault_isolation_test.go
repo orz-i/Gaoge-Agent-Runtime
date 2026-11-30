@@ -1,14 +1,16 @@
 package sqlite
 
 import (
+	"path/filepath"
 	"testing"
 
+	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-sqlite/profile/testprofile"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/conformance"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/runrelation"
 )
 
 func TestSQLiteReconciliationFaultIsolation(t *testing.T) {
-	s, e := CreateNew(t.Context(), ownedPrivatePath(t, "legacy-relation.sqlite"))
+	s, e := CreateNew(t.Context(), filepath.Join(testprofile.Dir(t), "legacy-relation.sqlite"))
 	if e != nil {
 		t.Fatal(e)
 	}

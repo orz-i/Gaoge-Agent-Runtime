@@ -13,8 +13,6 @@ import (
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
 )
 
-var _ kernel.ExecutionStore = (*Store)(nil)
-
 func sqliteExecutionNow(ctx context.Context, tx *sql.Tx) (int64, error) {
 	var ms int64
 	// Use SQLite's own clock inside the write transaction, never an
@@ -49,9 +47,6 @@ func (s *Store) AcquireExecution(ctx context.Context, req kernel.ExecutionAcquir
 		return kernel.ExecutionLease{}, conflictOrDatabaseError(err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	if err = ownedGrantBlocks(ctx, tx, req.RunID, nil, true); err != nil {
-		return kernel.ExecutionLease{}, err
-	}
 	now, err := sqliteExecutionNow(ctx, tx)
 	if err != nil {
 		return kernel.ExecutionLease{}, err
@@ -104,9 +99,6 @@ func (s *Store) RenewExecution(ctx context.Context, req kernel.ExecutionRenewReq
 		return kernel.ExecutionLease{}, conflictOrDatabaseError(err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	if err = ownedGrantBlocks(ctx, tx, req.Lease.RunID, &req.Lease, false); err != nil {
-		return kernel.ExecutionLease{}, err
-	}
 	now, err := sqliteExecutionNow(ctx, tx)
 	if err != nil {
 		return kernel.ExecutionLease{}, err
@@ -143,9 +135,6 @@ func (s *Store) ReleaseExecution(ctx context.Context, lease kernel.ExecutionLeas
 		return conflictOrDatabaseError(err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	if err = ownedGrantBlocks(ctx, tx, lease.RunID, nil, true); err != nil {
-		return err
-	}
 	now, err := sqliteExecutionNow(ctx, tx)
 	if err != nil {
 		return err
@@ -167,12 +156,6 @@ func (s *Store) ReleaseExecution(ctx context.Context, lease kernel.ExecutionLeas
 	}
 	return tx.Commit()
 }
-func (s *Store) ApplyExecution(ctx context.Context, lease kernel.ExecutionLease, expectedRevision uint64, mutation kernel.StoreMutation) (kernel.Snapshot, error) {
-	if !validSQLiteExecutionLease(lease) || mutation.Record.Run.ID != lease.RunID || expectedRevision == 0 {
-		return kernel.Snapshot{}, kernel.ErrInvalidInput
-	}
-	return s.applyWithExecution(ctx, &lease, nil, nil, lease.RunID, expectedRevision, mutation)
-}
 
 // CheckExecution consults a single SQLite snapshot using SQLite engine time,
 // not the host's clock or the caller's informational expiry.
@@ -188,9 +171,6 @@ func (s *Store) CheckExecution(ctx context.Context, runID string, lease *kernel.
 		return conflictOrDatabaseError(err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	if err = ownedGrantBlocks(ctx, tx, runID, lease, false); err != nil {
-		return err
-	}
 	var epoch, expiry, now, quarantineRev int64
 	var owner, id, status string
 	err = tx.QueryRowContext(ctx, `SELECT execution_epoch,execution_owner,execution_lease_id,execution_expiry_ms,status,

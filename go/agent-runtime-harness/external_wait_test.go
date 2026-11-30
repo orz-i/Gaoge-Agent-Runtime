@@ -10,6 +10,7 @@ import (
 
 	harness "github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-harness"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/agent"
+	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/budget"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/handoff"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/memory"
@@ -73,13 +74,13 @@ func TestLocalDelegationExternalWaitDoesNotPollAndResumesBothCalls(t *testing.T)
 				return tools.ExecutionResult{}, errors.New("local external provider has no trusted COMMIT")
 			}
 			return tools.ExecutionResult{Content: json.RawMessage(`42`),
-				Receipt: tools.Receipt{ExecutionID: request.Call.ID, Disposition: "committed"}}, nil
+				Receipt: tools.Receipt{ExecutionID: request.Call.ID, Disposition: "committed", OwnerReceiptDigest: kernel.Digest("local original receipt")}}, nil
 		}),
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	coordinator, err := handoff.New(direct)
+	coordinator, err := handoff.New(handoff.Config{Local: direct})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -107,7 +108,7 @@ func TestLocalDelegationExternalWaitDoesNotPollAndResumesBothCalls(t *testing.T)
 		t.Fatal(err)
 	}
 	for _, item := range started.Items {
-		if item.ParentItemID == harness.ExecutionDispatchParentItemID {
+		if harness.IsRetiredAuthorityItem(item) {
 			t.Fatal("external Tool wait elected a second Host dispatch")
 		}
 	}
@@ -143,9 +144,9 @@ func TestLocalDelegationExternalWaitDoesNotPollAndResumesBothCalls(t *testing.T)
 	if err != nil || child.Run.Status != kernel.RunStatusCompleted {
 		t.Fatalf("child=%#v, %v", child.Run, err)
 	}
-	receipt, receiptErr := runtime.LookupOwnedRetirementForRun(t.Context(), child.Run.ID)
-	if receiptErr != nil || !receipt.Valid() || kernel.ManagedDigest(receipt.Evidence.Snapshot) != kernel.ManagedDigest(child) {
-		t.Fatalf("external Tool history lacks exact native retirement: %v", receiptErr)
+	receipt, receiptErr := runtime.LoadEffect(t.Context(), budget.ToolReservationID(child.Run.ID, "child-external-call"))
+	if receiptErr != nil || receipt.Phase != kernel.EffectConsumed || len(receipt.Outcome) == 0 {
+		t.Fatalf("external Tool history lacks original outcome: %+v %v", receipt, receiptErr)
 	}
 	verifiedParent := reconcileDelegationRoot(t, direct, root)
 	completed, err := direct.Resume(t.Context(), rootID, verifiedParent.Run.Revision)

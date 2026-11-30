@@ -5,6 +5,7 @@ import (
 	"errors"
 
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/budget"
+	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
 )
 
 func (runner *Runner) loadTurnBudget(ctx context.Context, turn Turn) (*budget.Ledger, error) {
@@ -32,6 +33,29 @@ func (runner *Runner) frozenTurnBudget(ctx context.Context, turn Turn) (*budget.
 	if err != nil {
 		return nil, err
 	}
+	// Before the first native Create there is deliberately no ledger. Only
+	// this exact, still-Accepted root selection may lack both a Run and a
+	// creation decision. Existing Runs, retries and negative decisions must
+	// retain their original accounting history.
+	if config.TurnID == turn.ID && config.SharedBudget != nil && ledger == nil && runner.nativeBudget() {
+		root, err := loadTopLevelInvocation(ctx, runner.store, turn.ID)
+		if err != nil {
+			return nil, err
+		}
+		if root.Attempt == 1 && root.Status == InvocationAccepted {
+			_, runErr := runner.runtime.Load(ctx, root.ExecutionRefID)
+			_, decisionErr := runner.runtime.LoadCreationDecision(ctx, root.ExecutionRefID)
+			if errors.Is(runErr, kernel.ErrNotFound) && errors.Is(decisionErr, kernel.ErrNotFound) {
+				return nil, nil
+			}
+			if runErr != nil && !errors.Is(runErr, kernel.ErrNotFound) {
+				return nil, runErr
+			}
+			if decisionErr != nil && !errors.Is(decisionErr, kernel.ErrNotFound) {
+				return nil, decisionErr
+			}
+		}
+	}
 	if config.TurnID != turn.ID || (config.SharedBudget == nil) != (ledger == nil) ||
 		ledger != nil && (ledger.ID != turn.ID || ledger.Limits != *config.SharedBudget) {
 		return nil, ErrExecutionOutcomeUnknown
@@ -43,19 +67,4 @@ func (runner *Runner) frozenTurnBudget(ctx context.Context, turn Turn) (*budget.
 // same Runtime owns effect admission, receipt and local cancellation.
 func (runner *Runner) nativeBudget() bool {
 	return runner.budgets != nil && runner.budgets.dependencies.Runtime == runner.runtime
-}
-
-// Cancellation closes the original Root subtree, not the cumulative Turn
-// accounting ledger. A later explicit Retry has its own Root RunID while all
-// prior charged/unknown Model and Tool reservations remain on this same Turn.
-func (runner *Runner) cancelTurnBudget(ctx context.Context, turn Turn, rootRunID string) error {
-	ledger, err := runner.loadTurnBudget(ctx, turn)
-	if err != nil || ledger == nil {
-		return err
-	}
-	updated, err := runner.budgets.coordinator().CancelRoot(ctx, turn.ID, rootRunID)
-	if err != nil {
-		return err
-	}
-	return runner.budgets.project(ctx, updated)
 }

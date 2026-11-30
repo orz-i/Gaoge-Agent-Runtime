@@ -25,16 +25,21 @@ type namedOutcomeFaultStore struct {
 	fired        bool
 }
 
-func (s *namedOutcomeFaultStore) ApplyExecution(ctx context.Context, l kernel.ExecutionLease, revision uint64, m kernel.StoreMutation) (kernel.Snapshot, error) {
-	if l.RunID == s.child && !s.fired {
-		for _, e := range m.Events {
-			if e.Type == s.event {
-				s.fired = true
-				return kernel.Snapshot{}, s.cut
+func (s *namedOutcomeFaultStore) Commit(commitCtx context.Context, commitID string, commitRev uint64, commitMutation kernel.StoreMutation, commitAuth kernel.CommitAuthority) (kernel.Snapshot, bool, error) {
+	if commitAuth.Lease != nil {
+		l := *commitAuth.Lease
+
+		if l.RunID == s.child && !s.fired {
+			for _, e := range commitMutation.Events {
+				if e.Type == s.event {
+					s.fired = true
+					return kernel.Snapshot{}, false, s.cut
+				}
 			}
 		}
+		return s.Store.Commit(commitCtx, commitID, commitRev, commitMutation, commitAuth)
 	}
-	return s.Store.ApplyExecution(ctx, l, revision, m)
+	return s.Store.Commit(commitCtx, commitID, commitRev, commitMutation, commitAuth)
 }
 
 // An original locally deferred Named Agent remains a native Root with a
@@ -73,7 +78,7 @@ func TestDeferredNamedAgentRecoveredToolResultReachesParent(t *testing.T) {
 					}
 					result := tools.ExecutionResult{Content: json.RawMessage(`{ "evidence": "original <>&" }`), Receipt: tools.Receipt{ExecutionID: q.Call.ID, Disposition: "committed"}}
 					if boundedApproval {
-						result.Receipt.OwnerReceiptDigest = kernel.ManagedDigest("original child owner")
+						result.Receipt.OwnerReceiptDigest = kernel.Digest("original child owner")
 						ownerReceipt = tools.CloneExecutionResult(result)
 					}
 					return result, nil
@@ -81,12 +86,12 @@ func TestDeferredNamedAgentRecoveredToolResultReachesParent(t *testing.T) {
 				if e != nil {
 					t.Fatal(e)
 				}
-				shared, e := harness.NewBudgetAuthority(harness.BudgetAuthorityDependencies{Store: hs, Relations: relations, Meter: m, Clock: fixedClock{}})
+				shared, e := harness.NewBudgetAuthority(harness.BudgetAuthorityDependencies{Runtime: rt, Store: hs, Relations: relations, Meter: m, Clock: fixedClock{}})
 				if e != nil {
 					t.Fatal(e)
 				}
 				b := mustBudgetAdapter(t, shared)
-				deps := agent.Dependencies{Runtime: rt, Model: m, Catalog: reg, Executor: reg, ToolOutcomeVerifier: delegation, RunMiddleware: []plugin.RunMiddleware{b}, ModelMiddleware: []plugin.ModelMiddleware{b}, ToolMiddleware: []plugin.ToolMiddleware{b}}
+				deps := agent.Dependencies{Runtime: rt, Model: m, Catalog: reg, Executor: reg, ToolOutcomeVerifier: delegation, BoundedBudget: b}
 				if boundedApproval {
 					approval, e := agent.NewBoundedToolApproval(func(_ context.Context, q tools.ExecutionRequest) (plugin.ApprovalRequirement, error) {
 						if q.Call.ToolKey == roleEvidenceTool {
@@ -98,7 +103,7 @@ func TestDeferredNamedAgentRecoveredToolResultReachesParent(t *testing.T) {
 						t.Fatal(e)
 					}
 					deps.ApprovalPolicies = []plugin.ApprovalPolicy{approval}
-					deps.DelegatedToolResults = agent.ToolOutcomeVerifierFunc(func(ctx context.Context, q tools.ExecutionRequest) (tools.ExecutionResult, error) {
+					deps.ToolOutcomeVerifier = agent.ToolOutcomeVerifierFunc(func(ctx context.Context, q tools.ExecutionRequest) (tools.ExecutionResult, error) {
 						if q.RunID == ks.child && q.Call.ID == ownerReceipt.Receipt.ExecutionID && q.Call.ToolKey == roleEvidenceTool {
 							return tools.CloneExecutionResult(ownerReceipt), nil
 						}
@@ -109,7 +114,7 @@ func TestDeferredNamedAgentRecoveredToolResultReachesParent(t *testing.T) {
 				if e != nil {
 					t.Fatal(e)
 				}
-				route, e := handoff.NewDeferredAgent(native)
+				route, e := handoff.New(handoff.Config{Local: native, PrepareLocal: true})
 				if e != nil {
 					t.Fatal(e)
 				}
@@ -156,16 +161,15 @@ func TestDeferredNamedAgentRecoveredToolResultReachesParent(t *testing.T) {
 			if e != nil {
 				t.Fatal(e)
 			}
-			staged, e := native.Resume(ctx, child.RunID, interrupted.Run.Revision)
-			if e != nil || staged.Run.Status != kernel.RunStatusRunning || physical != 1 {
-				t.Fatal("original receipt recovery", e, staged.Run.Status, physical)
+			// Native Resume recovers the original receipt and continues the same
+			// child loop; it does not expose the legacy receipt-only yield.
+			done, e := native.Resume(ctx, child.RunID, interrupted.Run.Revision)
+			if e != nil || done.Run.Status != kernel.RunStatusCompleted || physical != 1 || len(m.requests) != 3 {
+				t.Fatal("original receipt recovery and child business consume", e, done.Run.Status, physical, len(m.requests))
 			}
-			done, e := native.Resume(ctx, child.RunID, staged.Run.Revision)
-			if e != nil || done.Run.Status != kernel.RunStatusCompleted || physical != 1 {
-				t.Fatal("child business consume", e, done.Run.Status, physical)
-			}
-			if boundedApproval && (childApprovals != 1 || !native.VerifyDeferredToolResults(ctx, rt, done) || !native.VerifiedDeferredRootControl(ctx, rt, done)) {
-				t.Fatal("original bounded approval result/control did not survive child recovery", childApprovals)
+			fact, factErr := rt.LoadEffect(ctx, budget.ToolReservationID(child.RunID, "lookup"))
+			if factErr != nil || fact.Phase != kernel.EffectConsumed || len(fact.Outcome) == 0 || boundedApproval && childApprovals != 1 {
+				t.Fatalf("original child Tool/approval did not survive recovery: %+v checks=%d err=%v", fact, childApprovals, factErr)
 			}
 			observed, e := h.RefreshInvocation(ctx, invID)
 			if e != nil || len(observed.Subtasks) != 1 || observed.Subtasks[0].Status != "completed" {
@@ -194,4 +198,36 @@ func TestDeferredNamedAgentRecoveredToolResultReachesParent(t *testing.T) {
 			}
 		})
 	}
+}
+
+func reconcileDelegationRoot(t *testing.T, direct *agent.Runner, root kernel.Snapshot) kernel.Snapshot {
+	t.Helper()
+	view, err := agent.ViewState(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	callID := ""
+	if view.PendingTool != nil {
+		callID = view.PendingTool.CallID
+	} else {
+		// The Host may have returned a scheduled Pending receipt without a
+		// typed child wait descriptor. The original immutable assistant Tool
+		// call still owns the exact durable identity; it is not inferred from
+		// the current child or an arbitrary caller-supplied ID.
+		for _, message := range view.Messages {
+			for _, call := range message.ToolCalls {
+				if call.ToolKey == harness.DelegationToolKey {
+					callID = call.ID
+				}
+			}
+		}
+	}
+	if callID == "" {
+		t.Fatalf("missing frozen delegation Tool identity: status=%s", root.Run.Status)
+	}
+	verified, err := direct.ReconcileToolOutcome(t.Context(), root.Run.ID, root.Run.Revision, callID)
+	if err != nil {
+		t.Fatalf("trusted delegation receipt unavailable: %v", err)
+	}
+	return verified
 }

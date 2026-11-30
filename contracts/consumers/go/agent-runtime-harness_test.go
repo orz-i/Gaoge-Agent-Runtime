@@ -23,9 +23,6 @@ type harnessStoreContract interface {
 	GetInvocationByExecutionRefID(context.Context, string) (harness.Invocation, error)
 	UpdateInvocation(context.Context, harness.Invocation, uint64) (harness.Invocation, error)
 	RetryInvocation(context.Context, string, uint64, string, time.Time) (harness.Invocation, error)
-	// Reviewed hard cut: first Accepted and Retry Roots use the same original
-	// atomic no-dispatch terminalization capability, not an optional adapter.
-	SettleUncreatedRoot(context.Context, harness.Invocation, harness.Turn) (harness.Invocation, harness.Turn, error)
 	ListInvocations(context.Context, string) ([]harness.Invocation, error)
 	CreateInteraction(context.Context, harness.Interaction, uint64, uint64) (harness.Interaction, bool, error)
 	GetInteraction(context.Context, string) (harness.Interaction, error)
@@ -42,44 +39,32 @@ type harnessStoreContract interface {
 	GetContextArtifact(context.Context, string) (runtimecontext.Artifact, error)
 	AppendItem(context.Context, harness.Item) (harness.Item, bool, error)
 	GetItem(context.Context, string) (harness.Item, error)
-	// Pre-v1 hard-cut: globally indexed original-parent proof is now
-	// mandatory on every Harness Store (no Turn-scoped fallback).
-	ListItemChildren(context.Context, string, harness.ItemChildProofScope) ([]harness.Item, error)
 	ListItems(context.Context, string, uint64, int) ([]harness.Item, error)
 }
 
-type localKernelRunKindCancellerContract interface {
-	Cancel(context.Context, string, uint64, string) (kernel.Snapshot, error)
-	OwnsKernelRunKind(*kernel.Runtime, kernel.RunKind) bool
-}
-
-type cancellationReconcilerContract interface {
-	CancellationOwnerID() string
-	ReconcileCancellation(context.Context, harness.CancellationEffect) (kernel.Snapshot, harness.CancellationEffectOutcome, error)
-}
-
 var (
-	_                                                                                        = harness.AgentSessionOptions{LocalTools: []harness.SessionTool{}, ExploreReads: true, Inputs: (agent.RunInputSource)(nil)}
-	_                                                                                        = harness.AgentSessionContextOptions{ReadArtifacts: true}
-	_                                                                                        = runtimecontext.Artifact{Encoding: runtimecontext.ArtifactEncodingLosslessJSON}
-	_                                                                                        = runtimecontext.Checkpoint{ContentHashEncoding: runtimecontext.CheckpointContentHashEncodingLosslessJSON}
-	_ func(harness.AgentSessionOptions) (*harness.SessionClient, error)                      = harness.OpenAgentSession
-	_                                                                                        = harness.AgentSessionContextOptions{ManagedRecovery: true}
-	_                                                                                        = harness.ConfigSnapshot{AgentSpec: harness.AgentSpec{MaxModelOutputTokens: 1024}}
-	_ harness.RuntimeCancellationReconciler                                                  = (cancellationReconcilerContract)(nil)
-	_ cancellationReconcilerContract                                                         = (harness.RuntimeCancellationReconciler)(nil)
-	_ func(context.Context) (harness.CancellationEffect, bool)                               = harness.CancellationEffectFromContext
-	_ harness.LocalKernelRunKindCanceller                                                    = (localKernelRunKindCancellerContract)(nil)
-	_ localKernelRunKindCancellerContract                                                    = (harness.LocalKernelRunKindCanceller)(nil)
-	_ func(context.Context, string, uint64, string) bool                                     = harness.VerifiedSubtaskApprovalDispatch
-	_ harness.Store                                                                          = (harnessStoreContract)(nil)
-	_ harnessStoreContract                                                                   = (harness.Store)(nil)
-	_ harness.Store                                                                          = (*harness.MemoryStore)(nil)
-	_ func(harness.Dependencies) (*harness.Runner, error)                                    = harness.NewRunner
-	_ func() *harness.MemoryStore                                                            = harness.NewMemoryStore
-	_ func(*harness.Runner, context.Context, harness.StartRequest) (harness.Snapshot, error) = (*harness.Runner).StartAgentTurn
-	_ func(*harness.Runner, context.Context, string) (harness.Snapshot, error)               = (*harness.Runner).ResumeTurn
-	_ func(*harness.SessionClient, context.Context, string) (harness.Snapshot, error)        = (*harness.SessionClient).Resume
+	// The root is the concrete native Runner, not a Host compatibility port.
+	_ *agent.Runner = harness.Dependencies{}.Agent
+
+	_                                                                   = harness.AgentSessionOptions{LocalTools: []harness.SessionTool{}, ExploreReads: true, Inputs: (agent.RunInputSource)(nil)}
+	_                                                                   = harness.AgentSessionContextOptions{ReadArtifacts: true}
+	_                                                                   = runtimecontext.Artifact{Encoding: runtimecontext.ArtifactEncodingLosslessJSON}
+	_                                                                   = runtimecontext.Checkpoint{ContentHashEncoding: runtimecontext.CheckpointContentHashEncodingLosslessJSON}
+	_ func(harness.AgentSessionOptions) (*harness.SessionClient, error) = harness.OpenAgentSession
+
+	_                                                                                                       = harness.ConfigSnapshot{AgentSpec: harness.AgentSpec{MaxModelOutputTokens: 1024}}
+	_ *kernel.Runtime                                                                                       = harness.Dependencies{}.Runtime
+	_ func(*kernel.Runtime, context.Context, string, uint64, string) (kernel.Snapshot, error)               = (*kernel.Runtime).Cancel
+	_ harness.Store                                                                                         = (harnessStoreContract)(nil)
+	_ harnessStoreContract                                                                                  = (harness.Store)(nil)
+	_ harness.Store                                                                                         = (*harness.MemoryStore)(nil)
+	_ func(harness.Dependencies) (*harness.Runner, error)                                                   = harness.NewRunner
+	_ func() *harness.MemoryStore                                                                           = harness.NewMemoryStore
+	_ func(*harness.Runner, context.Context, harness.StartRequest) (harness.Snapshot, error)                = (*harness.Runner).StartAgentTurn
+	_ func(*harness.Runner, context.Context, string) (harness.Snapshot, error)                              = (*harness.Runner).ResumeTurn
+	_ func(*harness.Runner, context.Context, string, string) (harness.Snapshot, error)                      = (*harness.Runner).ReconcileInteraction
+	_ func(*harness.SessionClient, context.Context, string) (harness.Snapshot, error)                       = (*harness.SessionClient).Resume
+	_ func(*harness.SessionClient, context.Context, string, string, string, string) (agent.RunInput, error) = (*harness.SessionClient).Steer
 )
 
 var (

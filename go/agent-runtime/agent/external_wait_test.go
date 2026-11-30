@@ -44,7 +44,8 @@ type externalFixture struct {
 
 func newExternalFixture(t *testing.T) *externalFixture {
 	t.Helper()
-	fixture := &externalFixture{store: memory.NewStore(), model: &externalModel{}, clock: &externalClock{now: time.Date(2026, 10, 13, 0, 0, 0, 0, time.UTC)}}
+	clock := &externalClock{now: time.Date(2026, 10, 13, 0, 0, 0, 0, time.UTC)}
+	fixture := &externalFixture{store: memory.NewStoreWithExecutionClock(clock), model: &externalModel{}, clock: clock}
 	fixture.registry = mustRegistry(t, []tools.Registration{{
 		Definition: tools.Definition{Key: "test.external", Name: "external", InputSchema: json.RawMessage(`{"type":"object"}`), Terminal: true},
 		Handler: tools.HandlerFunc(func(_ context.Context, request tools.ExecutionRequest) (tools.ExecutionResult, error) {
@@ -79,7 +80,7 @@ func (fixture *externalFixture) restart(t *testing.T, store kernel.Store) {
 				return tools.ExecutionResult{}, errors.New("external provider has no verified COMMIT")
 			}
 			return tools.ExecutionResult{Content: json.RawMessage(`{"answer":42}`),
-				Receipt: tools.Receipt{ExecutionID: request.Call.ID, Disposition: "committed"}}, nil
+				Receipt: tools.Receipt{ExecutionID: request.Call.ID, Disposition: "committed", OwnerReceiptDigest: strings.Repeat("b", 64)}}, nil
 		}),
 	})
 	if err != nil {
@@ -157,7 +158,11 @@ func TestExternalSignalConcurrentDuplicateAndRestartConsumesOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	completed, err := fixture.runner.ReconcileToolOutcome(t.Context(), current.Run.ID, current.Run.Revision, "external-call")
+	ready, err := fixture.runner.QueryPendingTool(t.Context(), current.Run.ID, "external-call")
+	if err != nil || ready.SignalID != externalSignal().SignalID {
+		t.Fatalf("original signal lost: %+v %v", ready, err)
+	}
+	completed, err := fixture.runner.ResumeToolWait(t.Context(), current.Run.ID, current.Run.Revision, ready.Generation)
 	if err != nil || completed.Run.Status != kernel.RunStatusCompleted {
 		t.Fatalf("completed=%#v, %v", completed.Run, err)
 	}
@@ -195,7 +200,7 @@ func TestExternalSignalRejectsWrongIdentityCancelAndDeadline(t *testing.T) {
 				signal.InputDigest = strings.Repeat("b", 64)
 			case "cancelled":
 				_, cancelErr := fixture.runtime.Cancel(t.Context(), waiting.Run.ID, waiting.Run.Revision, "stop")
-				if !errors.Is(cancelErr, kernel.ErrChildExecutionBusy) {
+				if !errors.Is(cancelErr, kernel.ErrEffectPending) {
 					t.Fatalf("unknown effect cancellation=%v", cancelErr)
 				}
 				retained, loadErr := fixture.runtime.Load(t.Context(), waiting.Run.ID)
@@ -234,7 +239,7 @@ func TestExternalCancellationAndDeadlineCannotBeRevivedBySignals(t *testing.T) {
 		t.Run(outcome, func(t *testing.T) {
 			fixture := newExternalFixture(t)
 			waiting := fixture.start(t)
-			original, err := fixture.runtime.LookupChildExecution(t.Context(), waiting.Run.ID)
+			original, err := fixture.runtime.LoadEffect(t.Context(), waiting.Run.Frontier)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -259,7 +264,7 @@ func TestExternalCancellationAndDeadlineCannotBeRevivedBySignals(t *testing.T) {
 			if notifyErr != nil && !errors.Is(notifyErr, kernel.ErrDeadline) {
 				t.Fatal(notifyErr)
 			}
-			if !errors.Is(terminalErr, kernel.ErrChildExecutionBusy) && !errors.Is(terminalErr, kernel.ErrConflict) && !errors.Is(terminalErr, agent.ErrToolOutcomeUnknown) {
+			if !errors.Is(terminalErr, kernel.ErrEffectPending) && !errors.Is(terminalErr, kernel.ErrConflict) && !errors.Is(terminalErr, agent.ErrToolOutcomeUnknown) {
 				t.Fatalf("unsettled operation improperly terminalized: %v", terminalErr)
 			}
 			current, err := fixture.runtime.Load(t.Context(), waiting.Run.ID)
@@ -267,13 +272,13 @@ func TestExternalCancellationAndDeadlineCannotBeRevivedBySignals(t *testing.T) {
 				t.Fatalf("lost original pending run: %v", err)
 			}
 			_, err = fixture.runtime.Cancel(t.Context(), current.Run.ID, current.Run.Revision, "cancel")
-			if !errors.Is(err, kernel.ErrChildExecutionBusy) {
+			if !errors.Is(err, kernel.ErrEffectPending) {
 				t.Fatalf("unknown cancellation = %v", err)
 			}
 			final, err := fixture.runtime.Load(t.Context(), waiting.Run.ID)
-			retained, grantErr := fixture.runtime.LookupChildExecution(t.Context(), waiting.Run.ID)
-			if err != nil || grantErr != nil || !reflect.DeepEqual(current, final) || retained != original {
-				t.Fatalf("rejected cancel changed source/grant: %v %v", err, grantErr)
+			retained, effectErr := fixture.runtime.LoadEffect(t.Context(), waiting.Run.Frontier)
+			if err != nil || effectErr != nil || !reflect.DeepEqual(current, final) || !reflect.DeepEqual(retained, original) {
+				t.Fatalf("rejected cancel changed source or Effect: %v %v", err, effectErr)
 			}
 			view, err := agent.ViewState(final)
 			if err != nil || view.Budget.Usage.ToolCalls != 0 || fixture.executions != 1 || fixture.model.calls != 1 {
@@ -291,8 +296,8 @@ func TestExternalWaitCommitAndReadyCommitCrashesRecover(t *testing.T) {
 			fixture.restart(t, fault)
 			waiting, err := fixture.runner.StartRun(t.Context(), startRequest("external-run", "external-request", "compute", "test.external"))
 			if eventType == agent.EventToolPending {
-				if !errors.Is(err, errInjectedModelInvocationCrash) {
-					t.Fatalf("wait commit error = %v", err)
+				if !fault.failed || err != nil && !errors.Is(err, errInjectedModelInvocationCrash) {
+					t.Fatalf("wait commit ACK was not recovered: fault=%v err=%v", fault.failed, err)
 				}
 			} else {
 				if err != nil {
@@ -319,7 +324,11 @@ func TestExternalWaitCommitAndReadyCommitCrashesRecover(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			completed, err := fixture.runner.ReconcileToolOutcome(t.Context(), waiting.Run.ID, waiting.Run.Revision, "external-call")
+			ready, err := fixture.runner.QueryPendingTool(t.Context(), waiting.Run.ID, "external-call")
+			if err != nil || ready.SignalID != externalSignal().SignalID {
+				t.Fatalf("ready signal did not persist: %+v %v", ready, err)
+			}
+			completed, err := fixture.runner.ResumeToolWait(t.Context(), waiting.Run.ID, waiting.Run.Revision, ready.Generation)
 			if err != nil || completed.Run.Status != kernel.RunStatusCompleted || fixture.executions != 1 {
 				t.Fatalf("recovery=%#v, executions=%d, %v", completed.Run, fixture.executions, err)
 			}

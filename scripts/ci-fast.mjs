@@ -49,24 +49,6 @@ function contracts(packages, pattern, expected, race = true) {
   if (missing.length) throw new Error("required Fast tests did not pass: " + missing.map((pair) => pair.join("/")).join(", "));
 }
 
-// The native transition matrix is introduced as a shared family on PR157.
-// Only one commit/readback cut is part of Fast. A missing whole family on
-// the older baseline is explicit; a partial family or missing selected cut
-// on a branch that has the suite must not pass.
-function transitionSmoke(packages, names, race) {
-  const events = go(["test", ...(race ? ["-race"] : []), "-json", "-count=1", "-run",
-    `^(${names.join("|")})$/^continue$/^after$`, ...packages.map(goPath)], { json: true });
-  const expected = packages.map((pkg, index) => [pkg, names[index]]);
-  const present = expected.filter(([pkg, name]) => events.some((e) => e.Action === "run" && e.Package === prefix + pkg && e.Test === name));
-  if (!present.length) {
-    console.log("NativeTransitionCommit family not present on this baseline; other required native anchors ran.");
-    return;
-  }
-  if (present.length !== expected.length || missingRequiredPasses(events, expected.map(([pkg, name]) => [pkg, name + "/continue/after"])).length) {
-    throw new Error("native transition family or selected commit/readback cut incomplete");
-  }
-}
-
 export function runFast(plan, profile = "all") {
   if (!["all", "core", "native"].includes(profile)) throw new Error("unknown Fast profile");
   if (profile !== "core" && !process.env.TEST_POSTGRES_DSN?.trim()) throw new Error("Fast native requires actual TEST_POSTGRES_DSN");
@@ -80,26 +62,24 @@ export function runFast(plan, profile = "all") {
       throw new Error("incomplete Core package discovery");
     }
     go(["test", "-count=1", ...corePackages]);
-    contracts([harness], "^Test(AgentSession|NamedAgent|GlobalOriginal|NativeAuthorityCutover|OriginalDispatchReturn|FirstPartyLifecycle|CancellationProtocol|RootRetry|NoEntry|Managed|PR82)",
-      [[harness, "TestAgentSessionToolApprovalAndOwnerBoundResolution"], [harness, "TestGlobalOriginalDispatchEvidenceFencesEveryMemoryAdmission"]], false);
-    transitionSmoke([harness], ["TestNativeTransitionCommitMemory"], false);
+    contracts([harness], "^Test(AgentSession|FirstPartyLifecycle|NativeAuthorityCutover|NativeInteractionReceipt|RootRetry|NativeCancellationRejects)",
+      [[harness, "TestAgentSessionToolApprovalAndOwnerBoundResolution"],
+        [harness, "TestFirstPartyLifecycleNamedApprovalInputsAndBudget/approve_returned-cut"],
+        [harness, "TestNativeInteractionReceiptCutReplaysOnlyVerifiedOutcome"]], false);
     const additional = additionalFastModules(plan);
     if (additional.length) go(["test", "-count=1", ...additional.map((module) => goPath(module) + "/...")]);
   }
   if (profile !== "core") {
-    // Native Store/Host Store checks run with Race; the stable anchors work on
-    // main and newer branches. New native authority suites are included as soon
-    // as they exist. Full runs all original suites and all fault/expiry phases.
-    contracts([...stores, ...hostStores],
-    "^Test(EA1RootAgentAdmission(Memory|SQLite)|OwnedPhysicalMemory.*|OwnedPhysicalCallbackReturnMemory|PhysicalAdmissionCommitRollbackSQLite|RealPostgresPhysicalAdmissionCommitRollback|RealPostgresOwnedPhysicalBindingGuards|NoEntryCancellationSQLiteReopen|RealPostgresNoEntryCancellation|RealPostgresToolApprovalAndLedgerReopen|BudgetReplaysOriginalSettlementAfterReopen|ExecutionBudgetAtomic|RealPostgresExecutionBudgetAtomic|NativeAuthorityCutoverSQLite|RealPostgresNativeAuthorityCutover|OriginalDispatchReturnSQLiteReopen|RealPostgresOriginalDispatchReturn)$",
-    [[stores[0], "TestEA1RootAgentAdmissionMemory"], [stores[1], "TestPhysicalAdmissionCommitRollbackSQLite"],
-      [stores[2], "TestRealPostgresPhysicalAdmissionCommitRollback"], [hostStores[0], "TestNoEntryCancellationSQLiteReopen"],
-      [hostStores[1], "TestRealPostgresNoEntryCancellation"]]);
-    const retirement = ["TestOwnedRetirementMemoryStoreConformance", "TestSQLiteOwnedRetirementStore", "TestRealPostgresOwnedRetirementStore"];
-    const managed = ["TestManagedMemoryStoreConformance", "TestSQLiteManagedRecoveryStore", "TestRealPostgresManagedRecoveryStore"];
-    contracts(stores, `^(${[...retirement, ...managed].join("|")})$/(identity-retired-ID-reuse|identity-owned-borrowed-race|identity-rejected-admission-rolls-back|atomic-fresh-admission|callback-entry)$`,
-    stores.flatMap((pkg, index) => [[pkg, retirement[index] + "/identity-retired-ID-reuse"], [pkg, managed[index] + "/callback-entry"]]));
-    transitionSmoke(hostStores, ["TestNativeTransitionCommitSQLiteReopen", "TestRealPostgresNativeTransitionCommit"], true);
+    const effectSuites = ["TestNativeEffectConformance", "TestNativeEffectConformance", "TestRealPostgresNativeEffectConformance"];
+    contracts(stores, "^(" + [...new Set(effectSuites)].join("|") + ")$/^(approval|commit-boundaries|original-effect-recovery|tool-original-receipt)$",
+      stores.flatMap((pkg, index) => ["approval", "commit-boundaries", "original-effect-recovery", "tool-original-receipt"]
+        .map((scenario) => [pkg, effectSuites[index] + "/" + scenario])));
+    contracts([...stores.slice(1), ...hostStores],
+      "^Test(EffectAdmissionCommitRollbackSQLite|RealPostgresEffectAdmissionCommitRollback|ExecutionBudgetAtomic|RealPostgresExecutionBudgetAtomic|NativeAuthorityCutoverSQLite|RealPostgresNativeAuthorityCutover|SQLiteRejectedHostedReceiptPreservesOriginalQuota|PostgresRejectedHostedReceiptPreservesOriginalQuota)$",
+      [[stores[1], "TestEffectAdmissionCommitRollbackSQLite"], [stores[2], "TestRealPostgresEffectAdmissionCommitRollback"],
+        [stores[1], "TestExecutionBudgetAtomic"], [stores[2], "TestRealPostgresExecutionBudgetAtomic"],
+        [hostStores[0], "TestNativeAuthorityCutoverSQLite"], [hostStores[1], "TestRealPostgresNativeAuthorityCutover"],
+        [hostStores[0], "TestSQLiteRejectedHostedReceiptPreservesOriginalQuota"], [hostStores[1], "TestPostgresRejectedHostedReceiptPreservesOriginalQuota"]]);
   }
   console.log(`Draft Fast ${profile} contracts passed (not Full CI).`);
 }

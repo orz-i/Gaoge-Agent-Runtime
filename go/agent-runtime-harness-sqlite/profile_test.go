@@ -14,6 +14,7 @@ import (
 	kernelsqlite "github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-sqlite"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-sqlite/profile"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-sqlite/profile/testprofile"
+	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
 	"modernc.org/sqlite"
 )
 
@@ -48,7 +49,7 @@ func rawPool(t *testing.T, path string) *sql.DB {
 	return db
 }
 
-func TestProfileRequiresItsOriginalSchemaAndAuthority(t *testing.T) {
+func TestProfileRequiresItsCurrentSchema(t *testing.T) {
 	path := filepath.Join(testprofile.Dir(t), "missing.sqlite")
 	if _, err := harnesssqlite.OpenExisting(t.Context(), path); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("open missing file: %v", err)
@@ -74,15 +75,14 @@ func TestProfileRequiresItsOriginalSchemaAndAuthority(t *testing.T) {
 		t.Fatal(err)
 	}
 	for name, damage := range map[string]string{
-		"schema-version":           "PRAGMA user_version=5",
-		"old-schema-version":       "PRAGMA user_version=3",
+		"newer-schema-version":     "PRAGMA user_version=6",
+		"old-schema-version":       "PRAGMA user_version=4",
 		"legacy-capability-column": `ALTER TABLE agent_harness_invocations ADD COLUMN capability_key TEXT NOT NULL DEFAULT 'runtime.agent'`,
 		"legacy-version-column":    `ALTER TABLE agent_harness_invocations ADD COLUMN definition_version TEXT NOT NULL DEFAULT 'v1'`,
 		"profile-kind":             "PRAGMA application_id=123",
 		"missing-root-index":       "DROP INDEX uk_harness_invocation_root",
 		"extra-trigger":            "CREATE TRIGGER extra AFTER INSERT ON agent_harness_turns BEGIN SELECT 1; END",
-		"missing-authority":        "DELETE FROM agent_harness_managed_authority",
-		"invalid-authority":        "UPDATE agent_harness_managed_authority SET generation=0",
+		"legacy-authority":         "CREATE TABLE agent_harness_managed_authority(generation INTEGER NOT NULL); INSERT INTO agent_harness_managed_authority VALUES(1)",
 	} {
 		t.Run(name, func(t *testing.T) {
 			path, host := newHost(t)
@@ -96,14 +96,19 @@ func TestProfileRequiresItsOriginalSchemaAndAuthority(t *testing.T) {
 			if _, err := db.ExecContext(t.Context(), damage); err != nil {
 				t.Fatal(err)
 			}
+			if err := db.Close(); err != nil {
+				t.Fatal(err)
+			}
+			before, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
 			if _, err := harnesssqlite.OpenExisting(t.Context(), path); !errors.Is(err, profile.ErrUnsupportedSchema) {
 				t.Fatalf("accepted damaged profile: %v", err)
 			}
-			if name == "missing-authority" {
-				var count int
-				if err := db.QueryRow("SELECT COUNT(*) FROM agent_harness_managed_authority").Scan(&count); err != nil || count != 0 {
-					t.Fatalf("reopen recreated authority: %d, %v", count, err)
-				}
+			after, err := os.ReadFile(path)
+			if err != nil || string(after) != string(before) {
+				t.Fatalf("reopen changed the original profile: %v", err)
 			}
 		})
 	}
@@ -117,9 +122,9 @@ func TestWriterContentionPreservesRetryableDatabaseError(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	req := request()
 	now := time.Now().UTC()
-	session := harness.Session{ID: "concurrent-session", HostThread: req.HostThread, Actor: req.Actor, Revision: 1, CreatedAt: now, UpdatedAt: now}
+	session := harness.Session{ID: "concurrent-session", HostThread: harness.HostRef{Kind: "conversation", ID: "thread"},
+		Actor: kernel.ActorRef{TenantID: "tenant", ActorID: "actor"}, Revision: 1, CreatedAt: now, UpdatedAt: now}
 	_, fresh, err := host.CreateSession(t.Context(), session)
 	var busy *sqlite.Error
 	if fresh || errors.Is(err, harness.ErrConflict) || !errors.As(err, &busy) || busy.Code()&0xff != 5 {

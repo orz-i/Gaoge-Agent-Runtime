@@ -13,7 +13,7 @@ import (
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/agent"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/memory"
-	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/plugin"
+	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/model"
 )
 
 func newFeatureInvocationRuntime(t *testing.T) *kernel.Runtime {
@@ -52,7 +52,7 @@ func featureParentInvocationID(turnID string) string {
 func seedFeatureInvocationParent(t *testing.T, runtime *kernel.Runtime, store *harness.MemoryStore, turnID string, actor kernel.ActorRef, thread kernel.ThreadRef, now time.Time) (string, string) {
 	t.Helper()
 	parentRunID := "parent-agent-run"
-	if _, err := runtime.Create(t.Context(), kernel.CreateRequest{ID: parentRunID, Kind: agent.RunKind, Actor: actor, Thread: thread, RequestID: "parent", Goal: "coordinate", State: json.RawMessage(`{}`)}); err != nil {
+	if _, err := newFeatureInvocationAgent(t, runtime).PrepareRun(t.Context(), agent.StartRequest{ID: parentRunID, Actor: actor, Thread: thread, RequestID: "parent", Goal: "coordinate"}); err != nil {
 		t.Fatal(err)
 	}
 	parentInput, err := json.Marshal(struct {
@@ -75,25 +75,20 @@ func seedFeatureInvocationParent(t *testing.T, runtime *kernel.Runtime, store *h
 	return parentRunID, parentItemID
 }
 
-type unusedFeatureAgent struct{}
-
-func (unusedFeatureAgent) StartRun(context.Context, agent.StartRequest) (kernel.Snapshot, error) {
-	return kernel.Snapshot{}, harness.ErrInvalidRequest
-}
-func (unusedFeatureAgent) Resume(context.Context, string, uint64) (kernel.Snapshot, error) {
-	return kernel.Snapshot{}, harness.ErrInvalidRequest
-}
-func (unusedFeatureAgent) ResolveApproval(context.Context, string, uint64, plugin.ApprovalResponse) (kernel.Snapshot, error) {
-	return kernel.Snapshot{}, harness.ErrInvalidRequest
-}
-
-type loadingFeatureAgent struct {
-	unusedFeatureAgent
-	runtime *kernel.Runtime
-}
-
-func (feature loadingFeatureAgent) Resume(ctx context.Context, runID string, _ uint64) (kernel.Snapshot, error) {
-	return feature.runtime.Load(ctx, runID)
+// Seed and execute real native aggregates; only the physical Model is a fixture.
+func newFeatureInvocationAgent(t *testing.T, runtime *kernel.Runtime, clients ...model.Client) *agent.Runner {
+	t.Helper()
+	var client model.Client = resumeTurnModelFunc(func(context.Context, model.Request) (model.Response, error) {
+		return model.Response{Content: "continue", Continue: true}, nil
+	})
+	if len(clients) > 0 {
+		client = clients[0]
+	}
+	runner, err := agent.NewRunner(agent.Dependencies{Runtime: runtime, Model: client, Clock: featureInvocationClock{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return runner
 }
 
 type featureInvocationClock struct{}

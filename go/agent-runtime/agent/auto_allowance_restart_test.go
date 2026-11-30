@@ -41,7 +41,7 @@ func TestAutoAllowanceHostedYieldSurvivesRestartWithoutToolReplay(t *testing.T) 
 	}
 	request := startRequest("auto-restore", "auto-restore-request", "complete after restart", manifestToolKey)
 	request.CallAllowance = &agent.CallAllowance{LLMCalls: 1, ToolCalls: 2}
-	request.AutoAllowance = &agent.AutoAllowancePolicy{
+	request.CallAllowance.Renewal = &agent.AutoAllowancePolicy{
 		ModelStep: 1, MaxModelRenewals: 1, MaxNoProgressWindow: 1,
 	}
 	first, err := newRunner().StartRun(t.Context(), request)
@@ -78,7 +78,7 @@ func TestAutoAllowanceHostedYieldSurvivesRestartWithoutToolReplay(t *testing.T) 
 		switch {
 		case result.err == nil && result.snapshot.Run.Status == kernel.RunStatusCompleted:
 			success++
-		case errors.Is(result.err, kernel.ErrConflict), errors.Is(result.err, kernel.ErrTerminal), errors.Is(result.err, kernel.ErrExecutionConflict), errors.Is(result.err, kernel.ErrChildExecutionBusy), errors.Is(result.err, agent.ErrRootOutcomeUnknown):
+		case errors.Is(result.err, kernel.ErrConflict), errors.Is(result.err, kernel.ErrTerminal), errors.Is(result.err, agent.ErrRunTerminal), errors.Is(result.err, kernel.ErrExecutionConflict), errors.Is(result.err, kernel.ErrChildExecutionBusy):
 			// The losing worker may race an in-flight CAS or the winner's
 			// terminal commit. Both forbid replay; the final Store check below
 			// proves that the winner did commit successfully.

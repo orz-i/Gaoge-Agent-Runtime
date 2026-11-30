@@ -69,7 +69,7 @@ func TestExternalWaitDeadlineSurvivesReadConflictRedelivery(t *testing.T) {
 	fixture.clock.now = fixture.clock.now.Add(2 * time.Minute)
 	loader := &interleavingWaitLoader{runtime: fixture.runtime, bumps: 1}
 	dispatcher := newInterleavedDispatcher(t, fixture, loader)
-	payload := interleavedWaitPayload(waiting, generation, continuation.TriggerToolWaitDeadline)
+	payload := interleavedWaitPayload(waiting, generation, continuation.TriggerToolWait)
 	if err := dispatcher.Dispatch(t.Context(), payload); !errors.Is(err, kernel.ErrConflict) {
 		t.Fatalf("read conflict must NACK: %v", err)
 	}
@@ -107,7 +107,7 @@ func TestExternalResultReadySurvivesCASConflictDuringDispatch(t *testing.T) {
 	fixture.store.recoveryConflicts = 1
 	loader := &interleavingWaitLoader{runtime: fixture.runtime}
 	dispatcher := newInterleavedDispatcher(t, fixture, loader)
-	payload := interleavedWaitPayload(waiting, generation, continuation.TriggerToolResultReady)
+	payload := interleavedWaitPayload(waiting, generation, continuation.TriggerToolWait)
 	if err := dispatcher.Dispatch(t.Context(), payload); err != nil {
 		t.Fatal(err)
 	}
@@ -140,7 +140,7 @@ func TestExternalWaitReadConflictMustNackAndRetry(t *testing.T) {
 	fixture.clock.now = fixture.clock.now.Add(2 * time.Minute)
 	loader := &interleavingWaitLoader{runtime: fixture.runtime, bumps: 64}
 	dispatcher := newInterleavedDispatcher(t, fixture, loader)
-	payload := interleavedWaitPayload(waiting, generation, continuation.TriggerToolWaitDeadline)
+	payload := interleavedWaitPayload(waiting, generation, continuation.TriggerToolWait)
 	if err := dispatcher.Dispatch(t.Context(), payload); !errors.Is(err, kernel.ErrConflict) {
 		t.Fatalf("exhausted CAS conflicts must reach Worker as NACK, got %v", err)
 	}
@@ -169,7 +169,7 @@ func TestExternalWaitReadConflictNacksRealQueueBeforeRecovery(t *testing.T) {
 	fixture.clock.now = fixture.clock.now.Add(2 * time.Minute)
 	loader := &interleavingWaitLoader{runtime: fixture.runtime, bumps: 64}
 	dispatcher := newInterleavedDispatcher(t, fixture, loader)
-	payload := interleavedWaitPayload(waiting, generation, continuation.TriggerToolWaitDeadline)
+	payload := interleavedWaitPayload(waiting, generation, continuation.TriggerToolWait)
 	encoded, err := json.Marshal(payload)
 	if err != nil {
 		t.Fatal(err)
@@ -234,7 +234,7 @@ func TestExternalWaitWrongGenerationDoesNotResume(t *testing.T) {
 	waiting, generation := startInterleavedWait(t, fixture)
 	loader := &interleavingWaitLoader{runtime: fixture.runtime}
 	dispatcher := newInterleavedDispatcher(t, fixture, loader)
-	payload := interleavedWaitPayload(waiting, generation+1, continuation.TriggerToolWaitDeadline)
+	payload := interleavedWaitPayload(waiting, generation+1, continuation.TriggerToolWait)
 	fixture.clock.now = fixture.clock.now.Add(2 * time.Minute)
 	if err := dispatcher.Dispatch(t.Context(), payload); err != nil {
 		t.Fatal(err)

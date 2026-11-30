@@ -22,6 +22,9 @@ func TestSharedTokenReservationOnlyTightensFrozenOutputLimit(t *testing.T) {
 			request.HostedTools, request.Tools = nil, nil
 			request.MaxOutputTokens = ceiling
 			shared.dependencies.Meter = fixedOutputLimitMeter{}
+			if err := admitBudgetFixtureRun(t.Context(), shared, request.RunID); err != nil {
+				t.Fatal(err)
+			}
 			ledger, err := shared.bindRun(t.Context(), request.RunID)
 			if err != nil {
 				t.Fatal(err)
@@ -34,7 +37,7 @@ func TestSharedTokenReservationOnlyTightensFrozenOutputLimit(t *testing.T) {
 			if err != nil || prepared.MaxOutputTokens != want || reservation.Requested.OutputTokens != want {
 				t.Fatalf("fresh reservation widened a frozen ceiling: request=%d reserved=%d want=%d err=%v", prepared.MaxOutputTokens, reservation.Requested.OutputTokens, want, err)
 			}
-			ledger, err = shared.coordinator().Reserve(t.Context(), ledger.ID, reservation, true)
+			ledger, err = (budget.Coordinator{Store: shared.dependencies.Runtime.BudgetStore()}).Reserve(t.Context(), ledger.ID, reservation, true)
 			if err != nil {
 				t.Fatal(err)
 			}

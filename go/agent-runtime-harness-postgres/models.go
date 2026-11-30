@@ -134,7 +134,7 @@ type itemRecord struct {
 	// ledger: a corrupted cross-Turn receipt must remain visible without
 	// using an untrusted TurnID as a pre-filter. AutoMigrate adds this
 	// ordinary B-tree index to both new and existing Harness Store tables.
-	ParentItemID string    `gorm:"size:64;not null;default:'';index:idx_harness_item_parent"`
+	ParentItemID string    `gorm:"size:64;not null;default:''"`
 	PayloadJSON  string    `gorm:"type:text;not null;default:'{}'"`
 	CreatedAt    time.Time `gorm:"not null"`
 	UpdatedAt    time.Time `gorm:"not null"`

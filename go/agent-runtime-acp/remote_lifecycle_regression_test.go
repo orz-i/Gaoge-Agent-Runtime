@@ -4,8 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"os/exec"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -21,13 +19,14 @@ import (
 func TestPR151ACPRevisionSubstitution(t *testing.T) {
 	f := &fakeClient{}
 	rt, _ := fixture(t, f)
+	cwd := t.TempDir()
 	p, err := NewPlugin(PluginDependencies{Runtime: rt, AttestationKey: []byte(strings.Repeat("K", 32)), Bindings: BindingResolverFunc(func(_ context.Context, target, revision string) (Binding, error) {
-		return Binding{TargetID: target, Revision: revision, Cwd: "/workspace", Client: f}, nil
+		return Binding{TargetID: target, Revision: revision, Cwd: cwd, Client: f}, nil
 	})})
 	if err != nil {
 		t.Fatal(err)
 	}
-	c, err := handoff.NewRouted(p)
+	c, err := handoff.New(handoff.Config{Remote: p})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -50,7 +49,7 @@ func TestPR151ACPRevisionSubstitution(t *testing.T) {
 	if _, err := p.ResolveChild(t.Context(), d); err == nil {
 		t.Fatal("binding revision substituted")
 	}
-	wrong, err := handoff.NewRouted(handoff.ChildRunnerResolverFunc(func(context.Context, handoff.Delegation) (handoff.ChildRunner, error) { return fixed, nil }))
+	wrong, err := handoff.New(handoff.Config{Remote: handoff.ChildRunnerResolverFunc(func(context.Context, handoff.Delegation) (handoff.ChildRunner, error) { return fixed, nil })})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -70,14 +69,18 @@ type auditPromptCommitFence struct {
 	release   chan struct{}
 }
 
-func (s *auditPromptCommitFence) Apply(ctx context.Context, id string, rev uint64, m kernel.StoreMutation) (kernel.Snapshot, error) {
-	snap, err := s.Store.Apply(ctx, id, rev, m)
-	if err == nil && rev == 3 && strings.Contains(string(m.Record.State), "\"promptPending\":true") {
-		s.committed <- snap
-		<-s.release
+func (s *auditPromptCommitFence) Commit(commitCtx context.Context, commitID string, commitRev uint64, commitMutation kernel.StoreMutation, commitAuth kernel.CommitAuthority) (kernel.Snapshot, bool, error) {
+	if commitAuth.Lease == nil && commitAuth.Control == nil {
+		snap, _, err := s.Store.Commit(commitCtx, commitID, commitRev, commitMutation, commitAuth)
+		if err == nil && commitRev == 3 && strings.Contains(string(commitMutation.Record.State), "\"promptPending\":true") {
+			s.committed <- snap
+			<-s.release
+		}
+		return snap, false, err
 	}
-	return snap, err
+	return s.Store.Commit(commitCtx, commitID, commitRev, commitMutation, commitAuth)
 }
+
 func TestPR151ACPCancelBeforePhysicalPrompt(t *testing.T) {
 	f := &fakeClient{}
 	s := &auditPromptCommitFence{Store: memory.NewStore(), committed: make(chan kernel.Snapshot, 1), release: make(chan struct{})}
@@ -85,7 +88,7 @@ func TestPR151ACPCancelBeforePhysicalPrompt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	runner, err := NewShadowRunner(ShadowDependencies{Runtime: rt, AttestationKey: []byte(strings.Repeat("K", 32)), Binding: Binding{TargetID: "remote", Revision: "r1", Cwd: "/workspace", Client: f}})
+	runner, err := NewShadowRunner(ShadowDependencies{Runtime: rt, AttestationKey: []byte(strings.Repeat("K", 32)), Binding: Binding{TargetID: "remote", Revision: "r1", Cwd: t.TempDir(), Client: f}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -100,7 +103,7 @@ func TestPR151ACPCancelBeforePhysicalPrompt(t *testing.T) {
 	}()
 	snap := <-s.committed
 	beforeO, beforeP, beforeC := f.counts()
-	cancelSnap, cancelErr := runner.CancelRun(t.Context(), snap.Run.ID, snap.Run.Revision)
+	cancelSnap, cancelErr := runner.CancelRemote(t.Context(), snap.Run.ID, snap.Run.Revision)
 	afterO, afterP, afterC := f.counts()
 	t.Logf("committed prompt intent rev=%d before counts=%d/%d/%d; cancel returned rev=%d err=%v counts=%d/%d/%d", snap.Run.Revision, beforeO, beforeP, beforeC, cancelSnap.Run.Revision, cancelErr, afterO, afterP, afterC)
 	close(s.release)
@@ -116,11 +119,7 @@ func TestPR151ACPCancelBeforePhysicalPrompt(t *testing.T) {
 }
 
 func TestPR151ACPRealStdioLatePromptAfterCancel(t *testing.T) {
-	binary := filepath.Join(t.TempDir(), "sdkagent")
-	build := exec.CommandContext(t.Context(), "go", "build", "-o", binary, "./testdata/sdkagent")
-	if output, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build real SDK peer: %v %s", err, output)
-	}
+	binary := buildACPTestPeer(t, "./testdata/sdkagent")
 	cwd := t.TempDir()
 	client, err := NewStdioClient(StdioConfig{Cwd: cwd, Command: stdio.Command{Executable: binary}})
 	if err != nil {
@@ -154,7 +153,7 @@ func TestPR151ACPRealStdioLatePromptAfterCancel(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal(ctx.Err())
 	}
-	cancelled, err := runner.CancelRun(ctx, snap.Run.ID, snap.Run.Revision)
+	cancelled, err := runner.CancelRemote(ctx, snap.Run.ID, snap.Run.Revision)
 	if !errors.Is(err, ErrOutcomeUnknown) {
 		close(store.release)
 		t.Fatalf("unexpected cancel result %v", err)
@@ -177,11 +176,7 @@ func TestPR151ACPRealStdioLatePromptAfterCancel(t *testing.T) {
 
 func TestPR151ACPEnvironmentRequiresExplicitGrant(t *testing.T) {
 	t.Setenv("GAOGE_PR151_SYNTHETIC_SECRET", "host-only-audit-marker")
-	binary := filepath.Join(t.TempDir(), "sdkagent")
-	build := exec.CommandContext(t.Context(), "go", "build", "-o", binary, "./testdata/sdkagent")
-	if output, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build test peer: %v %s", err, output)
-	}
+	binary := buildACPTestPeer(t, "./testdata/sdkagent")
 	cwd := t.TempDir()
 	for _, tc := range []struct {
 		name       string
@@ -215,10 +210,7 @@ func TestPR151ACPEnvironmentRequiresExplicitGrant(t *testing.T) {
 }
 
 func TestPR151ACPStdioCancelRevokesUnsentPrompt(t *testing.T) {
-	binary := filepath.Join(t.TempDir(), "sdkagent")
-	if output, err := exec.CommandContext(t.Context(), "go", "build", "-o", binary, "./testdata/sdkagent").CombinedOutput(); err != nil {
-		t.Fatalf("build ACP SDK peer: %v %s", err, output)
-	}
+	binary := buildACPTestPeer(t, "./testdata/sdkagent")
 	cwd := t.TempDir()
 	client, err := NewStdioClient(StdioConfig{Cwd: cwd, Command: stdio.Command{Executable: binary}})
 	if err != nil {

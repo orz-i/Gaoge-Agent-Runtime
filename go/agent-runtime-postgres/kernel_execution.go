@@ -15,8 +15,6 @@ import (
 	"gorm.io/gorm/clause"
 )
 
-var _ kernel.ExecutionStore = (*KernelStore)(nil)
-
 // pgStoreNow trusts the DB server clock for PostgreSQL authority; the GORM
 // SQLite dialect is used solely by the adapter conformance test fixture.
 func pgStoreNow(tx *gorm.DB) (time.Time, error) {
@@ -90,9 +88,6 @@ func (store *KernelStore) AcquireExecution(ctx context.Context, request kernel.E
 		if err != nil {
 			return err
 		}
-		if scopeErr := pgRejectOwnedPhysical(tx, request.RunID); scopeErr != nil {
-			return scopeErr
-		}
 		now, err := pgStoreNow(tx)
 		if err != nil {
 			return err
@@ -101,7 +96,7 @@ func (store *KernelStore) AcquireExecution(ctx context.Context, request kernel.E
 		if err != nil {
 			return err
 		}
-		lease, err = kernel.PlanExecutionAcquire(kernel.Run{ID: current.RunID, Kind: kernel.RunKind(current.Kind), Status: kernel.RunStatus(current.Status)}, pgManagedLease(current), now, request, id, current.ExecutionQuarantineRevision != 0)
+		lease, err = kernel.PlanExecutionAcquire(kernel.Run{ID: current.RunID, Kind: kernel.RunKind(current.Kind), Status: kernel.RunStatus(current.Status)}, pgExecutionLease(current), now, request, id, current.ExecutionQuarantineRevision != 0)
 		if err != nil {
 			return err
 		}
@@ -124,7 +119,7 @@ func (store *KernelStore) AcquireExecution(ctx context.Context, request kernel.E
 		if persisted.ExecutionExpiresAt == nil {
 			return kernel.ErrExecutionConflict
 		}
-		lease = pgManagedLease(persisted)
+		lease = pgExecutionLease(persisted)
 		return nil
 	})
 	if err != nil {
@@ -141,9 +136,6 @@ func (store *KernelStore) RenewExecution(ctx context.Context, req kernel.Executi
 		current, err := lockKernelRun(tx, lease.RunID)
 		if err != nil {
 			return err
-		}
-		if scopeErr := pgMatchOwnedPhysical(tx, lease.RunID, &lease); scopeErr != nil {
-			return scopeErr
 		}
 		now, err := pgStoreNow(tx)
 		if err != nil {
@@ -191,9 +183,6 @@ func (store *KernelStore) ReleaseExecution(ctx context.Context, lease kernel.Exe
 		if err != nil {
 			return err
 		}
-		if scopeErr := pgRejectOwnedPhysical(tx, lease.RunID); scopeErr != nil {
-			return scopeErr
-		}
 		now, err := pgStoreNow(tx)
 		if err != nil {
 			return err
@@ -218,16 +207,6 @@ func (store *KernelStore) ReleaseExecution(ctx context.Context, lease kernel.Exe
 		}
 		return nil
 	})
-}
-
-// ApplyExecution uses the same transaction-local journal/outbox persistence
-// as plain Apply, but with an extra atomic epoch/owner/expiry predicate.
-func (store *KernelStore) ApplyExecution(ctx context.Context, lease kernel.ExecutionLease,
-	expectedRevision uint64, mutation kernel.StoreMutation) (kernel.Snapshot, error) {
-	if !pgExecutionLeaseValid(lease) || mutation.Record.Run.ID != lease.RunID || expectedRevision == 0 {
-		return kernel.Snapshot{}, kernel.ErrInvalidInput
-	}
-	return store.applyWithExecution(ctx, &lease, nil, nil, lease.RunID, expectedRevision, mutation)
 }
 
 func (store *KernelStore) executionCommitConflict(tx *gorm.DB, runID string, lease *kernel.ExecutionLease) error {
@@ -269,9 +248,6 @@ func (store *KernelStore) CheckExecution(ctx context.Context, runID string, leas
 	return store.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		record, err := lockKernelRun(tx, runID)
 		if err != nil {
-			return err
-		}
-		if err = pgMatchOwnedPhysical(tx, runID, lease); err != nil {
 			return err
 		}
 

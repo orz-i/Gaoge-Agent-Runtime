@@ -28,12 +28,12 @@ func TestUnboundFencedResumeDoesNotExecuteToolBeforeCAS(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = store.Close() }()
-	fenced := &controlTestFencedCreateStore{Store: store}
+	fenced := &captureApprovalLease{Store: store}
 	starting, err := kernel.New(kernel.Dependencies{Store: fenced})
 	if err != nil {
 		t.Fatal(err)
 	}
-	initial, err := controlTestRunner(starting, marker, true)
+	initial, err := controlTestRunner(starting, marker)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -49,7 +49,7 @@ func TestUnboundFencedResumeDoesNotExecuteToolBeforeCAS(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	unbound, err := controlTestRunner(plain, marker, true)
+	unbound, err := controlTestRunner(plain, marker)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -100,7 +100,7 @@ func TestUnboundFencedResumeDoesNotExecuteToolBeforeCAS(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	authorized, err := controlTestRunner(bound, marker, true)
+	authorized, err := controlTestRunner(bound, marker)
 	if err != nil {
 		t.Fatal(err)
 	}

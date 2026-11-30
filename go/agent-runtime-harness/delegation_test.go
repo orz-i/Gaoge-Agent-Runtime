@@ -161,61 +161,6 @@ func TestHarnessDelegationRelationsExistBeforeChildExecution(t *testing.T) {
 // Cancellation cannot certify that an in-flight Handoff Start had no
 // effect. It must fence that physical grant until StartOrLoad returns a
 // verified child Run, rather than report a false cancellation.
-func TestHarnessCancelRefusesUnsettledDelegationDispatch(t *testing.T) {
-	t.Parallel()
-	client := &blockingDelegationModel{
-		secondChildStarted: make(chan struct{}),
-		releaseSecondChild: make(chan struct{}),
-	}
-	release := sync.OnceFunc(func() { close(client.releaseSecondChild) })
-	defer release()
-	runner, relations, runtime := newDelegationHarnessWithRuntime(t, client, 4, false)
-	hostThread := harness.HostRef{Kind: testThreadKind, ID: "thread-delegation-cancel"}
-	hostTurn := harness.HostRef{Kind: testContextHostKind, ID: "turn-delegation-cancel"}
-	result := startBlockingDelegationHarness(t, runner, hostThread, hostTurn)
-	waitForSecondDelegation(t, client.secondChildStarted)
-	assertDelegationOwnershipRelations(t, relations, client.rootExecutionRef(), 2)
-
-	sessionID, err := harness.SessionID(hostThread)
-	if err != nil {
-		t.Fatal(err)
-	}
-	turnID, err := harness.TurnID(sessionID, hostTurn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	before, err := runner.Load(t.Context(), turnID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	activeChildRunID := activeDelegationRunID(t, runtime, before.Items)
-	originalGrant, err := runtime.LookupChildExecution(t.Context(), activeChildRunID)
-	if err != nil || !originalGrant.IsOwned() || originalGrant.AdmissionOperation != "start" {
-		t.Fatalf("original native child Start grant missing: %v", err)
-	}
-	if _, err := runner.Cancel(t.Context(), turnID, "operator request"); !errors.Is(err, harness.ErrConflict) {
-		t.Fatalf("unsettled external child Start must fence cancellation: %v", err)
-	}
-	pending, err := runner.Load(t.Context(), turnID)
-	grant, grantErr := runtime.LookupChildExecution(t.Context(), activeChildRunID)
-	if err != nil ||
-		(pending.Turn.Status != harness.TurnAccepted && pending.Turn.Status != harness.TurnRunning) ||
-		harness.PendingExecutionDispatch(pending.Items, "") || grantErr != nil || grant != originalGrant {
-		t.Fatalf("unsettled Handoff lost its original native grant or elected a Host grant: %+v %v %v", pending.Turn, err, grantErr)
-	}
-	for _, item := range pending.Items {
-		if item.ParentItemID == harness.ExecutionDispatchParentItemID {
-			t.Fatal("first-party Handoff elected Host dispatch")
-		}
-	}
-	activeChild, err := runtime.Load(t.Context(), activeChildRunID)
-	if err != nil || activeChild.Run.Status != kernel.RunStatusRunning {
-		t.Fatalf("a rejected cancellation mutated in-flight child: %#v %v", activeChild.Run, err)
-	}
-	release()
-	assertTerminalDelegationRelations(t, relations, result)
-}
-
 func TestHarnessDelegatesDifferentGoalsToSameMember(t *testing.T) {
 	t.Parallel()
 	client := &sameMemberDelegationModel{}
@@ -295,11 +240,11 @@ func TestHarnessMixedDelegationUnknownSiblingRemainsPending(t *testing.T) {
 	request.Config.ToolKeys = []string{harness.DelegationToolKey}
 	request.Config.ToolPolicies = []harness.ToolPolicySnapshot{harness.DelegationToolPolicySnapshot()}
 	pending, err := runner.StartAgentTurn(t.Context(), request)
-	if err != nil || pending.Turn.Status != harness.TurnRunning || client.synthesized {
+	if !errors.Is(err, agent.ErrToolOutcomeUnknown) || pending.Turn.Status != harness.TurnRunning || client.synthesized {
 		t.Fatalf("unknown child fabricated failed receipt: %+v %v", pending.Turn, err)
 	}
 	for _, item := range pending.Items {
-		if item.ParentItemID == harness.ExecutionDispatchParentItemID {
+		if harness.IsRetiredAuthorityItem(item) {
 			t.Fatal("unknown native child elected Host dispatch")
 		}
 	}
@@ -308,7 +253,7 @@ func TestHarnessMixedDelegationUnknownSiblingRemainsPending(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	grant, err := runtime.LookupChildExecution(t.Context(), root.ExecutionRefID)
+	original, err := runtime.LoadEffect(t.Context(), before.Run.Frontier)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -318,9 +263,9 @@ func TestHarnessMixedDelegationUnknownSiblingRemainsPending(t *testing.T) {
 		t.Fatalf("unknown sibling retried or consumed: %v", resumeErr)
 	}
 	after, loadErr := runtime.Load(t.Context(), root.ExecutionRefID)
-	retained, grantErr := runtime.LookupChildExecution(t.Context(), root.ExecutionRefID)
-	if loadErr != nil || grantErr != nil || !reflect.DeepEqual(before, after) || grant != retained {
-		t.Fatalf("unknown sibling changed scope: %v %v", loadErr, grantErr)
+	retained, factErr := runtime.LoadEffect(t.Context(), before.Run.Frontier)
+	if loadErr != nil || factErr != nil || !reflect.DeepEqual(before, after) || !reflect.DeepEqual(original, retained) {
+		t.Fatalf("unknown sibling changed scope: %v %v", loadErr, factErr)
 	}
 }
 
@@ -553,7 +498,7 @@ func newDelegationHarnessWithRuntime(
 	if err != nil {
 		t.Fatal(err)
 	}
-	handoffs, err := handoff.New(agentRunner)
+	handoffs, err := handoff.New(handoff.Config{Local: agentRunner})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -571,23 +516,6 @@ func newDelegationHarnessWithRuntime(
 		t.Fatal(err)
 	}
 	return runner, relations, runtime
-}
-
-func activeDelegationRunID(t *testing.T, runtime *kernel.Runtime, items []harness.Item) string {
-	t.Helper()
-	seen := make(map[string]struct{})
-	for _, item := range itemsOfKind(items, harness.ItemDelegation) {
-		if _, ok := seen[item.RunID]; ok {
-			continue
-		}
-		seen[item.RunID] = struct{}{}
-		snapshot, err := runtime.Load(t.Context(), item.RunID)
-		if err == nil && snapshot.Run.Status == kernel.RunStatusRunning {
-			return item.RunID
-		}
-	}
-	t.Fatal("missing active delegated child Run")
-	return ""
 }
 
 func delegationAgentDependencies(

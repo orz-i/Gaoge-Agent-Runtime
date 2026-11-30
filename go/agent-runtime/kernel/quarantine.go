@@ -24,33 +24,12 @@ type ExecutionQuarantine struct {
 	Reason     string
 }
 
-// ExecutionQuarantineStore is an optional Stage 2 authoritative Store guard.
-// The initial block must atomically revoke active execution authority;
-// Check/Acquire/ApplyExecution must all reject the current blocked revision.
-// Repair requires the EXACT stored block identity and fresh Run revision;
-// callers MUST authenticate the operator and verify ambiguous effects first.
-// Neither method is exposed to unauthenticated HTTP/queue producers.
-type ExecutionQuarantineStore interface {
-	QuarantineExecution(context.Context, ExecutionQuarantine) error
-	RepairExecutionQuarantine(context.Context, ExecutionQuarantine) error
-}
-
 func validExecutionQuarantine(value ExecutionQuarantine) bool {
 	return value.RunID != "" && strings.TrimSpace(value.RunID) == value.RunID &&
 		len(value.RunID) <= 128 && value.Revision > 0 && value.Revision <= math.MaxInt64 &&
 		value.Generation <= math.MaxInt64 &&
 		value.Reason != "" && len(value.Reason) <= 64 &&
 		strings.TrimSpace(value.Reason) == value.Reason
-}
-
-// SupportsExecutionQuarantine distinguishes a Store that actually persists
-// this guard from a legacy Store wrapper that cannot provide it.
-func (runtime *Runtime) SupportsExecutionQuarantine() bool {
-	if runtime == nil {
-		return false
-	}
-	_, ok := runtime.store.(ExecutionQuarantineStore)
-	return ok
 }
 
 // QuarantineExecution is a trusted-internal operation, NOT a user command or
@@ -61,11 +40,7 @@ func (runtime *Runtime) QuarantineExecution(ctx context.Context, value Execution
 		// authority, including when the Run ID happens to be the same.
 		return ErrInvalidInput
 	}
-	store, ok := runtime.store.(ExecutionQuarantineStore)
-	if !ok {
-		return ErrExecutionRequired
-	}
-	return store.QuarantineExecution(ctx, value)
+	return runtime.store.QuarantineExecution(ctx, value)
 }
 
 // RepairExecutionQuarantine must be called only by a host that has validated
@@ -76,9 +51,5 @@ func (runtime *Runtime) RepairExecutionQuarantine(ctx context.Context, value Exe
 		// quarantine. Only an authenticated host's unbound control can.
 		return ErrInvalidInput
 	}
-	store, ok := runtime.store.(ExecutionQuarantineStore)
-	if !ok {
-		return ErrExecutionRequired
-	}
-	return store.RepairExecutionQuarantine(ctx, value)
+	return runtime.store.RepairExecutionQuarantine(ctx, value)
 }

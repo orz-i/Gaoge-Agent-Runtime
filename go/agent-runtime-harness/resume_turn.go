@@ -63,7 +63,7 @@ func (runner *Runner) resumeTurn(ctx context.Context, turnID string, expected *s
 		return Snapshot{}, pendingErr
 	}
 	if pending {
-		return runner.loadSnapshot(ctx, turn, nil)
+		return runner.resumeTurnError(ctx, turn, nil, ErrInteractionOutcomeUnknown)
 	}
 	session, err := loadVerifiedSession(ctx, runner.store, turn.SessionID)
 	if err != nil {
@@ -104,24 +104,13 @@ func (runner *Runner) resumeTurn(ctx context.Context, turnID string, expected *s
 	if err = validateRootRuntimeOwnership(invocation, runtimeSnapshot); err != nil {
 		return Snapshot{}, err
 	}
-	// Managed recovery is a separate source-bound continuation. Validate
-	// frozen admission first, but do not run ordinary restoration/preparation
-	// or terminal projection before native recovery admission or exact retirement repair.
 	if err = runner.requireFrozenAdmission(ctx, turn); err != nil {
 		return runner.resumeTurnError(ctx, turn, &runtimeSnapshot, err)
 	}
-	if err = runner.recoverReturnedChildDispatches(ctx, turn); err != nil {
+	if err = runner.projectChildRuns(ctx, turn); err != nil {
 		return runner.resumeTurnError(ctx, turn, &runtimeSnapshot, err)
 	}
-	if recovered, managed, recoveryErr := runner.recoverManagedInvocation(ctx, invocation); managed {
-		if recoveryErr != nil {
-			return runner.resumeTurnError(ctx, turn, &runtimeSnapshot, recoveryErr)
-		}
-		if recovered.Run.Status == kernel.RunStatusCancelled {
-			return runner.syncRuntimeSnapshotWithRetryAfterCancellation(ctx, turn, invocation, recovered)
-		}
-		return runner.syncRuntimeSnapshotWithRetry(ctx, turn, invocation, recovered)
-	}
+
 	status, err := runner.invocationRuntimeStatus(ctx, invocation, runtimeSnapshot)
 	if err != nil {
 		return runner.resumeTurnError(ctx, turn, &runtimeSnapshot, err)
@@ -132,15 +121,7 @@ func (runner *Runner) resumeTurn(ctx context.Context, turnID string, expected *s
 	// Approval or allowance control may already be committed while the Turn
 	// projection is stale. The Run and unresolved interactions own this gate.
 	if status != TurnRunning {
-		if !terminalRuntimeStatus(runtimeSnapshot.Run.Status) {
-			if _, err = runner.recoverOriginalPhysicalDispatch(ctx, invocation); err != nil {
-				return runner.resumeTurnError(ctx, turn, &runtimeSnapshot, err)
-			}
-		}
 		return runner.syncRuntimeSnapshotWithRetry(ctx, turn, invocation, runtimeSnapshot)
-	}
-	if err = runner.requireFrozenAdmission(ctx, turn); err != nil {
-		return runner.resumeTurnError(ctx, turn, &runtimeSnapshot, err)
 	}
 	if err = runner.refreshStandardRemoteChildren(ctx, turn); err != nil {
 		return runner.resumeTurnError(ctx, turn, &runtimeSnapshot, err)
@@ -154,31 +135,6 @@ func (runner *Runner) resumeTurn(ctx context.Context, turnID string, expected *s
 		}
 		if e != nil {
 			return runner.resumeTurnError(ctx, turn, &runtimeSnapshot, e)
-		}
-	}
-	if original := runner.standardDelegationReceiptOwner(); original != nil {
-		// Local and remote standard delegates both leave an original native
-		// Tool receipt obligation. The original Agent owns its retained
-		// physical grant, not the transport. Recover the exact terminal
-		// child receipt before issuing another Resume grant.
-		if scope, scopeErr := original.RootDeferredCleanupEligibility(ctx, runtimeSnapshot.Run.ID, runtimeSnapshot.Run.Revision); scopeErr == nil && scope.Valid() {
-			items, evidenceErr := runner.loadGlobalPhysicalEvidence(ctx, turn.ID)
-			if evidenceErr != nil {
-				return runner.resumeTurnError(ctx, turn, &runtimeSnapshot, evidenceErr)
-			}
-			if ActiveCancellationFence(items) {
-				return runner.resumeTurnError(ctx, turn, &runtimeSnapshot, ErrConflict)
-			}
-			repaired, receiptErr := original.ReconcileRootDeferredChildren(ctx, runtimeSnapshot.Run.ID, runtimeSnapshot.Run.Revision, scope)
-			if errors.Is(receiptErr, agent.ErrToolOutcomeUnknown) {
-				// The peer has not reached terminal evidence yet. No new
-				// physical execution is admitted just to poll a child.
-				return runner.loadSnapshot(ctx, turn, &repaired)
-			}
-			if receiptErr != nil {
-				return runner.resumeTurnError(ctx, turn, &repaired, receiptErr)
-			}
-			runtimeSnapshot = repaired
 		}
 	}
 	runCtx, err := runner.restoreInvocationContext(ctx, turn, invocation)

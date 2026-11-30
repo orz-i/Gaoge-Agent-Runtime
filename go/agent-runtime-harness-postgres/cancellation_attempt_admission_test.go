@@ -5,6 +5,7 @@ import (
 	"errors"
 	"sync"
 	"testing"
+	"time"
 
 	harness "github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-harness"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/agent"
@@ -17,20 +18,17 @@ type cancellationAdmissionCut struct {
 	once             sync.Once
 }
 
-func (s *cancellationAdmissionCut) AppendItem(ctx context.Context, item harness.Item) (harness.Item, bool, error) {
-	if item.ParentItemID == harness.CancellationFenceParentItemID {
-		s.once.Do(func() { close(s.entered); <-s.release })
-	}
-	return s.generationStore.AppendItem(ctx, item)
+// Pause the protective read after the caller selected the original Attempt.
+// The native Runtime is addressed by that immutable Run ID, not a Host
+// cancellation-intent append. A replacement must never inherit the stop.
+func (s *cancellationAdmissionCut) GetInvocation(ctx context.Context, id string) (harness.Invocation, error) {
+	s.once.Do(func() { close(s.entered); <-s.release })
+	return s.generationStore.GetInvocation(ctx, id)
 }
 
 func generationRunnerForStore(t *testing.T, store generationStore, rt *kernel.Runtime, native *agent.Runner) *harness.Runner {
 	t.Helper()
-	shared, err := harness.NewBudgetAuthority(harness.BudgetAuthorityDependencies{Store: store, Ledgers: store, Clock: generationClock{}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	r, err := harness.NewRunner(harness.Dependencies{Runtime: rt, Agent: native, Store: store, Budget: shared, Clock: generationClock{}})
+	r, err := harness.NewRunner(harness.Dependencies{Runtime: rt, Agent: native, Store: store, Clock: generationClock{}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -57,7 +55,14 @@ func TestCancellationAdmissionCompetesWithExactRetryAttempt(t *testing.T) {
 				_, cancelErr := stale.Cancel(t.Context(), first.Turn.ID, "old original stop")
 				result <- cancelErr
 			}()
-			<-cut.entered
+			select {
+			case <-cut.entered:
+			case early := <-result:
+				t.Fatalf("original selection cut not exercised: %v", early)
+			case <-time.After(5 * time.Second):
+				close(cut.release)
+				t.Fatal("original selection cut timed out")
+			}
 			next, retryErr := r.RetryInvocation(t.Context(), root.ID)
 			close(cut.release)
 			staleErr := <-result
@@ -65,7 +70,7 @@ func TestCancellationAdmissionCompetesWithExactRetryAttempt(t *testing.T) {
 				t.Fatalf("Attempt CAS arbitration: retry=%v status=%s staleCancel=%v", retryErr, next.Turn.Status, staleErr)
 			}
 			items, err := hs.ListItems(t.Context(), first.Turn.ID, 0, 500)
-			if err != nil || harness.ActiveCancellationFence(items) {
+			if err != nil || hasLegacyCancellationItem(items) {
 				t.Fatalf("stale intent escaped atomic owner check: %v", err)
 			}
 			if stopped, err := r.Cancel(t.Context(), first.Turn.ID, "current replacement stop"); err != nil || stopped.Turn.Status != harness.TurnCancelled {
@@ -119,7 +124,7 @@ func TestHistoricalChildControlsRejectBeforeIntentAdmission(t *testing.T) {
 					t.Fatalf("obsolete target was not rejected: %v", err)
 				}
 				after, err := hs.ListItems(t.Context(), first.Turn.ID, 0, 500)
-				if err != nil || len(after) != len(before) || harness.ActiveCancellationFence(after) {
+				if err != nil || len(after) != len(before) || hasLegacyCancellationItem(after) {
 					t.Fatalf("rejected historical control mutated current Turn: %v", err)
 				}
 				if _, err = r.Cancel(t.Context(), first.Turn.ID, "stop current replacement"); err != nil {
@@ -128,4 +133,13 @@ func TestHistoricalChildControlsRejectBeforeIntentAdmission(t *testing.T) {
 			})
 		}
 	}
+}
+
+func hasLegacyCancellationItem(items []harness.Item) bool {
+	for _, item := range items {
+		if item.ParentItemID == "harness.cancel.fence" || item.ParentItemID == "harness.cancel.effect" {
+			return true
+		}
+	}
+	return false
 }

@@ -10,8 +10,6 @@ import (
 	"gorm.io/gorm"
 )
 
-var _ kernel.ExecutionQuarantineStore = (*KernelStore)(nil)
-
 func validPGQuarantine(value kernel.ExecutionQuarantine) bool {
 	return value.RunID != "" && strings.TrimSpace(value.RunID) == value.RunID &&
 		value.Revision > 0 && value.Revision <= math.MaxInt64 &&
@@ -30,9 +28,6 @@ func (store *KernelStore) QuarantineExecution(ctx context.Context, value kernel.
 		current, err := lockKernelRun(tx, value.RunID)
 		if err != nil {
 			return err
-		}
-		if scopeErr := pgRejectOwnedPhysical(tx, value.RunID); scopeErr != nil {
-			return scopeErr
 		}
 		if current.Revision != value.Revision {
 			return kernel.ErrConflict

@@ -38,13 +38,15 @@ func TestSchedulerReconcileRetriesEarlierError(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for i := 1; i <= 3; i++ {
-		if err := scheduler.Reconcile(t.Context()); err == nil {
-			t.Fatal("expected error")
-		}
-		if failing.attempts != i {
-			t.Fatalf("tick %d attempts %d", i, failing.attempts)
-		}
+	// The first failure must not strand later pages; the next wrap retries it.
+	if err := scheduler.Reconcile(t.Context()); err == nil {
+		t.Fatal("expected first-page failure")
+	}
+	if err := scheduler.Reconcile(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := scheduler.Reconcile(t.Context()); err == nil || failing.attempts != 2 {
+		t.Fatalf("durable failed candidate not retried on wrap: attempts=%d err=%v", failing.attempts, err)
 	}
 	if relations.allCalls != 0 {
 		t.Fatal("legacy scan")

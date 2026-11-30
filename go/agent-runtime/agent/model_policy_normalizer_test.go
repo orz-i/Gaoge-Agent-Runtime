@@ -15,7 +15,7 @@ import (
 
 func TestHostPolicyNormalizationIsTypedAndNotRepeatedOnRestart(t *testing.T) {
 	base := memory.NewStore()
-	faults := &modelInvocationFaultStore{Store: base, eventType: "agent.model_invocation.pending", afterCommit: true}
+	faults := &modelInvocationFaultStore{Store: base, eventType: "agent.model_invocation.pending", afterCommit: true, blockReadback: true}
 	provider := &invocationRecordingModel{}
 	count := 0
 	runner, err := agent.NewRunner(agent.Dependencies{

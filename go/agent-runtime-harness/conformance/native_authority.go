@@ -10,6 +10,7 @@ import (
 
 	harness "github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-harness"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/budget"
+	runtimeconformance "github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/conformance"
 	runtimecontext "github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/context"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/model"
@@ -25,14 +26,112 @@ type NativeAuthorityFixture struct {
 	Reopen      func() (kernel.Store, harness.Store, runrelation.Store)
 }
 type nativeAuthorityKernelPorts interface {
-	noEntryKernelPorts
+	kernel.Store
 	budget.LedgerStore
 }
 
 func NativeAuthorityCutover(t *testing.T, factory func(*testing.T) NativeAuthorityFixture) {
 	t.Run("retry", func(t *testing.T) { nativeAuthorityRetrySelectionACK(t, factory) })
+	t.Run("negative-projection", func(t *testing.T) { nativeNegativeProjection(t, factory) })
 	t.Run("child", func(t *testing.T) { nativeAuthorityNamedChildTwoTools(t, factory) })
 	t.Run("child-enrollment", func(t *testing.T) { nativeChildEnrollment(t, factory) })
+}
+
+type negativeProjectionCut struct {
+	harness.Store
+	budget.LedgerStore
+	phase, runID string
+	armed        bool
+}
+
+func (s *negativeProjectionCut) UpdateInvocation(ctx context.Context, inv harness.Invocation, revision uint64) (harness.Invocation, error) {
+	if inv.Status == harness.InvocationCancelled {
+		s.runID = inv.ExecutionRefID
+		if s.armed && s.phase == "invocation-before" {
+			s.armed = false
+			return harness.Invocation{}, errRootRetryCancelAckLost
+		}
+	}
+	out, err := s.Store.UpdateInvocation(ctx, inv, revision)
+	if err == nil && inv.Status == harness.InvocationCancelled && s.armed && s.phase == "invocation-after" {
+		s.armed = false
+		return harness.Invocation{}, errRootRetryCancelAckLost
+	}
+	return out, err
+}
+
+func (s *negativeProjectionCut) UpdateTurn(ctx context.Context, turn harness.Turn, revision uint64) (harness.Turn, error) {
+	if turn.Status == harness.TurnCancelled && s.armed && s.phase == "turn-before" {
+		s.armed = false
+		return harness.Turn{}, errRootRetryCancelAckLost
+	}
+	out, err := s.Store.UpdateTurn(ctx, turn, revision)
+	if err == nil && turn.Status == harness.TurnCancelled && s.armed && s.phase == "turn-after" {
+		s.armed = false
+		return harness.Turn{}, errRootRetryCancelAckLost
+	}
+	return out, err
+}
+
+func nativeNegativeProjection(t *testing.T, factory func(*testing.T) NativeAuthorityFixture) {
+	for _, phase := range []string{"invocation-before", "invocation-after", "turn-before", "turn-after"} {
+		t.Run(phase, func(t *testing.T) {
+			ctx := t.Context()
+			f := factory(t)
+			runs := f.Kernel.(nativeAuthorityKernelPorts)
+			host := &negativeProjectionCut{Store: f.Host, LedgerStore: runs, phase: phase}
+			client := &nativeAuthorityModel{generate: func(model.Request) (model.Response, error) {
+				t.Fatal("negative creation decision dispatched a Model")
+				return model.Response{}, nil
+			}}
+			options := nativeAuthorityOptions(t, &nativeFirstCreateCut{nativeAuthorityKernelPorts: runs, cut: true}, host, client)
+			session, err := harness.OpenAgentSession(options)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err = session.Prompt(ctx, "projection", "original"); !errors.Is(err, errFirstCreateCut) {
+				t.Fatalf("Create cut: %v", err)
+			}
+			host.armed = true
+			if _, err = session.Cancel(ctx, "projection", "original stop"); !errors.Is(err, errRootRetryCancelAckLost) {
+				t.Fatalf("projection cut %s: %v", phase, err)
+			}
+			decision, err := runs.LoadCreationDecision(ctx, host.runID)
+			if err != nil || decision.Status != kernel.RunStatusCancelled || decision.Reason != "original stop" {
+				t.Fatalf("projection failure changed Runtime decision: %+v %v", decision, err)
+			}
+			if f.Reopen != nil {
+				k, h, _ := f.Reopen()
+				runs = k.(nativeAuthorityKernelPorts)
+				host.Store, host.LedgerStore = h, runs
+			}
+			options.Runtime, err = kernel.New(kernel.Dependencies{Store: runs})
+			if err != nil {
+				t.Fatal(err)
+			}
+			options.Session.Transcript = nil
+			session, err = harness.OpenAgentSession(options)
+			if err != nil {
+				t.Fatal(err)
+			}
+			out, err := session.Cancel(ctx, "projection", "must not replace original reason")
+			if err != nil || out.Turn.Status != harness.TurnCancelled || out.Turn.ErrorDetail != decision.Reason {
+				t.Fatalf("projection recovery: %+v %v", out.Turn, err)
+			}
+			root, ok := harness.TopLevelInvocation(out)
+			if !ok || root.ExecutionRefID != decision.RunID || root.Attempt != 1 || len(client.requests) != 0 {
+				t.Fatal("projection recovery replaced original execution selection")
+			}
+			if _, err = runs.Load(ctx, root.ExecutionRefID); !errors.Is(err, kernel.ErrNotFound) {
+				t.Fatalf("negative identity manufactured a Run: %v", err)
+			}
+			for _, item := range out.Items {
+				if harness.IsRetiredAuthorityItem(item) {
+					t.Fatal("native projection elected Host execution/cancellation authority")
+				}
+			}
+		})
+	}
 }
 
 func nativeAuthorityRetrySelectionACK(t *testing.T, factory func(*testing.T) NativeAuthorityFixture) {
@@ -41,7 +140,7 @@ func nativeAuthorityRetrySelectionACK(t *testing.T, factory func(*testing.T) Nat
 			ctx := t.Context()
 			f := factory(t)
 			runs, raw := f.Kernel.(nativeAuthorityKernelPorts), f.Host
-			host := &nativeRetryLostACKStore{Store: raw, LedgerStore: raw.(budget.LedgerStore), failOnce: true}
+			host := &nativeRetryLostACKStore{Store: raw, LedgerStore: runs, failOnce: true}
 			writes := 0
 			client := &nativeAuthorityModel{generate: func(r model.Request) (model.Response, error) {
 				return model.Response{ToolCalls: []tools.Call{{ID: "call", ToolKey: "write", Arguments: json.RawMessage("{}")}}}, nil
@@ -116,7 +215,7 @@ func nativeAuthorityRetrySelectionACK(t *testing.T, factory func(*testing.T) Nat
 			if f.Reopen != nil {
 				k, h, _ := f.Reopen()
 				runs, raw = k.(nativeAuthorityKernelPorts), h
-				host.Store, host.LedgerStore = raw, raw.(budget.LedgerStore)
+				host.Store, host.LedgerStore = raw, runs
 				options.Runtime, e = kernel.New(kernel.Dependencies{Store: runs})
 				if e != nil {
 					t.Fatal(e)
@@ -153,13 +252,8 @@ func nativeAuthorityRetrySelectionACK(t *testing.T, factory func(*testing.T) Nat
 			if !ok || next.Attempt != want || e != nil || !l.RootRetries[next.ExecutionRefID].Active || l.RunCancelled(next.ExecutionRefID) || l.View("").Usage.LLMCalls != wantCalls || writes != 0 || len(client.requests) != wantCalls {
 				t.Fatalf("unexpected retry identity or effects: %+v ledger=%+v err=%v calls=%d", next, l, e, len(client.requests))
 			}
-			observed, e := raw.(budget.LedgerStore).LoadBudget(ctx, first.Turn.ID)
-			if f.SharedTable {
-				if e != nil || !reflect.DeepEqual(l, observed) {
-					t.Fatalf("different SQL accounting row: %v", e)
-				}
-			} else if !errors.Is(e, budget.ErrLedgerNotFound) {
-				t.Fatalf("Host still has execution ledger: %v", e)
+			if _, persists := raw.(budget.LedgerStore); persists {
+				t.Fatal("Host still exposes execution accounting persistence")
 			}
 		})
 	}
@@ -218,14 +312,14 @@ func nativeAuthorityNamedChildTwoTools(t *testing.T, factory func(*testing.T) Na
 				t.Fatalf("missing approval: %v %+v", e, pending.Subtasks)
 			}
 			task := pending.Subtasks[0]
-			// Bypassing the Runner must not recreate the retired Host election.
+			// Direct Store access must reject the retired Host election origins.
 			childInvocation, e := host.GetInvocationByExecutionRefID(ctx, task.RunID)
 			if e != nil {
 				t.Fatal(e)
 			}
 			for _, phase := range []string{"handoff-start", "resolve-subtask-approval"} {
 				payload, _ := json.Marshal(map[string]string{"phase": phase, "physicalRunID": task.RunID})
-				_, _, e = host.AppendItem(ctx, harness.Item{ID: "forbidden-native-child-" + phase, TurnID: pending.Turn.ID, InvocationID: childInvocation.ID, RunID: task.RunID, Kind: harness.ItemDiagnostic, Status: harness.ItemStarted, ParentItemID: harness.ExecutionDispatchParentItemID, Payload: payload, CreatedAt: time.Now().UTC(), UpdatedAt: time.Now().UTC()})
+				_, _, e = host.AppendItem(ctx, harness.Item{ID: "forbidden-native-child-" + phase, TurnID: pending.Turn.ID, InvocationID: childInvocation.ID, RunID: task.RunID, Kind: harness.ItemDiagnostic, Status: harness.ItemStarted, ParentItemID: "harness.execution.dispatch", Payload: payload, CreatedAt: time.Now().UTC(), UpdatedAt: time.Now().UTC()})
 				if !errors.Is(e, harness.ErrConflict) {
 					t.Fatalf("native child admitted Host %s grant: %v", phase, e)
 				}
@@ -281,11 +375,11 @@ func nativeAuthorityNamedChildTwoTools(t *testing.T, factory func(*testing.T) Na
 				// cancellation boundary without injecting a second actual Tool call.
 				c := budget.Coordinator{Store: runs}
 				// A held obligation consumes one additional slot.
-				q := budget.Reservation{ID: "tool:" + task.RunID + ":held", RunID: task.RunID, RequestHash: "held", Requested: budget.Usage{ToolCalls: 1}}
+				q := budget.Reservation{ID: budget.ToolReservationID(task.RunID, "held"), RunID: task.RunID, RequestHash: "held", Requested: budget.Usage{ToolCalls: 1}}
 				if _, e = c.Reserve(ctx, pending.Turn.ID, q, true); e != nil {
 					t.Fatal(e)
 				}
-				if _, e = c.DispatchTool(ctx, pending.Turn.ID, q); e != nil {
+				if e = runtimeconformance.DispatchToolFixture(ctx, c, pending.Turn.ID, q); e != nil {
 					t.Fatal(e)
 				}
 				before, e := runs.LoadBudget(ctx, pending.Turn.ID)
@@ -304,8 +398,13 @@ func nativeAuthorityNamedChildTwoTools(t *testing.T, factory func(*testing.T) Na
 					t.Fatalf("refused cancel mutated Run: %v", e)
 				}
 				items, e := host.ListItems(ctx, pending.Turn.ID, 0, 1000)
-				if e != nil || harness.ActiveCancellationFence(items) {
-					t.Fatalf("refused cancel left product fence: %v", e)
+				if e != nil {
+					t.Fatal(e)
+				}
+				for _, item := range items {
+					if harness.IsRetiredAuthorityItem(item) {
+						t.Fatalf("refused cancel left retired authority Item: %s", item.ID)
+					}
 				}
 				// Resolve the fixture's held obligation before approving the
 				// same pending write. The refused cancellation must not block it.
@@ -337,7 +436,7 @@ func nativeAuthorityNamedChildTwoTools(t *testing.T, factory func(*testing.T) Na
 					t.Fatal(e)
 				}
 				decisions, e := options.Runtime.NativeApprovalDecisions(ctx, source)
-				want := kernel.ManagedApprovalDecision{CheckpointID: task.Approval.CheckpointID, Decision: "approve", Comment: comment}
+				want := kernel.ApprovalDecision{CheckpointID: task.Approval.CheckpointID, Decision: "approve", Comment: comment}
 				if e != nil || len(decisions) == 0 || decisions[len(decisions)-1] != want {
 					t.Fatalf("native original decision not retained: %v %+v", e, decisions)
 				}
@@ -354,7 +453,7 @@ func nativeAuthorityNamedChildTwoTools(t *testing.T, factory func(*testing.T) Na
 							count++
 						}
 					}
-					if i.RunID == task.RunID && i.ParentItemID == harness.ExecutionDispatchParentItemID {
+					if i.RunID == task.RunID && harness.IsRetiredAuthorityItem(i) {
 						t.Fatal("qualified native child used Host dispatch")
 					}
 				}
@@ -372,6 +471,9 @@ func nativeAuthorityNamedChildTwoTools(t *testing.T, factory func(*testing.T) Na
 				t.Fatalf("target invocation projection: %v %+v", e, childOwner)
 			}
 			finished, e := session.Resume(ctx, "two")
+			if e == nil && finished.Turn.Status == harness.TurnRunning {
+				finished, e = session.Resume(ctx, "two")
+			}
 			if e != nil || finished.Turn.Status != harness.TurnCompleted || reads != 1 || writes != wantWrites {
 				t.Fatalf("supervisor continuation: %v %s reads=%d writes=%d", e, finished.Turn.Status, reads, writes)
 			}
@@ -455,13 +557,13 @@ type nativeRetryLostACKStore struct {
 	cancelAckOnce bool
 }
 
-func (s *nativeRetryLostACKStore) SettleUncreatedRoot(ctx context.Context, inv harness.Invocation, turn harness.Turn) (harness.Invocation, harness.Turn, error) {
-	updated, terminal, err := s.Store.SettleUncreatedRoot(ctx, inv, turn)
-	if err == nil && s.cancelAckOnce {
+func (s *nativeRetryLostACKStore) UpdateTurn(ctx context.Context, turn harness.Turn, revision uint64) (harness.Turn, error) {
+	updated, err := s.Store.UpdateTurn(ctx, turn, revision)
+	if err == nil && turn.Status == harness.TurnCancelled && s.cancelAckOnce {
 		s.cancelAckOnce = false
-		return harness.Invocation{}, harness.Turn{}, errRootRetryCancelAckLost
+		return harness.Turn{}, errRootRetryCancelAckLost
 	}
-	return updated, terminal, err
+	return updated, err
 }
 
 func (s *nativeRetryLostACKStore) RetryInvocation(
@@ -478,12 +580,12 @@ func (s *nativeRetryLostACKStore) RetryInvocation(
 type nativeChildReturnInterrupted struct{}
 type nativeChildReturnCut struct{ nativeAuthorityKernelPorts }
 
-func (s *nativeChildReturnCut) RecordOwnedPhysicalCallbackReturn(ctx context.Context, g kernel.ChildExecutionGrant, rev uint64, o kernel.OwnedPhysicalCallbackOutcome, p kernel.OwnedPhysicalCallbackReturn) error {
-	err := s.nativeAuthorityKernelPorts.RecordOwnedPhysicalCallbackReturn(ctx, g, rev, o, p)
-	if err == nil && g.AdmissionOperation == "approval" && o.HostCompleted {
+func (s *nativeChildReturnCut) Commit(ctx context.Context, id string, rev uint64, m kernel.StoreMutation, a kernel.CommitAuthority) (kernel.Snapshot, bool, error) {
+	out, revoked, err := s.nativeAuthorityKernelPorts.Commit(ctx, id, rev, m, a)
+	if err == nil && out.Run.LogicalParentRunID != "" && out.Run.Status == kernel.RunStatusWaitingInput {
 		panic(nativeChildReturnInterrupted{})
 	}
-	return err
+	return out, revoked, err
 }
 func interruptNativeChildReturn(t *testing.T, f func()) {
 	t.Helper()

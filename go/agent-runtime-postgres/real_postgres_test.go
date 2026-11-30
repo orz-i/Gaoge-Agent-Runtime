@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"net/url"
 	"os"
 	"strings"
 	"sync"
@@ -17,7 +16,6 @@ import (
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
-	"gorm.io/gorm/logger"
 )
 
 func TestRealPostgresKernelStoreLoadIndependentOfLargeHistory(t *testing.T) {
@@ -111,7 +109,7 @@ func TestRealPostgresKernelStoreConformanceAndRestart(t *testing.T) {
 	}
 	runID := "run_restart_" + strings.ReplaceAll(uuid.NewString(), "-", "")
 	created, err := firstRuntime.Create(t.Context(), kernel.CreateRequest{
-		ID: runID, Kind: kernel.RunKind("agent"),
+		ID: runID, Kind: "test",
 		Actor:  kernel.ActorRef{TenantID: "tenant", ActorID: "actor"},
 		Thread: kernel.ThreadRef{Kind: "conversation", ID: "thread"},
 		Goal:   "verify restart", State: json.RawMessage(`{"step":1}`),
@@ -217,48 +215,6 @@ func TestRealPostgresKernelStoreConformanceAndRestart(t *testing.T) {
 		transitions[0].Transition.Revision != completed.Run.Revision {
 		t.Fatalf("repeat migration lost terminal outbox: %#v, err=%v", transitions, err)
 	}
-}
-
-func openIsolatedRealPostgres(tb testing.TB, dsn string) (*gorm.DB, string) {
-	tb.Helper()
-	parsed, err := url.Parse(dsn)
-	if err != nil || parsed.Scheme == "" {
-		tb.Fatalf("TEST_POSTGRES_DSN must be a PostgreSQL URL: %v", err)
-	}
-	admin, err := gorm.Open(postgres.Open(dsn), realPostgresTestConfig())
-	if err != nil {
-		tb.Fatalf("open real PostgreSQL admin connection: %v", err)
-	}
-	schema := "agent_runtime_" + strings.ReplaceAll(uuid.NewString(), "-", "")
-	if err = admin.Exec(`CREATE SCHEMA "` + schema + `"`).Error; err != nil {
-		tb.Fatalf("create isolated PostgreSQL schema: %v", err)
-	}
-	query := parsed.Query()
-	query.Set("search_path", schema)
-	parsed.RawQuery = query.Encode()
-	isolatedDSN := parsed.String()
-	db, err := gorm.Open(postgres.Open(isolatedDSN), realPostgresTestConfig())
-	if err != nil {
-		tb.Fatalf("open isolated PostgreSQL schema: %v", err)
-	}
-	sqlDB, err := db.DB()
-	if err != nil {
-		tb.Fatal(err)
-	}
-	adminSQLDB, err := admin.DB()
-	if err != nil {
-		tb.Fatal(err)
-	}
-	tb.Cleanup(func() {
-		_ = sqlDB.Close()
-		_ = admin.Exec(`DROP SCHEMA IF EXISTS "` + schema + `" CASCADE`).Error
-		_ = adminSQLDB.Close()
-	})
-	return db, isolatedDSN
-}
-
-func realPostgresTestConfig() *gorm.Config {
-	return &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)}
 }
 
 func kernelTestNow() time.Time {

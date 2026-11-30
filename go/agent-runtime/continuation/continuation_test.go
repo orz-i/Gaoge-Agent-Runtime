@@ -8,11 +8,11 @@ import (
 	"testing"
 	"time"
 
-	continuationadapter "github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/adapters/continuation"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/agent"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/continuation"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/memory"
+	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/model"
 	queuecore "github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/queue"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/runrelation"
 )
@@ -30,8 +30,8 @@ func TestSchedulerEnqueuesOneOwningParentContinuation(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fixture := newSchedulerFixture(t)
-			parent := createRun(t, fixture.runtime, "parent", agent.RunKind)
-			child := createRun(t, fixture.runtime, "child", agent.RunKind)
+			parent := createRun(t, fixture.runtime, "parent", "fixture")
+			child := createRun(t, fixture.runtime, "child", "fixture")
 			ensureRelation(t, fixture.relations, runrelation.Draft{ParentRunID: parent.Run.ID, ChildRunID: child.Run.ID, Kind: tc.kind, OwnerNodeID: tc.owner})
 			completed := completeRun(t, fixture.runtime, child)
 			for range 2 {
@@ -52,23 +52,6 @@ func TestDispatcherRejectsDuplicateResumerRegistration(t *testing.T) {
 	_, err := continuation.NewDispatcher(runtime, continuation.RegisterResumer(kernel.RunKind("echo"), resumer), continuation.RegisterResumer(kernel.RunKind("echo"), resumer))
 	if !errors.Is(err, continuation.ErrInvalidInput) {
 		t.Fatalf("duplicate resumer error = %v", err)
-	}
-}
-func TestSchedulerRejectsDuplicateTriggerRegistration(t *testing.T) {
-	t.Parallel()
-	store := memory.NewStore()
-	runtime := newRuntimeWithStore(t, store)
-	relations, err := runrelation.New(memory.NewRunRelationStore(), fixedClock{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	delivery := queuecore.NewMemory(queuecore.Dependencies{Clock: fixedClock{}})
-	resolver := func(kernel.EventDraft) (continuation.Trigger, bool) {
-		return continuation.TriggerSegmentYielded, true
-	}
-	_, err = continuation.NewScheduler(continuation.SchedulerDependencies{Outbox: store, Queue: delivery, Relations: relations, Runs: runtime, Clock: fixedClock{}, ProjectorID: "duplicate-trigger-test"}, continuation.RegisterTriggers(kernel.RunKind("echo"), resolver), continuation.RegisterTriggers(kernel.RunKind("echo"), resolver))
-	if !errors.Is(err, continuation.ErrInvalidInput) {
-		t.Fatalf("duplicate trigger error = %v", err)
 	}
 }
 func assertParentPayload(t *testing.T, job queuecore.Job, parent kernel.Snapshot, child kernel.Snapshot) {
@@ -101,13 +84,74 @@ func TestSchedulerProjectsUnknownWakeupAsGenericRunReady(t *testing.T) {
 		t.Fatalf("generic wakeup payload = %#v", payload)
 	}
 }
+func TestSchedulerCoalescesBusinessPhaseWakeupsByRevisionAndGeneration(t *testing.T) {
+	fixture := newSchedulerFixture(t)
+	run := createRun(t, fixture.runtime, "one-native-wakeup", "fixture")
+	early := fixedClock{}.Now().Add(time.Minute)
+	late := early.Add(time.Minute)
+	committed, err := fixture.runtime.Apply(t.Context(), run.Run.ID, run.Run.Revision, kernel.Mutation{
+		Status: kernel.RunStatusRunning, State: json.RawMessage(`{}`), Events: []kernel.EventDraft{
+			{Type: "agent.model_invocation.completed", Wakeup: true, WakeupAt: &late},
+			{Type: "interaction.resolved", Wakeup: true, WakeupAt: &early},
+			{Type: "agent.tool_wait_deadline", Wakeup: true, WakeupAt: &late, WakeupGeneration: 7},
+			{Type: "agent.external_result_ready", Wakeup: true, WakeupAt: &early, WakeupGeneration: 7},
+			{Type: "agent.other_wait", Wakeup: true, WakeupAt: &late, WakeupGeneration: 8},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err = fixture.scheduler.Project(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	jobs := queuedJobs(t, fixture.delivery, 3)
+	seen := map[uint64]bool{}
+	for _, job := range jobs {
+		var payload continuation.Payload
+		if err = json.Unmarshal(job.Payload, &payload); err != nil {
+			t.Fatal(err)
+		}
+		if seen[payload.WaitGeneration] || payload.RunID != run.Run.ID || payload.ExpectedRevision != committed.Run.Revision || payload.SourceRevision != committed.Run.Revision || payload.SourceRunID != run.Run.ID {
+			t.Fatalf("duplicate or foreign wakeup: %+v", payload)
+		}
+		seen[payload.WaitGeneration] = true
+		want := early
+		if payload.WaitGeneration == 8 {
+			want = late
+		}
+		if !job.AvailableAt.Equal(want) {
+			t.Fatalf("wrong due time: %s want %s", job.AvailableAt, want)
+		}
+		if (payload.WaitGeneration == 0 && payload.Trigger != continuation.TriggerRunReady) || (payload.WaitGeneration != 0 && payload.Trigger != continuation.TriggerToolWait) {
+			t.Fatalf("phase leaked into wakeup: %+v", payload)
+		}
+	}
+	for _, gen := range []uint64{0, 7, 8} {
+		if !seen[gen] {
+			t.Fatalf("missing generation %d", gen)
+		}
+	}
+}
+
 func TestDispatcherSkipsPausedBudgetUntilExplicitGrantWakeup(t *testing.T) {
 	t.Parallel()
 	runtime := newRuntime(t)
-	initial := createRun(t, runtime, "pause-then-grant", agent.RunKind)
-	paused, err := runtime.Apply(t.Context(), initial.Run.ID, initial.Run.Revision, kernel.Mutation{Status: kernel.RunStatusPausedBudget, State: json.RawMessage(`{"allowance":1}`), ErrorCode: "agent.model_allowance_exhausted", Events: []kernel.EventDraft{{Type: "agent.budget_paused"}}})
+	provider := &allowanceFixtureModel{}
+	loop, err := agent.NewRunner(agent.Dependencies{Runtime: runtime, Model: provider})
 	if err != nil {
 		t.Fatal(err)
+	}
+	paused, err := loop.StartRun(t.Context(), agent.StartRequest{
+		ID: "pause-then-grant", Goal: "finish in a second activation", Actor: kernel.ActorRef{TenantID: "t", ActorID: "a"},
+		Thread: kernel.ThreadRef{Kind: "test", ID: "allowance"}, CallAllowance: &agent.CallAllowance{LLMCalls: 1},
+	})
+	if err == nil && paused.Run.Status == kernel.RunStatusRunning {
+		paused, err = loop.Resume(t.Context(), paused.Run.ID, paused.Run.Revision)
+	}
+	if err != nil || paused.Run.Status != kernel.RunStatusPausedBudget || provider.calls != 1 {
+		t.Fatalf("Agent did not pause after one physical call: %+v %v calls=%d", paused.Run, err, provider.calls)
 	}
 	resumer := &recordingResumer{snapshot: paused}
 	dispatcher, err := continuation.NewDispatcher(runtime, continuation.RegisterResumer(agent.RunKind, resumer))
@@ -118,9 +162,9 @@ func TestDispatcherSkipsPausedBudgetUntilExplicitGrantWakeup(t *testing.T) {
 	if err = dispatcher.Dispatch(t.Context(), payload); err != nil || resumer.calls != 0 {
 		t.Fatalf("paused Run wakeup improperly dispatched: %d %v", resumer.calls, err)
 	}
-	renewed, err := runtime.Apply(t.Context(), paused.Run.ID, paused.Run.Revision, kernel.Mutation{Status: kernel.RunStatusRunning, State: json.RawMessage(`{"allowance":2}`), Events: []kernel.EventDraft{{Type: "agent.allowance_granted", Wakeup: true}}})
-	if err != nil {
-		t.Fatal(err)
+	renewed, err := loop.GrantCallAllowance(t.Context(), paused.Run.ID, paused.Run.Revision, agent.CallAllowance{LLMCalls: 1})
+	if err != nil || provider.calls != 1 {
+		t.Fatalf("allowance did not commit independently of dispatch: %v calls=%d", err, provider.calls)
 	}
 	payload.ExpectedRevision = renewed.Run.Revision
 	payload.SourceRevision = renewed.Run.Revision
@@ -132,6 +176,14 @@ func TestDispatcherSkipsPausedBudgetUntilExplicitGrantWakeup(t *testing.T) {
 		t.Fatalf("stale pause lost its unverified recovery fact or replayed: %d %v", resumer.calls, err)
 	}
 }
+
+type allowanceFixtureModel struct{ calls int }
+
+func (m *allowanceFixtureModel) Generate(context.Context, model.Request) (model.Response, error) {
+	m.calls++
+	return model.Response{Content: "first result", Continue: true}, nil
+}
+
 func TestWorkerClaimsDispatchesAndAcknowledges(t *testing.T) {
 	t.Parallel()
 	fixture := newWorkerFixture(t)
@@ -192,7 +244,7 @@ func newSchedulerFixture(t *testing.T) schedulerFixture {
 		t.Fatal(err)
 	}
 	delivery := queuecore.NewMemory(queuecore.Dependencies{Clock: fixedClock{}})
-	scheduler, err := continuation.NewScheduler(continuation.SchedulerDependencies{Outbox: store, Queue: delivery, Relations: relations, Runs: runtime, Clock: fixedClock{}, ProjectorID: "scheduler-test"}, continuationadapter.Triggers()...)
+	scheduler, err := continuation.NewScheduler(continuation.SchedulerDependencies{Outbox: store, Queue: delivery, Relations: relations, Runs: runtime, Clock: fixedClock{}, ProjectorID: "scheduler-test"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -237,7 +289,7 @@ func newWorkerFixture(t *testing.T) workerFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	payload := continuation.Payload{SchemaVersion: continuation.SchemaVersion, RunID: "run-1", ExpectedRevision: 3, Trigger: continuation.TriggerWaitResolved, SourceRunID: "run-1", SourceRevision: 3}
+	payload := continuation.Payload{SchemaVersion: continuation.SchemaVersion, RunID: "run-1", ExpectedRevision: 3, Trigger: continuation.TriggerRunReady, SourceRunID: "run-1", SourceRevision: 3}
 	encoded, err := json.Marshal(payload)
 	if err != nil {
 		t.Fatal(err)

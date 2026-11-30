@@ -30,7 +30,7 @@ func TestPendingToolBatchRejectsCatalogReplacementAcrossRestart(t *testing.T) {
 	} {
 		t.Run(change.name, func(t *testing.T) {
 			base := memory.NewStore()
-			fault := &modelInvocationFaultStore{Store: base, eventType: "tool.batch_requested", afterCommit: true}
+			fault := &modelInvocationFaultStore{Store: base, eventType: "tool.batch_requested", afterCommit: true, blockReadback: true}
 			provider := &autonomousContinuationModel{}
 			executions := 0
 			original := autonomousContinuationRegistry(t, &executions)
@@ -113,7 +113,7 @@ func TestPendingToolCatalogRechecksAfterApprovalPolicy(t *testing.T) {
 func TestPendingToolCatalogMissingProofRejectsEveryCeiling(t *testing.T) {
 	for _, ceiling := range []int64{0, 128} {
 		base := memory.NewStore()
-		fault := &modelInvocationFaultStore{Store: base, eventType: "tool.batch_requested", afterCommit: true}
+		fault := &modelInvocationFaultStore{Store: base, eventType: "tool.batch_requested", afterCommit: true, blockReadback: true}
 		executions := 0
 		runner := newAutonomousAgentRunner(t, fault, &autonomousContinuationModel{}, autonomousContinuationRegistry(t, &executions))
 		request := startRequest("pending-missing-catalog", "pending-missing-request", "publish", "test.autonomous")

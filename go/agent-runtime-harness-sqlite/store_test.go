@@ -9,34 +9,10 @@ import (
 	"time"
 
 	harness "github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-harness"
-	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-harness/conformance"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/budget"
 	runtimecontext "github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/context"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/model"
 )
-
-func TestDispatchAndHandoffConformance(t *testing.T) {
-	t.Run("original-return", func(t *testing.T) {
-		_, host := newHost(t)
-		conformance.DispatchSettlement(t, host, "durable-sqlite")
-	})
-	for name, scenario := range map[string]conformance.RemoteCancellationCase{
-		"child":           {MemberRevision: true},
-		"remote-shadow":   {Shadow: true, CancelRoot: true},
-		"local-collision": {LocalCollision: true},
-	} {
-		t.Run(name, func(t *testing.T) {
-			path, host := newHost(t)
-			conformance.RemoteHandoffCancellation(t, host, scenario, func() harness.Store {
-				if err := host.Close(); err != nil {
-					t.Fatal(err)
-				}
-				host = reopenHost(t, path)
-				return host
-			})
-		})
-	}
-}
 
 func TestContextCheckpointAndArtifactsReopenAtomically(t *testing.T) {
 	path, host := newHost(t)
@@ -97,15 +73,9 @@ func TestContextCheckpointAndArtifactsReopenAtomically(t *testing.T) {
 }
 
 func TestBudgetReplaysOriginalSettlementAfterReopen(t *testing.T) {
-	path, host := newHost(t)
+	path, host := newBudgetKernel(t, budget.Limits{MaxLLMCalls: 1, MaxTotalTokens: 10})
 	ctx := t.Context()
 	c := budget.Coordinator{Store: host}
-	if _, err := c.Ensure(ctx, "turn", budget.Limits{MaxLLMCalls: 1, MaxTotalTokens: 10}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := c.RegisterRun(ctx, "turn", "run", budget.RunBudget{}); err != nil {
-		t.Fatal(err)
-	}
 	usage := budget.Usage{LLMCalls: 1, InputTokens: 3, OutputTokens: 2, TotalTokens: 5}
 	r := budget.Reservation{ID: "charge", RunID: "run", RequestHash: "original", Requested: usage}
 	if _, err := c.Reserve(ctx, "turn", r, true); err != nil {
@@ -117,7 +87,7 @@ func TestBudgetReplaysOriginalSettlementAfterReopen(t *testing.T) {
 	if err := host.Close(); err != nil {
 		t.Fatal(err)
 	}
-	host = reopenHost(t, path)
+	host = reopenBudgetKernel(t, path)
 	c.Store = host
 	if _, err := c.Release(ctx, "turn", r.ID); !errors.Is(err, budget.ErrLedgerConflict) {
 		t.Fatalf("released dispatched call: %v", err)
@@ -129,7 +99,7 @@ func TestBudgetReplaysOriginalSettlementAfterReopen(t *testing.T) {
 	if err := host.Close(); err != nil {
 		t.Fatal(err)
 	}
-	host = reopenHost(t, path)
+	host = reopenBudgetKernel(t, path)
 	c.Store = host
 	if _, err := c.Settle(ctx, "turn", r.ID, usage, receipt); err != nil {
 		t.Fatalf("identical receipt: %v", err)

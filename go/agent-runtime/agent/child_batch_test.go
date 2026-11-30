@@ -103,11 +103,8 @@ func TestChildBatchStartsAllChildrenBeforeWaitingAndSurvivesRestart(t *testing.T
 			t.Fatalf("read-only child outcome verification failed: call=%s err=%v", view.PendingTool.CallID, err)
 		}
 		current, err = runner.Resume(t.Context(), verified.Run.ID, verified.Run.Revision)
-		if count < 2 && !errors.Is(err, agent.ErrToolOutcomeUnknown) {
-			t.Fatalf("deferred child resumed without verified receipt: iteration=%d err=%v", count, err)
-		}
-		if count == 2 && err != nil {
-			t.Fatalf("all verified children could not complete: %v", err)
+		if err != nil || (count < 2 && current.Run.Status != kernel.RunStatusRunning) {
+			t.Fatalf("verified child could not advance the native frontier: iteration=%d status=%s err=%v", count, current.Run.Status, err)
 		}
 	}
 	completed := current

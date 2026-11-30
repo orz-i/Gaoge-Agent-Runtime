@@ -84,7 +84,7 @@ func TestRealPostgresExecutionQuarantineRacesWithCommit(t *testing.T) {
 		t.Fatal(err)
 	}
 	created, err := rt.Create(t.Context(), kernel.CreateRequest{
-		ExecutionRequired: true, ID: "raced-quarantine", Kind: "agent",
+		ExecutionRequired: true, ID: "raced-quarantine", Kind: "test",
 		Actor:  kernel.ActorRef{TenantID: "t", ActorID: "a"},
 		Thread: kernel.ThreadRef{Kind: "conversation", ID: "thread"},
 		Goal:   "atomic race", State: json.RawMessage(`{}`),

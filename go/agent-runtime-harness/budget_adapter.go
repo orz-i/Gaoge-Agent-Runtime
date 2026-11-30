@@ -5,14 +5,13 @@ import (
 
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/agent"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/budget"
-	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/model"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/plugin"
 )
 
 // Adapter composes one native, trusted execution/settlement path around this
-// Host-owned BudgetAuthority. Host code installs the same native adapter in
-// each selected Run/Model/Tool middleware slot; the authority cannot dispatch.
+// Host-owned BudgetAuthority. Host code selects it through BoundedBudget;
+// the Runner owns the fixed Run/Model/Tool stages and the authority cannot dispatch.
 func (authority *BudgetAuthority) Adapter() (*agent.BoundedBudgetAdapter, error) {
 	if authority == nil {
 		return nil, ErrInvalidRequest
@@ -29,14 +28,6 @@ type boundedBudgetPorts struct{ authority *BudgetAuthority }
 
 // Managed continuation uses the original Host selection and the native
 // Runtime accounting store, never a Host-owned accounting history.
-func (p boundedBudgetPorts) ContextSummaryRecoveryHost() kernel.ManagedRecoveryHostStore {
-	d := p.authority.dependencies
-	host, ok := d.Store.(kernel.ManagedRecoveryHostStore)
-	if !ok || d.Runtime == nil || !d.Runtime.UsesLedgerStore(d.Ledgers) {
-		return nil
-	}
-	return host
-}
 
 func (p boundedBudgetPorts) ResolveScope(ctx context.Context, runID string) (agent.BoundedBudgetScope, error) {
 	return p.authority.resolveScope(ctx, runID)

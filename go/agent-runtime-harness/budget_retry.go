@@ -2,69 +2,14 @@ package harness
 
 import (
 	"context"
-
-	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/budget"
 )
 
-// retryBudgetAdmission is private to the original Harness Runner. SQL and
-// Memory Stores may read its exact binding, but ordinary Store callers
-// cannot mint it from public Invocation fields or an existing ledger row.
-type retryBudgetAdmission struct {
-	turnID, invocationID, previousRunID, nextRunID string
-	attempt                                        int
-	native                                         bool
-}
-type retryBudgetAdmissionKey struct{}
-
-// WithAtomicRetryBudget binds the original Store transaction to the same
-// Turn budget ledger. A foreign LedgerStore cannot be atomically committed:
-// reject before mutating Invocation, rather than attempting a two-store saga.
-func (runner *Runner) withAtomicRetryBudget(ctx context.Context, turn Turn, original Invocation, nextRunID string) (context.Context, error) {
-	l, err := runner.frozenTurnBudget(ctx, turn)
-	if err != nil || l == nil {
-		return ctx, err
+func (runner *Runner) selectedRetryPredecessor(ctx context.Context, inv Invocation) (string, error) {
+	if inv.Attempt <= 1 {
+		return "", nil
 	}
-	if runner.nativeBudget() {
-		// The Host selects an Attempt; preflight the existing native ledger
-		// without independently advancing its execution generation.
-		if _, err = budget.PlanRootRetry(*l, original.ID, original.ExecutionRefID, nextRunID, original.Attempt+1); err != nil {
-			return ctx, err
-		}
-	} else {
-		authoritative, ok := runner.store.(budget.LedgerStore)
-		if !ok || authoritative != runner.budgets.dependencies.Ledgers {
-			return ctx, ErrConflict
-		}
-	}
-	return context.WithValue(ctx, retryBudgetAdmissionKey{}, retryBudgetAdmission{
-		turnID: turn.ID, invocationID: original.ID,
-		previousRunID: original.ExecutionRefID, nextRunID: nextRunID,
-		attempt: original.Attempt + 1, native: runner.nativeBudget(),
-	}), nil
-}
-
-// AtomicRetryBudgetForStore returns true only for the exact original
-// Invocation/Attempt selected by the Harness Runner before its physical
-// terminal witness. Both Store implementations recheck the original Turn's
-// immutable budget requirement and durable ledger under the same Turn lock:
-// a direct Store.RetryInvocation must not skip the accounting transaction.
-func AtomicRetryBudgetForStore(ctx context.Context, original Invocation, nextRunID string, budgetRequired bool) (bool, error) {
-	value, exists := ctx.Value(retryBudgetAdmissionKey{}).(retryBudgetAdmission)
-	if !exists {
-		if budgetRequired {
-			return false, ErrConflict
-		}
-		return false, nil
-	}
-	if !budgetRequired {
-		return false, ErrConflict
-	}
-	if value.turnID != original.TurnID || value.invocationID != original.ID ||
-		value.previousRunID != original.ExecutionRefID || value.nextRunID != nextRunID ||
-		value.attempt != original.Attempt+1 || original.Attempt < 1 || original.ParentItemID != "" {
-		return false, ErrConflict
-	}
-	return !value.native, nil
+	selection, err := nativeRetrySelection(ctx, runner.store, inv)
+	return selection.Previous.ExecutionRefID, err
 }
 
 // nativeRetrySelection returns the original Store-owned Host selection.

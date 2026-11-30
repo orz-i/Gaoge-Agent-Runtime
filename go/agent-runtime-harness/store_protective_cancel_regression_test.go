@@ -1,48 +1,19 @@
 package harness_test
 
 import (
-	"context"
-	"encoding/json"
 	"errors"
 	"testing"
 
 	harness "github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-harness"
-	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/agent"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
 )
 
-type protectiveCancelReadFaultStore struct {
-	harness.Store
-	failMode string
-}
-
-func (s *protectiveCancelReadFaultStore) GetConfigSnapshot(ctx context.Context, id string) (harness.ConfigSnapshot, error) {
-	if s.failMode == "config" {
-		return harness.ConfigSnapshot{}, harness.ErrNotFound
-	}
-	return s.Store.GetConfigSnapshot(ctx, id)
-}
-func (s *protectiveCancelReadFaultStore) GetSession(ctx context.Context, id string) (harness.Session, error) {
-	if s.failMode == "session" {
-		return harness.Session{}, harness.ErrNotFound
-	}
-	return s.Store.GetSession(ctx, id)
-}
-
-type protectiveCancelAgentStarter struct {
-	unusedFeatureAgent
-	rt *kernel.Runtime
-}
-
-func (f protectiveCancelAgentStarter) StartRun(ctx context.Context, req agent.StartRequest) (kernel.Snapshot, error) {
-	return f.rt.Create(ctx, kernel.CreateRequest{ID: req.ID, Kind: agent.RunKind, Actor: req.Actor, Thread: req.Thread, RequestID: req.RequestID, Goal: req.Goal, State: json.RawMessage(`{}`)})
-}
 func TestProtectiveCancelKeepsNativeAgentStoppingUnderReadFailure(t *testing.T) {
 	for _, mode := range []string{"config", "session"} {
 		t.Run(mode, func(t *testing.T) {
 			rt := newFeatureInvocationRuntime(t)
 			store := &protectiveCancelReadFaultStore{Store: harness.NewMemoryStore()}
-			runner, err := harness.NewRunner(harness.Dependencies{Runtime: rt, Agent: protectiveCancelAgentStarter{rt: rt}, Store: store, Clock: featureInvocationClock{}})
+			runner, err := harness.NewRunner(harness.Dependencies{Runtime: rt, Agent: newFeatureInvocationAgent(t, rt), Store: store, Clock: featureInvocationClock{}})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -83,7 +54,7 @@ func TestProtectiveCancelNeverTargetsForeignTenantRun(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			runtime := newFeatureInvocationRuntime(t)
 			store := &readOwnerFaultStore{Store: harness.NewMemoryStore()}
-			runner, err := harness.NewRunner(harness.Dependencies{Runtime: runtime, Agent: protectiveCancelAgentStarter{rt: runtime}, Store: store, Clock: featureInvocationClock{}})
+			runner, err := harness.NewRunner(harness.Dependencies{Runtime: runtime, Agent: newFeatureInvocationAgent(t, runtime), Store: store, Clock: featureInvocationClock{}})
 			if err != nil {
 				t.Fatal(err)
 			}

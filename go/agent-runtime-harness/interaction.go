@@ -96,23 +96,6 @@ type InteractionResponseResult struct {
 	OutputRefs []HostRef
 }
 
-// This unexported execution-scope witness exists only after the host business
-// callback returned successfully. It lets the same call finish its Runtime
-// continuation while unrelated Refresh/Resume callers remain fail-closed.
-// It is never persisted or reconstructed from an ambiguous external result.
-type completedInteractionCallbackKey struct{}
-type completedInteractionCallback struct {
-	turnID        string
-	invocationID  string
-	interactionID string
-}
-
-func interactionCallbackConfirmed(ctx context.Context, turnID, invocationID, interactionID string) bool {
-	value, ok := ctx.Value(completedInteractionCallbackKey{}).(completedInteractionCallback)
-	return ok && value.turnID == turnID && value.invocationID == invocationID &&
-		value.interactionID == interactionID && interactionID != ""
-}
-
 // InteractionResponseHandler persists the application-owned meaning of one
 // resolved generic response. Implementations must be idempotent by Interaction
 // identity and response. An ambiguous outcome remains blocked until the host
@@ -150,8 +133,8 @@ type InteractionResolution struct {
 	Turn        Turn
 }
 
-func interactionID(turnID, invocationID, key string) string {
-	return stableID("hinteraction", strings.TrimSpace(turnID), strings.TrimSpace(invocationID), strings.TrimSpace(key))
+func interactionID(owner Invocation, key string) string {
+	return stableID("hinteraction", owner.TurnID, owner.ID, owner.ExecutionRefID, strings.TrimSpace(key))
 }
 
 func validInteraction(value Interaction) bool {
@@ -241,7 +224,7 @@ func (runner *Runner) RequestInteraction(
 	}
 	now := runner.clock.Now().UTC()
 	candidate := Interaction{
-		ID: interactionID(turn.ID, invocation.ID, request.Key), TurnID: turn.ID, InvocationID: invocation.ID,
+		ID: interactionID(invocation, request.Key), TurnID: turn.ID, InvocationID: invocation.ID,
 		ParentItemID: strings.TrimSpace(request.ParentItemID), Key: strings.TrimSpace(request.Key), Kind: request.Kind,
 		ApplicationRef: applicationRef, ArtifactRefs: artifactRefs,
 		Schema: append(json.RawMessage(nil), request.Schema...), Presentation: append(json.RawMessage(nil), request.Presentation...),
@@ -287,7 +270,7 @@ func (runner *Runner) ResolveInteraction(
 		if !bytes.Equal(interaction.Response, request.Response) {
 			return Snapshot{}, ErrConflict
 		}
-		return runner.replayResolvedInteraction(ctx, interaction)
+		return runner.continueResolvedInteraction(ctx, interaction, false)
 	}
 	if runner.interactions == nil {
 		return Snapshot{}, ErrInteractionResponseHandlerUnavailable
@@ -308,211 +291,108 @@ func (runner *Runner) ResolveInteraction(
 	if err != nil {
 		return Snapshot{}, err
 	}
-	return runner.continueResolvedInteraction(ctx, resolution.Interaction)
+	return runner.continueResolvedInteraction(ctx, resolution.Interaction, false)
 }
 
-func (runner *Runner) replayResolvedInteraction(ctx context.Context, interaction Interaction) (Snapshot, error) {
-	// A prior successful callback may already have claimed exactly one
-	// physical Runtime continuation. Product response replay is read-only:
-	// neither replay the business callback nor re-enter the same
-	// Agent execution segment. An in-flight continuation with no newer visible
-	// projection remains unknown and must be reconciled explicitly.
-	claimed, err := runner.interactionContinuationClaimed(ctx, interaction)
+// The product response is already frozen. The original Agent's native CAS
+// admits the application callback and is also the recovery boundary.
+func (runner *Runner) continueResolvedInteraction(ctx context.Context, interaction Interaction, reconcile bool) (Snapshot, error) {
+	response, err := runner.interactionResponseContext(ctx, interaction, interaction.Response)
 	if err != nil {
 		return Snapshot{}, err
 	}
-	if claimed {
-		turn, invocation, loadErr := runner.loadResolvedInteractionOwners(ctx, interaction)
-		if loadErr != nil {
-			return Snapshot{}, loadErr
-		}
-		otherWaiting, waitErr := runner.hasOtherWaitingInteraction(ctx, interaction)
-		if waitErr != nil {
-			return Snapshot{}, waitErr
-		}
-		if terminalTurnStatus(turn.Status) || otherWaiting || terminalInvocationStatus(invocation.Status) {
-			return runner.loadSnapshot(ctx, turn, nil)
-		}
-		items, itemErr := listAllItems(ctx, runner.store, turn.ID)
-		if itemErr != nil {
-			return Snapshot{}, itemErr
-		}
-		if hasCompletedInteractionContinuation(items, interaction, invocation) {
-			return runner.loadSnapshot(ctx, turn, nil)
-		}
-		return Snapshot{}, ErrInteractionOutcomeUnknown
-	}
-	// A committed Running Invocation without a continuation claim might be
-	// executing the Host business callback, or it may have crashed after
-	// that callback and before any completion receipt. Neither case is a
-	// successful product replay. Require explicit read-only reconciliation.
-	owner, err := runner.store.GetInvocation(ctx, interaction.InvocationID)
+	turn, invocation, err := runner.loadResolvedInteractionOwners(ctx, interaction)
 	if err != nil {
 		return Snapshot{}, err
 	}
-	if owner.TurnID != interaction.TurnID {
-		return Snapshot{}, ErrConflict
-	}
-	if owner.Status == InvocationRunning {
-		return Snapshot{}, ErrInteractionOutcomeUnknown
-	}
-	return runner.continueResolvedInteraction(ctx, interaction)
-}
-
-func (runner *Runner) continueResolvedInteraction(ctx context.Context, interaction Interaction) (Snapshot, error) {
-	if err := runner.recordInteractionItem(ctx, interaction); err != nil {
-		return Snapshot{}, err
-	}
-	turn, invocation, snapshot, handled, err := runner.prepareResolvedInteractionContinuation(ctx, interaction)
-	if err != nil || handled {
-		return snapshot, err
+	if terminalTurnStatus(turn.Status) || terminalInvocationStatus(invocation.Status) {
+		return runner.loadSnapshot(ctx, turn, nil)
 	}
 	if runner.interactions == nil {
 		return Snapshot{}, ErrInteractionResponseHandlerUnavailable
 	}
-	session, err := loadVerifiedSession(ctx, runner.store, turn.SessionID)
-	if err != nil {
-		return Snapshot{}, err
-	}
-	if invocation.Status == InvocationRunning {
-		// Running is the durable dispatch claim, NOT permission to re-enter
-		// the host callback. A second caller, including another process or a
-		// crash recovery attempt, must fail closed on an unknown outcome.
-		return Snapshot{}, ErrInteractionOutcomeUnknown
-	}
-	if invocation.Status != InvocationWaitingInput {
-		return Snapshot{}, ErrConflict
-	}
-	// A response callback is a new physical Host effect, not read-only
-	// recovery. The child's immutable parent Attempts must still be live.
 	if err := runner.requireLiveInvocationParents(ctx, invocation); err != nil {
 		return Snapshot{}, err
 	}
-	// This CAS grants the host business handler's effect across all
-	// owning execution classes. Cancellation must compete for the same
-	// Invocation revision while the Turn is waiting for input.
-	claimed := invocation
-	claimed.Status = InvocationRunning
-	claimed.UpdatedAt = runner.clock.Now().UTC()
-	invocation, err = runner.store.UpdateInvocation(ctx, claimed, invocation.Revision)
+	source, err := runner.runtime.Load(ctx, invocation.ExecutionRefID)
 	if err != nil {
 		return Snapshot{}, err
 	}
-	if err = runner.recordInvocationItem(ctx, invocation); err != nil {
+	if invocation.ParentItemID == "" {
+		err = validateRootRuntimeOwnership(invocation, source)
+	} else {
+		err = runner.verifyNativeChild(ctx, invocation, source)
+	}
+	if err != nil {
 		return Snapshot{}, err
 	}
-	var result InteractionResponseResult
-	// The parent can terminate while the claim or its Item projection is
-	// committing. Recheck at the final pre-callback boundary. Only this
-	// newly elected, undispatched claim may use the no-effect reset below;
-	// an existing Running claim remains outcome-unknown.
-	if parentErr := runner.requireLiveInvocationParents(ctx, invocation); parentErr != nil {
-		err = errors.Join(ErrInteractionNoEffect, parentErr)
+	input, err := interactionEffectInput(interaction, invocation)
+	if err != nil {
+		return Snapshot{}, err
+	}
+	if err = runner.recordInteractionItem(ctx, interaction); err != nil {
+		return Snapshot{}, err
+	}
+
+	var next kernel.Snapshot
+	var settled bool
+	if reconcile {
+		next, settled, err = runner.agent.ReconcileExternalInput(ctx, invocation.ExecutionRefID, interaction.ID, input, func(ctx context.Context) (json.RawMessage, error) {
+			verifier, ok := runner.interactions.(InteractionResponseReconciler)
+			if !ok {
+				return nil, ErrInteractionOutcomeUnknown
+			}
+			result, known, err := verifier.ReconcileInteractionResponse(ctx, response)
+			if err != nil || !known {
+				return nil, errors.Join(ErrInteractionOutcomeUnknown, err)
+			}
+			return interactionOutcome(result)
+		})
 	} else {
-		result, err = runner.interactions.HandleInteractionResponse(ctx, InteractionResponseContext{
-			Interaction: cloneInteraction(interaction), Invocation: cloneInvocation(invocation), Session: session,
+		next, settled, err = runner.agent.ResolveExternalInput(ctx, invocation.ExecutionRefID, interaction.ID, input, func(ctx context.Context) (json.RawMessage, bool, error) {
+			result, err := runner.interactions.HandleInteractionResponse(ctx, response)
+			if err != nil {
+				return nil, errors.Is(err, ErrInteractionNoEffect), err
+			}
+			outcome, err := interactionOutcome(result)
+			return outcome, false, err
 		})
 	}
-	if err != nil {
-		if errors.Is(err, ErrInteractionNoEffect) {
-			// Only a proven non-dispatch can safely release the durable
-			// claim. Generic callback errors leave it running/unknown.
-			noEffect := invocation
-			noEffect.Status = InvocationWaitingInput
-			noEffect.UpdatedAt = runner.clock.Now().UTC()
-			reset, resetErr := runner.store.UpdateInvocation(ctx, noEffect, invocation.Revision)
-			if resetErr != nil {
-				return Snapshot{}, errors.Join(err, resetErr)
-			}
-			if itemErr := runner.recordInvocationItem(ctx, reset); itemErr != nil {
-				return Snapshot{}, errors.Join(err, itemErr)
-			}
-			return Snapshot{}, err
-		}
+	if errors.Is(err, kernel.ErrEffectPending) {
 		return Snapshot{}, errors.Join(ErrInteractionOutcomeUnknown, err)
 	}
-	return runner.continueConfirmedInteraction(ctx, interaction, turn, invocation, result)
-}
-
-// An actual successful callback, or a positive read-only host reconciliation,
-// grants only this call stack permission to resume the owning Runtime. Neither
-// Refresh nor an unrelated retry may infer such a receipt from Running alone.
-func (runner *Runner) continueConfirmedInteraction(
-	ctx context.Context,
-	interaction Interaction,
-	turn Turn,
-	invocation Invocation,
-	result InteractionResponseResult,
-) (Snapshot, error) {
-	// Record the verified physical callback result BEFORE continuing Kernel
-	// execution. If this commit is lost, cancellation stays fenced until a
-	// read-only host reconciliation confirms the effect again.
-	if err := runner.recordVerifiedInteractionResponse(ctx, interaction, invocation); err != nil {
-		return Snapshot{}, err
-	}
-	ctx = context.WithValue(ctx, completedInteractionCallbackKey{}, completedInteractionCallback{
-		turnID: turn.ID, invocationID: invocation.ID, interactionID: interaction.ID,
-	})
-	turn, invocation, snapshot, handled, err := runner.prepareResolvedInteractionContinuation(ctx, interaction)
-	if err != nil || handled {
-		return snapshot, err
-	}
-	// An already-terminal Kernel Run can be projected without another
-	// physical continuation; do not claim a dispatch for read-only repair.
-	runtimeSnapshot, err := runner.runtime.Load(ctx, invocation.ExecutionRefID)
 	if err != nil {
 		return Snapshot{}, err
 	}
-	if terminalRuntimeStatus(runtimeSnapshot.Run.Status) {
-		return runner.finishResolvedInteractionOwner(ctx, turn, invocation, runtimeSnapshot)
-	}
-	if err = runner.claimInteractionContinuation(ctx, interaction, invocation); err != nil {
-		return Snapshot{}, err
-	}
-	continued, resumeErr := runner.resumeResolvedInteractionOwner(ctx, turn, invocation, interaction)
-	if resumeErr != nil {
-		return continued, resumeErr
-	}
-	if err = runner.recordCompletedInteractionContinuation(ctx, interaction, invocation); err != nil {
-		return continued, err
-	}
-	return continued, nil
-}
-
-func (runner *Runner) prepareResolvedInteractionContinuation(
-	ctx context.Context,
-	interaction Interaction,
-) (Turn, Invocation, Snapshot, bool, error) {
-	turn, invocation, err := runner.loadResolvedInteractionOwners(ctx, interaction)
-	if err != nil {
-		return Turn{}, Invocation{}, Snapshot{}, false, err
-	}
-	if terminalTurnStatus(turn.Status) {
-		snapshot, loadErr := runner.loadSnapshot(ctx, turn, nil)
-		return turn, invocation, snapshot, true, loadErr
+	if !settled {
+		return runner.Refresh(ctx, turn.ID)
 	}
 	waiting, err := runner.hasOtherWaitingInteraction(ctx, interaction)
 	if err != nil {
-		return Turn{}, Invocation{}, Snapshot{}, false, err
+		return Snapshot{}, err
 	}
-	// A running owner alone does not prove that the resolved business
-	// response has been applied. Only the original successful callback or
-	// the read-only reconciler's verified witness may drive continuation.
-	// Unrelated replay/Refresh callers still observe without dispatching.
-	unconfirmedRunning := interactionOwnersRunning(turn, invocation) &&
-		!interactionCallbackConfirmed(ctx, turn.ID, invocation.ID, interaction.ID)
-	if waiting || unconfirmedRunning {
-		snapshot, loadErr := runner.loadSnapshot(ctx, turn, nil)
-		return turn, invocation, snapshot, true, loadErr
+	if waiting || next.Run.Status != kernel.RunStatusRunning {
+		return runner.Refresh(ctx, turn.ID)
 	}
-	if terminalInvocationStatus(invocation.Status) {
-		snapshot, finishErr := runner.finishResolvedInteractionOwner(ctx, turn, invocation, kernel.Snapshot{})
-		return turn, invocation, snapshot, true, finishErr
+	if invocation.ParentItemID == "" {
+		return runner.ResumeTurnAtRevision(ctx, turn.ID, next.Run.ID, next.Run.Revision)
 	}
-	if !interactionOwnerCanResume(turn.Status, invocation.Status) {
-		return Turn{}, Invocation{}, Snapshot{}, false, ErrConflict
+	if err = runner.requireVerifiedInteractionResponses(ctx, turn.ID, ""); err != nil {
+		return Snapshot{}, err
 	}
-	return turn, invocation, Snapshot{}, false, nil
+	resumed, resumeErr := runner.agent.Resume(ctx, next.Run.ID, next.Run.Revision)
+	if resumed.Run.ID == "" {
+		return Snapshot{}, resumeErr
+	}
+	projected, err := runner.syncChildInvocationSnapshot(ctx, turn, invocation, resumed)
+	return projected, errors.Join(resumeErr, err)
+}
+
+func interactionOutcome(result InteractionResponseResult) (json.RawMessage, error) {
+	if !validInvocationOutputRefs(result.OutputRefs) {
+		return nil, ErrInvalidRequest
+	}
+	return json.Marshal(result)
 }
 
 func (runner *Runner) loadResolvedInteractionOwners(
@@ -524,7 +404,7 @@ func (runner *Runner) loadResolvedInteractionOwners(
 		return Turn{}, Invocation{}, err
 	}
 	invocation, err := runner.store.GetInvocation(ctx, interaction.InvocationID)
-	if err != nil || invocation.TurnID != turn.ID {
+	if err != nil || invocation.TurnID != turn.ID || interaction.ID != interactionID(invocation, interaction.Key) {
 		return Turn{}, Invocation{}, errors.Join(ErrConflict, err)
 	}
 	return turn, invocation, nil
@@ -543,224 +423,31 @@ func (runner *Runner) hasOtherWaitingInteraction(ctx context.Context, interactio
 	return false, nil
 }
 
-func interactionOwnerCanResume(turnStatus TurnStatus, invocationStatus InvocationStatus) bool {
-	turnResumable := turnStatus == TurnRunning || turnStatus == TurnWaitingInput
-	invocationResumable := invocationStatus == InvocationRunning || invocationStatus == InvocationWaitingInput
-	return turnResumable && invocationResumable
-}
-
-func interactionOwnersRunning(turn Turn, invocation Invocation) bool {
-	return turn.Status == TurnRunning && invocation.Status == InvocationRunning
-}
-
-// fenceInteractionCancellation competes with an accepted Interaction
-// response for the same durable Invocation revision. For a waiting owner,
-// cancellation wins by marking the Invocation cancelled before attempting
-// Kernel cancellation, so no later business callback can obtain a Running
-// dispatch claim. An already-running resolved response is an uncertain
-// external outcome: never report cancellation succeeded while it may execute.
-// A root cancellation fences every waiting Interaction owner in the Turn.
-// resolvedInteractionClaimPending reports an in-flight host business callback.
-// Kernel Run snapshots cannot project a waiting Turn to running while this
-// independent, persisted Harness effect boundary remains unresolved.
-func (runner *Runner) resolvedInteractionClaimPending(ctx context.Context, turnID string, invocationID string) (bool, error) {
-	return runner.unverifiedResolvedInteraction(ctx, turnID, func(ownerID string) bool {
-		return invocationID == "" || ownerID == invocationID
-	})
-}
-
-// unverifiedResolvedInteraction is the shared read-only proof for both
-// continuation admission and cancellation preflight. A Resolved Interaction
-// whose original Running owner lacks an exact, committed business receipt
-// is still an unknown physical Host effect. The caller chooses its scope,
-// never the proof semantics. This method does not mutate the owner or
-// retire a physical dispatch/cancellation intent.
-func (runner *Runner) unverifiedResolvedInteraction(
-	ctx context.Context, turnID string, inScope func(string) bool,
-) (bool, error) {
+// Resolved responses can be waiting for native admission, reconciliation or
+// projection. Only the original native Effect marks external work settled.
+func (runner *Runner) resolvedInteractionClaimPending(ctx context.Context, turnID, invocationID string) (bool, error) {
 	interactions, err := runner.store.ListInteractions(ctx, turnID)
 	if err != nil {
 		return false, err
 	}
-	var items []Item
-	itemsLoaded := false
 	for _, interaction := range interactions {
-		if interaction.Status != InteractionResolved || (inScope != nil && !inScope(interaction.InvocationID)) {
+		if interaction.Status != InteractionResolved || invocationID != "" && invocationID != interaction.InvocationID {
 			continue
 		}
-		owner, loadErr := runner.store.GetInvocation(ctx, interaction.InvocationID)
-		if loadErr != nil {
-			return false, loadErr
+		owner, err := runner.store.GetInvocation(ctx, interaction.InvocationID)
+		if err != nil || owner.TurnID != turnID {
+			return false, errors.Join(ErrConflict, err)
 		}
-		if owner.TurnID != turnID {
-			return false, ErrConflict
-		}
-		if owner.Status != InvocationRunning {
+		if terminalInvocationStatus(owner.Status) || owner.Attempt > 1 && interaction.ID != interactionID(owner, interaction.Key) {
+			// A retry rotates the native Run while preserving the product Invocation.
 			continue
 		}
-		if !itemsLoaded {
-			items, err = listAllItems(ctx, runner.store, turnID)
-			if err != nil {
-				return false, err
-			}
-			itemsLoaded = true
-		}
-		if !hasVerifiedInteractionResponse(items, interaction, owner) {
-			return true, nil
+		verified, err := runner.readInteractionResponse(ctx, interaction, owner)
+		if err != nil || !verified {
+			return !verified, err
 		}
 	}
 	return false, nil
-}
-
-func (runner *Runner) fenceInteractionCancellation(ctx context.Context, turn Turn, invocationID string, writeAttempted *bool) error {
-	return runner.fenceInteractionCancellationWithClaim(ctx, turn, invocationID, writeAttempted)
-}
-
-func (runner *Runner) checkInteractionCancellation(ctx context.Context, turn Turn, invocationID string) error {
-	return runner.fenceInteractionCancellationWithClaim(ctx, turn, invocationID, nil)
-}
-
-// The optional marker is present only during a post-intent claim. Reads do
-// not set it; the first write-capable Host CAS does, before calling Store.
-func (runner *Runner) fenceInteractionCancellationWithClaim(ctx context.Context, turn Turn, invocationID string, writeAttempted *bool) error {
-	// A parent Turn may be running while one of its child Invocations owns
-	// a resolved Interaction's physical business callback. The Invocation
-	// CAS, not the top-level Turn projection, arbitrates dispatch/cancel.
-	interactions, err := runner.store.ListInteractions(ctx, turn.ID)
-	if err != nil {
-		return err
-	}
-	var items []Item
-	itemsLoaded := false
-	for _, interaction := range interactions {
-		if invocationID != "" && interaction.InvocationID != invocationID {
-			continue
-		}
-		if interaction.Status != InteractionWaiting && interaction.Status != InteractionResolved {
-			continue
-		}
-		owner, loadErr := runner.store.GetInvocation(ctx, interaction.InvocationID)
-		if loadErr != nil {
-			return loadErr
-		}
-		switch owner.Status {
-		case InvocationRunning:
-			if interaction.Status == InteractionResolved {
-				if !itemsLoaded {
-					items, err = listAllItems(ctx, runner.store, turn.ID)
-					if err != nil {
-						return err
-					}
-					itemsLoaded = true
-				}
-				if !hasVerifiedInteractionResponse(items, interaction, owner) {
-					return ErrConflict
-				}
-			}
-		case InvocationWaitingInput:
-			if writeAttempted == nil || runner.nativeBudget() {
-				continue
-			}
-			owner.Status = InvocationCancelled
-			owner.UpdatedAt = runner.clock.Now().UTC()
-			// Do not clear the cancellation intent if Store commits this
-			// CAS then drops its reply (or rejects without a snapshot).
-			*writeAttempted = true
-			// The waiting Invocation belongs to the read-verified target
-			// set of this original committed cancellation intent.
-			// Only that precise owner may consume this private CAS grant.
-			claimCtx := withOriginalWaitingCancellationWitness(ctx, owner)
-			if _, updateErr := runner.store.UpdateInvocation(claimCtx, owner, owner.Revision); updateErr != nil {
-				return updateErr
-			}
-		case InvocationAccepted, InvocationPausedBudget, InvocationCompleted, InvocationFailed, InvocationCancelled:
-			// These do not carry a dispatched response-handler claim.
-		}
-	}
-	return nil
-}
-
-func (runner *Runner) resumeResolvedInteractionOwner(
-	ctx context.Context,
-	turn Turn,
-	invocation Invocation,
-	interaction Interaction,
-) (Snapshot, error) {
-	runtimeSnapshot, err := runner.runtime.Load(ctx, invocation.ExecutionRefID)
-	if err != nil {
-		return Snapshot{}, err
-	}
-	return runner.resumeRuntimeInteractionOwner(ctx, turn, invocation, runtimeSnapshot, interaction.Response)
-}
-
-func (runner *Runner) resumeRuntimeInteractionOwner(
-	ctx context.Context,
-	turn Turn,
-	invocation Invocation,
-	runtimeSnapshot kernel.Snapshot,
-	_ json.RawMessage,
-) (Snapshot, error) {
-	if runtimeSnapshot.Run.Status == kernel.RunStatusWaitingInput {
-		return runner.loadSnapshot(ctx, turn, &runtimeSnapshot)
-	}
-	if terminalRuntimeStatus(runtimeSnapshot.Run.Status) {
-		return runner.finishResolvedInteractionOwner(ctx, turn, invocation, runtimeSnapshot)
-	}
-	if runtimeSnapshot.Run.Status != kernel.RunStatusRunning {
-		return Snapshot{}, ErrConflict
-	}
-	runCtx, err := runner.restoreInvocationContext(ctx, turn, invocation)
-	if err != nil {
-		return Snapshot{}, err
-	}
-	resumed, resumeErr := runner.resumeInvocationExecution(runCtx, invocation, runtimeSnapshot.Run.Revision)
-	if resumed.Run.ID == "" {
-		return Snapshot{}, resumeErr
-	}
-	snapshot, syncErr := runner.finishResolvedInteractionOwner(ctx, turn, invocation, resumed)
-	return snapshot, errors.Join(resumeErr, syncErr)
-}
-
-func (runner *Runner) finishResolvedInteractionOwner(
-	ctx context.Context,
-	turn Turn,
-	invocation Invocation,
-	runtimeSnapshot kernel.Snapshot,
-) (Snapshot, error) {
-	if strings.TrimSpace(invocation.ParentItemID) == "" {
-		if runtimeSnapshot.Run.ID == "" {
-			loaded, err := runner.runtime.Load(ctx, invocation.ExecutionRefID)
-			if err != nil {
-				return Snapshot{}, err
-			}
-			runtimeSnapshot = loaded
-		}
-		return runner.syncRuntimeSnapshotWithRetry(ctx, turn, invocation, runtimeSnapshot)
-	}
-	if runtimeSnapshot.Run.ID != "" {
-		if _, err := runner.syncChildInvocationSnapshot(ctx, turn, invocation, runtimeSnapshot); err != nil {
-			return Snapshot{}, err
-		}
-	}
-	waiting, err := runner.hasOtherWaitingInteraction(ctx, Interaction{TurnID: turn.ID})
-	if err != nil {
-		return Snapshot{}, err
-	}
-	status := TurnRunning
-	if waiting {
-		status = TurnWaitingInput
-	}
-	updated, changed, err := runner.reconcileTurnStatus(ctx, turn.ID, status)
-	if errors.Is(err, ErrConflict) {
-		return runner.loadInteractionSnapshot(ctx, Interaction{TurnID: turn.ID})
-	}
-	if err != nil {
-		return Snapshot{}, err
-	}
-	if changed {
-		runner.publishTurnStatus(ctx, updated, turnEventTypeForStatus(status), false)
-	}
-	return runner.loadSnapshot(ctx, updated, nil)
 }
 
 func (runner *Runner) loadInteractionRequestOwners(

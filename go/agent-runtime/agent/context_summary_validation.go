@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -22,7 +23,7 @@ func (runner *Runner) SupportsContextSummary() bool {
 // permission and is used only to reject mismatched Host compositions.
 func (runner *Runner) UsesBudgetedContextSummary(adapter *BoundedBudgetAdapter) bool {
 	return runner.SupportsContextSummary() &&
-		adapter != nil && runner.samplingBudget == adapter && runner.toolBudget == adapter
+		adapter != nil && runner.boundedBudget == adapter
 }
 
 type contextSummaryModelKey struct{}
@@ -36,13 +37,7 @@ func validSummaryComposition(d Dependencies) bool {
 		d.PrepareModelRequest != nil {
 		return false
 	}
-	b := selectedSamplingBudget(d)
-	if b == nil {
-		return selectedToolBudget(d) == nil && contextOnlyRun(d, summary.bounded) &&
-			(d.BoundedContext == nil || d.BoundedContext == summary.bounded)
-	}
-	return d.BoundedContext == summary.bounded &&
-		(d.BoundedBudget == b || completeLegacyBudget(d, summary.bounded) == b)
+	return d.BoundedContext == nil || d.BoundedContext == summary.bounded
 }
 
 func cloneContextSummaryBinding(value *ContextSummaryBinding) *ContextSummaryBinding {
@@ -130,7 +125,7 @@ func validContextSummaryInvocation(invocation ModelInvocation) bool {
 			len(request.Tools) == 0 && len(request.HostedTools) == 0 && !request.RequireToolCall &&
 			request.HostedToolCallLimit != nil && *request.HostedToolCallLimit == 0 &&
 			request.PreviousResponseID == "" && request.PromptCacheKey == "" &&
-			sameFrozenOutputContract(request.OutputContract, workingStateSummaryContract())
+			reflect.DeepEqual(request.OutputContract, workingStateSummaryContract())
 	}
 	return invocation.Status == ModelInvocationConsumed
 }
@@ -187,13 +182,12 @@ func workingStateFingerprint(state *runtimecontext.WorkingState) string {
 	return hex.EncodeToString(hash[:])
 }
 
-// VerifyWorkingStateSummaryOrigin is a pure check after the Host authenticates
-// the old indexed root in the same Session. Consumed requests cannot be rehashed;
-// retained native receipt/binding and the exact rebuilt state are checked here.
-func VerifyWorkingStateSummaryOrigin(snapshot kernel.Snapshot, state *runtimecontext.WorkingState, sessionID string, actor kernel.ActorRef, thread kernel.ThreadRef) bool {
+// VerifyWorkingStateSummaryOrigin checks the consumed original Effect and
+// rebuilds the state after the Host authenticates its root in the same Session.
+func VerifyWorkingStateSummaryOrigin(ctx context.Context, runtime *kernel.Runtime, snapshot kernel.Snapshot, state *runtimecontext.WorkingState, sessionID string, actor kernel.ActorRef, thread kernel.ThreadRef) bool {
 	if state == nil || state.Derivation == nil || runtimecontext.ValidateWorkingState(state) != nil ||
 		state.Derivation.Kind != runtimecontext.WorkingStateDerivationSummary || state.Derivation.PolicyVersion != WorkingStateSummaryVersion ||
-		snapshot.Run.ID != state.Derivation.RunID || snapshot.Run.Kind != RunKind || snapshot.Run.ParentRunID != "" ||
+		snapshot.Run.ID != state.Derivation.RunID || snapshot.Run.Kind != RunKind || kernel.RunParentID(snapshot.Run) != "" ||
 		snapshot.Run.Actor != actor || snapshot.Run.Thread != thread {
 		return false
 	}
@@ -210,7 +204,15 @@ func VerifyWorkingStateSummaryOrigin(snapshot kernel.Snapshot, state *runtimecon
 			invocation.SummaryTargetHash != workingStateFingerprint(state) {
 			return false
 		}
-		rebuilt, rebuildErr := WorkingStateFromSummaryInvocation(invocation)
+		effect, err := loadModelEffect(ctx, runtime, snapshot.Run.ID, invocation)
+		if err != nil || effect.Phase != kernel.EffectConsumed {
+			return false
+		}
+		response, err := decodeModelEffect(effect, invocation)
+		if err != nil {
+			return false
+		}
+		rebuilt, rebuildErr := WorkingStateFromSummaryInvocation(invocation, response)
 		return rebuildErr == nil && sameBoundedValue(rebuilt, state)
 	}
 	return false

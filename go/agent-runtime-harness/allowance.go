@@ -9,13 +9,6 @@ import (
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
 )
 
-// agentCallAllowanceGranter is the narrow opt-in capability needed for an
-// owner-authorized, explicit continuation grant. It does not make every Agent
-// implementation or application Feature a renewable task.
-type agentCallAllowanceGranter interface {
-	GrantCallAllowance(context.Context, string, uint64, agent.CallAllowance) (kernel.Snapshot, error)
-}
-
 // GrantCallAllowance renews a paused top-level Agent within a frozen
 // Harness Turn. It uses the same Run ID and existing Turn budget ledger.
 // External callers MUST authorize Turn ownership (the HTTP adapter does so
@@ -31,12 +24,8 @@ func (runner *Runner) GrantCallAllowance(
 	// physical-dispatch grant. Invalid increments produce no Kernel snapshot;
 	// entering the dispatch boundary first would leave an unfinishable grant
 	// and block subsequent legitimate allowance and cancellation commands.
-	if increment.LLMCalls < 0 || increment.ToolCalls < 0 ||
+	if increment.Renewal != nil || increment.LLMCalls < 0 || increment.ToolCalls < 0 ||
 		(increment.LLMCalls == 0 && increment.ToolCalls == 0) {
-		return Snapshot{}, ErrInvalidRequest
-	}
-	grant, ok := runner.agent.(agentCallAllowanceGranter)
-	if !ok {
 		return Snapshot{}, ErrInvalidRequest
 	}
 	turn, err := loadVerifiedTurn(ctx, runner.store, strings.TrimSpace(turnID))
@@ -69,27 +58,19 @@ func (runner *Runner) GrantCallAllowance(
 	if err = runner.requireFrozenAdmission(ctx, turn); err != nil {
 		return Snapshot{}, err
 	}
-	var resumed kernel.Snapshot
-	if native, e := runner.nativeRootCommands(ctx, turn.ID, false); e != nil {
-		return Snapshot{}, e
-	} else if native != nil {
-		if err = validateRootRuntimeOwnership(invocation, current); err != nil {
-			return Snapshot{}, err
-		}
-		if err = runner.requireInvocationRootModelOutputCeiling(ctx, invocation); err != nil {
-			return Snapshot{}, err
-		}
-		if e := runner.originalNativeCommand(ctx, invocation); e != nil {
-			return Snapshot{}, errors.Join(ErrConflict, e)
-		}
-		// This is the guarded native control CAS, not a physical callback.
-		// No second Host grant or correlation event is required.
-		resumed, err = native.GrantCallAllowance(ctx, current.Run.ID, current.Run.Revision, increment)
-	} else {
-		resumed, err = runner.withPhysicalInvocationDispatch(ctx, invocation, "grant-call-allowance", func(physicalCtx context.Context) (kernel.Snapshot, error) {
-			return grant.GrantCallAllowance(physicalCtx, current.Run.ID, current.Run.Revision, increment)
-		})
+	if err = runner.checkNativeTurnBudget(ctx, turn.ID); err != nil {
+		return Snapshot{}, err
 	}
+	if err = validateRootRuntimeOwnership(invocation, current); err != nil {
+		return Snapshot{}, err
+	}
+	if err = runner.requireInvocationRootModelOutputCeiling(ctx, invocation); err != nil {
+		return Snapshot{}, err
+	}
+	if err = runner.originalNativeCommand(ctx, invocation); err != nil {
+		return Snapshot{}, errors.Join(ErrConflict, err)
+	}
+	resumed, err := runner.agent.GrantCallAllowance(ctx, current.Run.ID, current.Run.Revision, increment)
 	if err != nil {
 		switch {
 		case errors.Is(err, kernel.ErrConflict), errors.Is(err, agent.ErrRunNotBudgetPaused):

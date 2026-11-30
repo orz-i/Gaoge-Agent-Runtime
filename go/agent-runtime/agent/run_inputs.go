@@ -7,7 +7,6 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/internal/callbackscope"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/jsoncontract"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/model"
@@ -39,40 +38,11 @@ type RunInputSource interface {
 	ReadRunInputs(context.Context, kernel.Run, uint64, int) ([]RunInput, error)
 }
 
-// The input read is an explicit synchronous Host stage, not a RunNext
-// wrapper. This private journal identity witnesses the read's actual return
-// only; it is never a callback-free or deferred-control qualification.
-var inputReadStage = &struct{ marker bool }{true}
-
-func (runner *Runner) readRunInputs(ctx context.Context, run kernel.Run, binding string, cursor uint64) (inputs []RunInput, err error) {
-	source := struct {
-		RunID            string
-		Revision, Cursor uint64
-		Binding          string
-	}{run.ID, run.Revision, cursor, binding}
-	readCtx, ticket := callbackscope.Enter(ctx, run.ID, inputReadStage, source)
-	if ticket == nil {
-		return nil, ErrInvalidRequest
-	}
-	defer func() {
-		if failure := recover(); failure != nil {
-			callbackscope.Aborted(ticket)
-			panic(failure)
-		}
-		// The trusted port is read-only by contract. Its return is not a
-		// receipt for any enclosing callback or input application CAS.
-		if !callbackscope.Record(readCtx, inputReadStage, "input.read.returned", source) {
-			err = errors.Join(err, ErrInvalidRequest)
-		}
-		callbackscope.Returned(ticket, err)
-	}()
-	if runner.rootCallbacks != nil {
-		runner.rootCallbacks.inputReadEntered.Store(true)
-	}
+func (runner *Runner) readRunInputs(ctx context.Context, run kernel.Run, binding string, cursor uint64) ([]RunInput, error) {
 	if runner.inputs.BindingID() != binding {
 		return nil, ErrInvalidRequest
 	}
-	return runner.inputs.ReadRunInputs(readCtx, run, cursor, runInputBatchLimit)
+	return runner.inputs.ReadRunInputs(ctx, run, cursor, runInputBatchLimit)
 }
 
 func validInputBinding(value string) bool {
@@ -89,16 +59,14 @@ func (runner *Runner) admitRunInputs(ctx context.Context, snapshot kernel.Snapsh
 	if state.InputBinding == "" {
 		return snapshot, state, false, nil // old Runs never silently enable inputs
 	}
-	frame, _ := callbackscope.RunCall(ctx).(*nativeRunAdmission)
-	if snapshot.Run.ID == "" || snapshot.Run.Status != kernel.RunStatusRunning ||
-		frame == nil || frame.invocation.RunID != snapshot.Run.ID || !frame.entered.Load() || frame.receiptOnly {
+	if snapshot.Run.ID == "" || snapshot.Run.Status != kernel.RunStatusRunning {
 		return snapshot, state, false, ErrInvalidRequest
 	}
 	// The reducer may have consumed a final receipt in its local state, but
 	// cannot read inputs over a pending model intent or outstanding Tool work.
 	// Its original receipt and the input cursor will commit in the same CAS.
 	if _, active := activeModelInvocation(state); active || len(state.PendingCalls) != 0 ||
-		state.ToolDispatchID != "" || state.ToolWait != nil || len(state.DeferredChildren) != 0 ||
+		state.ToolDispatchID != "" || state.deferredToolCount() != 0 ||
 		state.PendingApproval != nil || state.ExternalToolCancellation != nil {
 		return snapshot, state, false, ErrInvalidRequest
 	}

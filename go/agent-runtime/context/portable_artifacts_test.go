@@ -50,18 +50,18 @@ func TestPortableCompactionPreservesStructuredNumbers(t *testing.T) {
 	}
 }
 
-func TestArtifactPreservesLegacyIdentityAndSeparatesLosslessNumbers(t *testing.T) {
+func TestArtifactRejectsLegacyIdentityAndSeparatesLosslessNumbers(t *testing.T) {
 	t.Parallel()
 	// Fixed pre-change artifact wire vector (the already-stored integer is .992).
 	const oldWire = `{"id":"ctxa_2f119ebde5b4c0251003ce55d788e38d","kind":"compaction","scopeID":"legacy-scope","generation":2,"sourceID":"legacy-source","contentJSON":{"n":9007199254740992,"z":[0.25,"🌱"]},"contentHash":"adcd04b4f9e62e8d30663de3b3fb2a987e5977c0f26a3bb6920e478ea8909560","tokenEstimate":14}`
 	var old runtimectx.Artifact
 	requireNoError(t, json.Unmarshal([]byte(oldWire), &old))
-	requireTrue(t, runtimectx.ValidArtifact(old), "legacy artifact did not validate")
+	requireTrue(t, !runtimectx.ValidArtifact(old), "legacy structured artifact accepted")
 	reminted, err := runtimectx.NewArtifact(old.Kind, old.ScopeID, old.Generation, old.SourceID, "", json.RawMessage(`{"z":[0.25,"🌱"], "n":9007199254740992}`))
 	requireNoError(t, err)
 	wire, err := json.Marshal(reminted)
 	requireNoError(t, err)
-	requireEqual(t, string(wire), oldWire, "legacy wire, digest, and ID")
+	requireTrue(t, string(wire) != oldWire && reminted.ID != old.ID && reminted.Encoding == runtimectx.ArtifactEncodingLosslessJSON && runtimectx.ValidArtifact(reminted), "legacy-safe JSON was not sealed in the canonical profile")
 
 	changed := json.RawMessage(strings.Replace(string(old.ContentJSON), "9007199254740992", "9007199254740993", 1))
 	forged := old
@@ -69,7 +69,7 @@ func TestArtifactPreservesLegacyIdentityAndSeparatesLosslessNumbers(t *testing.T
 	requireTrue(t, !runtimectx.ValidArtifact(forged), "old digest authenticated a different rounded value")
 	newArtifact, err := runtimectx.NewArtifact(old.Kind, old.ScopeID, old.Generation, old.SourceID, "", changed)
 	requireNoError(t, err)
-	requireTrue(t, newArtifact.ID != old.ID && newArtifact.ContentHash != old.ContentHash, "legacy and lossless identities alias")
+	requireTrue(t, newArtifact.ID != reminted.ID && newArtifact.ContentHash != reminted.ContentHash, "legacy and lossless identities alias")
 	requireEqual(t, newArtifact.Encoding, runtimectx.ArtifactEncodingLosslessJSON, "lossless format")
 	serialized, err := json.Marshal(newArtifact)
 	requireNoError(t, err)
@@ -83,8 +83,8 @@ func TestArtifactPreservesLegacyIdentityAndSeparatesLosslessNumbers(t *testing.T
 		requireTrue(t, !runtimectx.ValidArtifact(changed), "missing/unknown format accepted")
 	}
 	unnecessary := reminted
-	unnecessary.Encoding = runtimectx.ArtifactEncodingLosslessJSON
-	requireTrue(t, !runtimectx.ValidArtifact(unnecessary), "legacy-safe content accepted a second encoding identity")
+	unnecessary.Encoding = ""
+	requireTrue(t, !runtimectx.ValidArtifact(unnecessary), "lossless canonical content accepted retired encoding")
 	wide, err := runtimectx.NewArtifact(old.Kind, old.ScopeID, old.Generation, old.SourceID, "", json.RawMessage(`{"n":1e400}`))
 	requireNoError(t, err)
 	requireTrue(t, runtimectx.ValidArtifact(wide), "standalone archive unnecessarily parsed the value as float64")

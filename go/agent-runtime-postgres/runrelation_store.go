@@ -103,23 +103,6 @@ func (store *RunRelationStore) ListChildren(
 	return result, nil
 }
 
-// ListAll returns every immutable relation for continuation reconciliation.
-func (store *RunRelationStore) ListAll(ctx context.Context) ([]runrelation.Relation, error) {
-	if store == nil || store.db == nil {
-		return nil, runrelation.ErrInvalidInput
-	}
-	var records []models.RunRelationRecord
-	if err := store.db.WithContext(ctx).
-		Order("created_at ASC, kind ASC, owner_node_id ASC, child_run_id ASC").Find(&records).Error; err != nil {
-		return nil, err
-	}
-	result := make([]runrelation.Relation, 0, len(records))
-	for _, record := range records {
-		result = append(result, runRelationFromRecord(record))
-	}
-	return result, nil
-}
-
 // ListReconcilePage loads a bounded relation range and its joined facts in
 // one statement. The shared reducer owns eligibility and cursor advancement.
 func (store *RunRelationStore) ListReconcilePage(ctx context.Context, after string, limit int) (runrelation.ReconciliationPage, error) {
@@ -154,23 +137,6 @@ func (store *RunRelationStore) ListReconcilePage(ctx context.Context, after stri
 		return runrelation.ReconciliationPage{}, err
 	}
 	return runrelation.ReconciliationPageFromScan(after, limit, scan)
-}
-
-// ListReconcileCandidates preserves the previous convenience surface. Use
-// ListReconcilePage for bounded scans with correct cursor advancement.
-func (store *RunRelationStore) ListReconcileCandidates(
-	ctx context.Context, afterChildRunID string, limit int,
-) ([]runrelation.ReconciliationCandidate, error) {
-	page, err := store.ListReconcilePage(ctx, afterChildRunID, limit)
-	return page.Candidates, errors.Join(err, page.RejectionError())
-}
-
-// MarkObserved records a feature-verified consumed child without enqueuing
-// another Job. The monotonic revision update is shared with MarkEnqueued.
-func (store *RunRelationStore) MarkObserved(
-	ctx context.Context, childRunID string, parentRevision, childRevision uint64,
-) error {
-	return store.MarkEnqueued(ctx, childRunID, parentRevision, childRevision)
 }
 
 // MarkEnqueued advances only the reconciliation watermarks, never the immutable

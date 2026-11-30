@@ -15,6 +15,7 @@ import (
 
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/budget/sqlledger"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
+	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel/statehistory"
 )
 
 type encodedRecord struct {
@@ -178,7 +179,7 @@ func transitionID(runID string, revision uint64) string {
 
 type queryRow interface{ Scan(...any) error }
 
-func decodeSnapshot(row queryRow) (kernel.Snapshot, error) {
+func decodeSnapshot(ctx context.Context, q schemaQuery, row queryRow, selected *statehistory.Manifest) (kernel.Snapshot, error) {
 	var rawRun, state, checkpoint, result []byte
 	var revision int64
 	var head int64
@@ -192,9 +193,25 @@ func decodeSnapshot(row queryRow) (kernel.Snapshot, error) {
 	if err := json.Unmarshal(rawRun, &run); err != nil {
 		return kernel.Snapshot{}, fmt.Errorf("%w: run JSON: %w", ErrInvalidRecord, err)
 	}
-	if !json.Valid(state) || run.Revision != uint64(revision) || run.ID == "" {
+	if run.Revision != uint64(revision) || run.ID == "" {
 		return kernel.Snapshot{}, ErrInvalidRecord
 	}
+	hot, manifest, e := statehistory.OpenPhysical(state)
+	if e != nil {
+		return kernel.Snapshot{}, fmt.Errorf("%w: %s", ErrInvalidRecord, e.Error())
+	}
+	if selected != nil {
+		*selected = manifest
+	}
+	if !manifest.Empty() {
+		state, e = statehistory.Restore(hot, manifest, func(stream int, gen uint64, count int) ([]json.RawMessage, error) {
+			return sqliteReadHistory(ctx, q, run.ID, stream, gen, count)
+		})
+		if e != nil {
+			return kernel.Snapshot{}, fmt.Errorf("%w: %s", ErrInvalidRecord, e.Error())
+		}
+	}
+
 	// database/sql.Scan into *[]byte already makes an independent,
 	// caller-owned copy (unlike RawBytes). Transfer that buffer to the
 	// Snapshot: cloning it again only adds a full-State allocation.
@@ -220,7 +237,7 @@ const readSnapshotSQL = `SELECT run_json,state_json,checkpoint_json,result_json,
 	FROM runtime_runs WHERE run_id=?`
 
 func loadTx(ctx context.Context, tx *sql.Tx, runID string) (kernel.Snapshot, error) {
-	return decodeSnapshot(tx.QueryRowContext(ctx, readSnapshotSQL, runID))
+	return decodeSnapshot(ctx, tx, tx.QueryRowContext(ctx, readSnapshotSQL, runID), nil)
 }
 
 // Create commits the Run, event journal, transition-based local ready-work
@@ -249,21 +266,25 @@ func (s *Store) Create(ctx context.Context, record kernel.Record, drafts []kerne
 	if record.ExecutionRequired {
 		reservedEpoch = 1
 	}
-	if _, err = sqliteValidateLiveRunOwners(ctx, tx, record.Run); err != nil {
+	if err = sqliteValidateLiveRunOwners(ctx, tx, record.Run); err != nil {
 		return kernel.Snapshot{}, err
 	}
+	plan := statehistory.Prepare(string(record.Run.Kind), nil, record.State, statehistory.Manifest{}, record.Run.Revision)
 	_, err = tx.ExecContext(ctx,
 		`INSERT INTO runtime_runs(run_id,scope_id,kind,status,revision,run_json,state_json,checkpoint_json,result_json,event_head,execution_epoch)
           VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
 		record.Run.ID, record.Run.Actor.TenantID, string(record.Run.Kind), string(record.Run.Status), record.Run.Revision,
-		encoded.run, encoded.state, encoded.checkpoint, encoded.result, len(drafts), reservedEpoch)
+		encoded.run, plan.Physical(), encoded.checkpoint, encoded.result, len(drafts), reservedEpoch)
 	if err != nil {
 		if constraintError(err) {
 			return kernel.Snapshot{}, fmt.Errorf("%w: %w", kernel.ErrAlreadyExists, err)
 		}
 		return kernel.Snapshot{}, conflictOrDatabaseError(err)
 	}
-	if e := sqliteValidateCreationRetry(ctx, tx, record.BudgetEnrollment); e != nil {
+	if e := sqliteAppendHistory(ctx, tx, record.Run.ID, plan.Appends); e != nil {
+		return kernel.Snapshot{}, e
+	}
+	if e := sqliteValidateCreationRetry(ctx, tx, record.Run.ID, record.RetryOf, record.CanRetryRoot(), record.BudgetEnrollment); e != nil {
 		return kernel.Snapshot{}, e
 	}
 	if e := kernel.EnrollRunBudget(ctx, sqlledger.Store{DB: tx}, record); e != nil {
@@ -293,346 +314,229 @@ func (s *Store) Load(ctx context.Context, runID string) (kernel.Snapshot, error)
 	if s == nil || s.db == nil || ctx == nil || strings.TrimSpace(runID) == "" {
 		return kernel.Snapshot{}, kernel.ErrInvalidInput
 	}
-	return decodeSnapshot(s.db.QueryRowContext(ctx, readSnapshotSQL, strings.TrimSpace(runID)))
+	return decodeSnapshot(ctx, s.db, s.db.QueryRowContext(ctx, readSnapshotSQL, strings.TrimSpace(runID)), nil)
 }
 
-// Apply performs one single-Run CAS; it never does a post-commit Load which
-// might instead observe a different worker's next revision.
-func (s *Store) Apply(ctx context.Context, runID string, expectedRevision uint64, mutation kernel.StoreMutation) (kernel.Snapshot, error) {
-	return s.applyWithExecution(ctx, nil, nil, nil, runID, expectedRevision, mutation)
-}
-
-// applyWithExecution atomically combines Run CAS and Store-owned execution
-// authority with the same short transaction as journal/ReadyWork/proof.
-func (s *Store) applyWithExecution(ctx context.Context, lease *kernel.ExecutionLease, guard *kernel.ControlGuard, revoked *bool,
-	runID string, expectedRevision uint64, mutation kernel.StoreMutation) (kernel.Snapshot, error) {
-	return s.applyWithAuthority(ctx, lease, guard, revoked, nil, runID, expectedRevision, mutation)
-}
-
-type ownedRecoveryWrite struct {
-	grant  kernel.ChildExecutionGrant
-	permit kernel.OwnedPhysicalRecovery
-}
-
-func (s *Store) ApplyOwnedPhysicalRecovery(ctx context.Context, g kernel.ChildExecutionGrant, expectedRevision uint64, mutation kernel.StoreMutation, permit kernel.OwnedPhysicalRecovery) (kernel.Snapshot, error) {
-	if err := kernel.ValidateOwnedPhysicalRecoveryRequest(g, expectedRevision, mutation); err != nil {
-		return kernel.Snapshot{}, err
+// Commit atomically compares Run/fence, original operation and ledger.
+func (s *Store) Commit(ctx context.Context, id string, rev uint64, m kernel.StoreMutation, a kernel.CommitAuthority) (kernel.Snapshot, bool, error) {
+	if e := a.Validate(id, rev, m); e != nil {
+		return kernel.Snapshot{}, false, e
 	}
-	return s.applyWithAuthority(ctx, nil, nil, nil, &ownedRecoveryWrite{g, permit}, g.ChildRunID, expectedRevision, mutation)
-}
-func (s *Store) applyWithAuthority(ctx context.Context, lease *kernel.ExecutionLease, guard *kernel.ControlGuard, revoked *bool, recovery *ownedRecoveryWrite, runID string, expectedRevision uint64, mutation kernel.StoreMutation) (kernel.Snapshot, error) {
-	if s == nil || s.db == nil || ctx == nil || strings.TrimSpace(runID) == "" || expectedRevision == 0 {
-		return kernel.Snapshot{}, kernel.ErrInvalidInput
-	}
-	if mutation.Record.Run.ID != runID || mutation.Record.Run.Revision != expectedRevision+1 {
-		return kernel.Snapshot{}, kernel.ErrConflict
-	}
-	encoded, err := encodeRecord(mutation.Record)
-	if err != nil {
-		return kernel.Snapshot{}, err
-	}
-	events, err := encodeEvents(mutation.Events)
-	if err != nil {
-		return kernel.Snapshot{}, err
-	}
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return kernel.Snapshot{}, conflictOrDatabaseError(err)
+	tx, e := s.db.BeginTx(ctx, nil)
+	if e != nil {
+		return kernel.Snapshot{}, false, e
 	}
 	defer func() { _ = tx.Rollback() }()
-	if mutation.Ledger != nil {
-		if lease == nil && guard == nil && recovery == nil && (mutation.Record.Run.ParentRunID == "" || !mutation.PhysicalPermit.IsPresent()) {
-			return kernel.Snapshot{}, kernel.ErrExecutionRequired
-		}
-	}
-	// Read under the same writer transaction, never trust preflight parent
-	// status or a matching revision observed before the writer lock.
-	current, readErr := loadTx(ctx, tx, runID)
-	if readErr != nil {
-		return kernel.Snapshot{}, readErr
-	}
-	accounting := sqlledger.Store{DB: tx}
-	ledger, e := kernel.PlanRunBudgetMutation(ctx, accounting, current.Run, mutation, guard != nil)
+	var manifest statehistory.Manifest
+	current, e := decodeSnapshot(ctx, tx, tx.QueryRowContext(ctx, readSnapshotSQL, id), &manifest)
 	if e != nil {
-		return kernel.Snapshot{}, conflictOrDatabaseError(e)
+		return kernel.Snapshot{}, false, e
 	}
-	if e = accounting.Apply(ctx, runID, ledger); e != nil {
-		return kernel.Snapshot{}, conflictOrDatabaseError(e)
+	if current.Run.Revision != rev {
+		return kernel.Snapshot{}, false, kernel.ErrConflict
 	}
-	// Read native authority in this same writer transaction before physical
-	// fence precedence; control and opaque recovery have distinct authority.
-	if lease == nil && guard == nil && recovery == nil {
-		var authorityEpoch int64
-		if err := tx.QueryRowContext(ctx, `SELECT execution_epoch FROM runtime_runs WHERE run_id=?`, runID).Scan(&authorityEpoch); err != nil {
-			return kernel.Snapshot{}, err
-		}
-		if authorityEpoch > 0 {
-			return kernel.Snapshot{}, kernel.ErrExecutionRequired
-		}
+	if e = kernel.ValidateEffectCommit(current, m, a); e != nil {
+		return kernel.Snapshot{}, false, e
 	}
-	if e := sqliteNativeEntryGate(ctx, tx, runID); e != nil {
-		return kernel.Snapshot{}, e
+	var epoch, expiry, quarantine int64
+	var owner, token string
+	e = tx.QueryRowContext(ctx, `SELECT execution_epoch,execution_owner,execution_lease_id,execution_expiry_ms,execution_quarantine_revision FROM runtime_runs WHERE run_id=?`, id).Scan(&epoch, &owner, &token, &expiry, &quarantine)
+	if e != nil {
+		return kernel.Snapshot{}, false, e
 	}
-	// Only ordinary leased writes use this gate. Trusted approval and opaque
-	// receipt recovery retain their separate same-transaction authority paths.
-	if lease != nil && guard == nil && recovery == nil && current.Run.Status == kernel.RunStatusWaitingInput {
-		original, _, grantErr := loadPhysicalGrant(ctx, tx, runID)
-		if grantErr != nil && !errors.Is(grantErr, kernel.ErrNotFound) {
-			return kernel.Snapshot{}, grantErr
-		}
-		if grantErr == nil && original.IsOwned() && !original.MatchesExecution(*lease) {
-			return kernel.Snapshot{}, kernel.ErrExecutionConflict
-		}
-		var epoch, expiry, quarantine int64
-		var owner, id string
-		if e := tx.QueryRowContext(ctx, `SELECT execution_epoch,execution_owner,execution_lease_id,execution_expiry_ms,execution_quarantine_revision FROM runtime_runs WHERE run_id=?`, runID).Scan(&epoch, &owner, &id, &expiry, &quarantine); e != nil {
-			return kernel.Snapshot{}, e
-		}
+	now, e := sqliteExecutionNow(ctx, tx)
+	if e != nil {
+		return kernel.Snapshot{}, false, e
+	}
+	revoked := false
+	if !a.ReceiptOnly() && (a.Control == nil || a.Control.Kind != kernel.ControlCancel && a.Control.Kind != kernel.ControlDeadline) {
 		if quarantine != 0 {
-			return kernel.Snapshot{}, kernel.ErrExecutionQuarantined
+			return kernel.Snapshot{}, false, kernel.ErrExecutionQuarantined
 		}
-		now, clockErr := sqliteExecutionNow(ctx, tx)
-		if clockErr != nil {
-			return kernel.Snapshot{}, clockErr
-		}
-		if epoch != int64(lease.Epoch) || owner != lease.OwnerID || id != lease.LeaseID || expiry <= now {
-			return kernel.Snapshot{}, kernel.ErrExecutionConflict
-		}
-		return kernel.Snapshot{}, kernel.ErrExecutionRequired
-	}
-	if current.Run.ParentRunID != mutation.Record.Run.ParentRunID {
-		return kernel.Snapshot{}, kernel.ErrExecutionConflict
-	}
-	if ((guard != nil && guard.Kind == kernel.ControlApproval) || (guard == nil && recovery == nil && mutation.Ledger != nil)) && current.Run.ParentRunID != "" {
-		if _, err := sqliteValidateLiveRunOwners(ctx, tx, current.Run); err != nil {
-			return kernel.Snapshot{}, err
+		if e = sqliteValidateLiveRunOwners(ctx, tx, current.Run); e != nil {
+			return kernel.Snapshot{}, false, e
 		}
 	}
-	if recovery != nil {
-		marked, e := loadOwnedPhysicalGrant(ctx, tx, recovery.grant)
-		if errors.Is(e, kernel.ErrNotFound) {
-			return kernel.Snapshot{}, kernel.ErrExecutionConflict
-		}
-		if e != nil {
-			return kernel.Snapshot{}, e
-		}
-		completion, completionErr := loadOwnedCallbackReturn(ctx, tx, recovery.grant)
-		if errors.Is(completionErr, kernel.ErrNotFound) {
-			return kernel.Snapshot{}, kernel.ErrExecutionConflict
-		}
-		if completionErr != nil {
-			return kernel.Snapshot{}, completionErr
-		}
-		native, _, e := sqliteManagedLease(ctx, tx, runID)
-		if e != nil {
-			return kernel.Snapshot{}, e
-		}
-		if e = kernel.ValidateOwnedPhysicalRecovery(recovery.grant, current, native, expectedRevision, mutation, recovery.permit, completion, marked); e != nil {
-			return kernel.Snapshot{}, e
-		}
-	}
-	// An owned Agent physical Grant fences ALL concurrent writes,
-	// not just Cancel. Its scoped first-party Kernel Runtime provides one
-	// per-revision proof; a public Grant ID or old Run revision cannot.
-	rows, grantErr := tx.QueryContext(ctx,
-		"SELECT "+physicalGrantColumns+" FROM runtime_child_effect_grants WHERE parent_run_id=?", runID)
-	if grantErr != nil {
-		return kernel.Snapshot{}, grantErr
-	}
-	rootGrantFound := false
-	var ownedControlGrant *kernel.ChildExecutionGrant
-	var ownedControlLease kernel.ExecutionLease
-	for rows.Next() {
-		var g kernel.ChildExecutionGrant
-		var marked uint64
-		if scanErr := rows.Scan(&g.ID, &g.ChildRunID, &g.ExpectedRevision, &g.ExecutionOwnerID, &g.ExecutionLeaseID, &g.ExecutionEpoch, &g.AdmissionSourceHash, &g.AdmissionOperation, &marked); scanErr != nil {
-			_ = rows.Close()
-			return kernel.Snapshot{}, scanErr
-		}
-		if g.ChildRunID == runID {
-			rootGrantFound = true
-			if g.IsOwned() && guard != nil {
-				bound, ok := mutation.PhysicalPermit.ExecutionLease()
-				if guard.Kind != kernel.ControlApproval || !ok || !g.MatchesExecution(bound) || !mutation.PhysicalPermit.Matches(g, current) {
-					_ = rows.Close()
-					return kernel.Snapshot{}, kernel.ErrChildExecutionBusy
-				}
-				copyGrant := g
-				ownedControlGrant = &copyGrant
-				ownedControlLease = bound
-			}
-			if recovery != nil {
-				if recovery.grant != g || !recovery.permit.Matches(g, current, mutation) {
-					_ = rows.Close()
-					return kernel.Snapshot{}, kernel.ErrExecutionConflict
-				}
-			} else {
-				if g.IsOwned() && guard == nil && (lease == nil || !g.MatchesExecution(*lease)) {
-					_ = rows.Close()
-					return kernel.Snapshot{}, kernel.ErrExecutionConflict
-				}
-				if !mutation.PhysicalPermit.Matches(g, current) {
-					_ = rows.Close()
-					return kernel.Snapshot{}, kernel.ErrChildExecutionBusy
-				}
-			}
-		} else {
-			_ = rows.Close()
-			return kernel.Snapshot{}, kernel.ErrChildExecutionBusy
-		}
-	}
-	if scanErr := rows.Err(); scanErr != nil {
-		_ = rows.Close()
-		return kernel.Snapshot{}, scanErr
-	}
-	if closeErr := rows.Close(); closeErr != nil {
-		return kernel.Snapshot{}, closeErr
-	}
-	if ownedControlGrant != nil {
-		if err = sqliteBoundLeaseCurrent(ctx, tx, *ownedControlGrant, ownedControlLease, true); err != nil {
-			return kernel.Snapshot{}, err
-		}
-	}
-	if !rootGrantFound && mutation.PhysicalPermit.IsPresent() {
-		return kernel.Snapshot{}, kernel.ErrExecutionConflict
-	}
-	if guard != nil {
-		current := current
-		if readErr != nil {
-			return kernel.Snapshot{}, readErr
-		}
-		if current.Run.Revision != expectedRevision {
-			return kernel.Snapshot{}, kernel.ErrConflict
-		}
-		nowMS, clockErr := sqliteExecutionNow(ctx, tx)
-		if clockErr != nil {
-			return kernel.Snapshot{}, clockErr
-		}
-		if gateErr := kernel.ValidateControl(current, *guard, mutation, time.UnixMilli(nowMS).UTC()); gateErr != nil {
-			return kernel.Snapshot{}, gateErr
-		}
-		var epoch, blockedRevision int64
-		if queryErr := tx.QueryRowContext(ctx, `SELECT execution_epoch,execution_quarantine_revision FROM runtime_runs WHERE run_id=?`, runID).
-			Scan(&epoch, &blockedRevision); queryErr != nil {
-			return kernel.Snapshot{}, queryErr
-		}
-		if blockedRevision != 0 && mutation.Record.Run.Status == kernel.RunStatusRunning {
-			return kernel.Snapshot{}, kernel.ErrExecutionQuarantined
+	if a.Control != nil {
+		if e = kernel.ValidateControl(current, *a.Control, m, time.UnixMilli(now).UTC()); e != nil {
+			return kernel.Snapshot{}, false, e
 		}
 		if epoch == math.MaxInt64 {
-			return kernel.Snapshot{}, kernel.ErrExecutionConflict
+			return kernel.Snapshot{}, false, kernel.ErrExecutionConflict
 		}
-		if revoked != nil {
-			*revoked = epoch > 0 && ownedControlGrant == nil
+		revoked = epoch > 0
+	} else if !a.ReceiptOnly() {
+		if a.Lease == nil {
+			if epoch > 0 || m.Ledger != nil || len(m.Effects) > 0 && !a.AllowsRemoteEffects(current.Run.Kind) {
+				return kernel.Snapshot{}, false, kernel.ErrExecutionRequired
+			}
+		} else if uint64(epoch) != a.Lease.Epoch || owner != a.Lease.OwnerID || token != a.Lease.LeaseID || expiry <= now {
+			return kernel.Snapshot{}, false, kernel.ErrExecutionConflict
+		}
+		if e = a.ValidateExecutionStatus(current.Run, m.Record.Run.Status); e != nil {
+			return kernel.Snapshot{}, false, e
 		}
 	}
-	// The entire predicate is evaluated by SQLite while holding the same
-	// writer transaction, so a takeover cannot race between lease verification
-	// and the revision update. Claims/renewals also hold this DB writer lock.
-	updateSQL := `UPDATE runtime_runs SET scope_id=?,kind=?,status=?,revision=?,run_json=?,state_json=?,
-      checkpoint_json=?,result_json=?,event_head=event_head+?
-      WHERE run_id=? AND revision=?`
-	args := []any{mutation.Record.Run.Actor.TenantID, string(mutation.Record.Run.Kind),
-		string(mutation.Record.Run.Status), mutation.Record.Run.Revision,
-		encoded.run, encoded.state, encoded.checkpoint, encoded.result, len(mutation.Events),
-		runID, expectedRevision}
-	if guard != nil && ownedControlGrant != nil {
-		nowMS, clockErr := sqliteExecutionNow(ctx, tx)
-		if clockErr != nil {
-			return kernel.Snapshot{}, clockErr
-		}
-		updateSQL += ` AND execution_epoch=? AND execution_owner=? AND execution_lease_id=? AND execution_expiry_ms>? AND execution_quarantine_revision=0`
-		args = append(args, ownedControlLease.Epoch, ownedControlLease.OwnerID, ownedControlLease.LeaseID, nowMS)
-	} else if guard != nil {
-		// The write transaction already verified the exact existing gate.
-		// CAS + epoch revocation + journal/proof/wakeup are a single commit.
-		updateSQL = strings.Replace(updateSQL, "SET scope_id=?",
-			`SET execution_epoch=CASE WHEN execution_epoch>0 THEN execution_epoch+1 ELSE 0 END,
-             execution_owner='',execution_lease_id='',execution_expiry_ms=0,scope_id=?`, 1)
-	} else if recovery != nil {
-		g := recovery.grant
-		updateSQL += ` AND status='running' AND execution_epoch=? AND execution_owner=? AND execution_lease_id=? AND execution_quarantine_revision=0`
-		args = append(args, g.ExecutionEpoch, g.ExecutionOwnerID, g.ExecutionLeaseID)
-	} else if lease == nil {
-		updateSQL += ` AND execution_epoch=0`
-	} else {
-		nowMS, clockErr := sqliteExecutionNow(ctx, tx)
-		if clockErr != nil {
-			return kernel.Snapshot{}, clockErr
-		}
-		updateSQL += ` AND status='running' AND execution_epoch=? AND execution_owner=?
-          AND execution_lease_id=? AND execution_expiry_ms>?
-          AND execution_quarantine_revision=0`
-		args = append(args, lease.Epoch, lease.OwnerID, lease.LeaseID, nowMS)
+	rows, e := tx.QueryContext(ctx, `SELECT effect_id,run_id,kind,phase,input_json,outcome_json FROM runtime_effects WHERE run_id=? AND phase IN ('pending','recorded')`, id)
+	if e != nil {
+		return kernel.Snapshot{}, false, e
 	}
-	if e := sqliteManagedMutation(ctx, tx, current, mutation, lease); e != nil {
-		return kernel.Snapshot{}, e
+	effects := map[string]kernel.Effect{}
+	for rows.Next() {
+		v, e := scanEffect(rows)
+		if e != nil {
+			_ = rows.Close()
+			return kernel.Snapshot{}, false, e
+		}
+		effects[v.ID] = v
 	}
-	updated, err := tx.ExecContext(ctx, updateSQL, args...)
-	if err != nil {
-		return kernel.Snapshot{}, conflictOrDatabaseError(err)
+	e = rows.Err()
+	_ = rows.Close()
+	if e != nil {
+		return kernel.Snapshot{}, false, e
 	}
-	affected, err := updated.RowsAffected()
-	if err != nil {
-		return kernel.Snapshot{}, err
+	if e = kernel.PlanStoppedEffects(&m, a, effects); e != nil {
+		return kernel.Snapshot{}, false, e
 	}
-	if affected != 1 {
-		var actualRevision int64
-		var authorityEpoch int64
-		err = tx.QueryRowContext(ctx,
-			`SELECT revision,execution_epoch FROM runtime_runs WHERE run_id=?`, runID).Scan(&actualRevision, &authorityEpoch)
-		if errors.Is(err, sql.ErrNoRows) {
-			return kernel.Snapshot{}, kernel.ErrNotFound
+	seen := map[string]bool{}
+	for _, c := range m.Effects {
+		if seen[c.After.ID] {
+			return kernel.Snapshot{}, false, kernel.ErrInvalidInput
 		}
-		if err != nil {
-			return kernel.Snapshot{}, err
+		seen[c.After.ID] = true
+		var old *kernel.Effect
+		if v, ok := effects[c.After.ID]; ok {
+			old = &v
 		}
-		// Never turn a stale execution token into a plain revision conflict.
-		// This matters when a replacement owner has not changed revision.
-		if guard != nil {
-			return kernel.Snapshot{}, kernel.ErrConflict
+		if e = kernel.PlanEffect(old, c, id, a.ReceiptOnly()); e != nil {
+			return kernel.Snapshot{}, false, e
 		}
-		if recovery != nil {
-			return kernel.Snapshot{}, kernel.ErrExecutionConflict
-		}
-		if lease == nil && authorityEpoch != 0 {
-			return kernel.Snapshot{}, kernel.ErrExecutionRequired
-		}
-		if lease != nil {
-			var currentStatus string
-			var quarantineRev int64
-			err = tx.QueryRowContext(ctx, `SELECT status,execution_quarantine_revision FROM runtime_runs WHERE run_id=?`, runID).
-				Scan(&currentStatus, &quarantineRev)
-			if err != nil {
-				return kernel.Snapshot{}, err
-			}
-			if quarantineRev != 0 {
-				return kernel.Snapshot{}, kernel.ErrExecutionQuarantined
-			}
-			if currentStatus != string(kernel.RunStatusRunning) {
-				return kernel.Snapshot{}, kernel.ErrExecutionRequired
-			}
-		}
-		if lease != nil {
-			// A different revision can be a legitimate same-owner CAS race,
-			// but checking the token first preserves lease-fencing semantics.
-			var epoch int64
-			var owner, id string
-			var expiry int64
-			err = tx.QueryRowContext(ctx, `SELECT execution_epoch,execution_owner,execution_lease_id,execution_expiry_ms FROM runtime_runs WHERE run_id=?`, runID).Scan(&epoch, &owner, &id, &expiry)
-			if err != nil {
-				return kernel.Snapshot{}, err
-			}
-			nowMS, clockErr := sqliteExecutionNow(ctx, tx)
-			if clockErr != nil {
-				return kernel.Snapshot{}, clockErr
-			}
-			if epoch != int64(lease.Epoch) || owner != lease.OwnerID || id != lease.LeaseID || expiry <= nowMS {
-				return kernel.Snapshot{}, kernel.ErrExecutionConflict
-			}
-		}
-		return kernel.Snapshot{}, kernel.ErrConflict
+		effects[c.After.ID] = c.After
 	}
+	if e = kernel.ValidateEffectFrontier(m.Record.Run, effects); e != nil {
+		return kernel.Snapshot{}, false, e
+	}
+	if m.Record.Run.Status == kernel.RunStatusCompleted || m.Record.Run.Status == kernel.RunStatusFailed || m.Record.Run.Status == kernel.RunStatusCancelled {
+		var count int
+		e = tx.QueryRowContext(ctx, `SELECT count(*) FROM runtime_runs WHERE (json_extract(CAST(run_json AS TEXT),'$.parentRunID')=? OR json_extract(CAST(run_json AS TEXT),'$.logicalParentRunID')=?) AND status NOT IN ('completed','failed','cancelled')`, id, id).Scan(&count)
+		if e != nil {
+			return kernel.Snapshot{}, false, e
+		}
+		if count != 0 {
+			return kernel.Snapshot{}, false, kernel.ErrChildExecutionBusy
+		}
+	}
+	accounting := sqlledger.Store{DB: tx}
+	ledger, e := kernel.PlanRunBudgetMutation(ctx, accounting, current.Run, m, a.Control != nil)
+	if e != nil {
+		return kernel.Snapshot{}, false, e
+	}
+	if e = accounting.Apply(ctx, id, ledger); e != nil {
+		return kernel.Snapshot{}, false, e
+	}
+	for _, c := range m.Effects {
+		if c.Before == nil {
+			_, e = tx.ExecContext(ctx, `INSERT INTO runtime_effects(effect_id,run_id,kind,phase,input_json,outcome_json) VALUES(?,?,?,?,?,?)`, c.After.ID, id, c.After.Kind, c.After.Phase, []byte(c.After.Input), []byte(c.After.Outcome))
+		} else {
+			_, e = tx.ExecContext(ctx, `UPDATE runtime_effects SET phase=?,outcome_json=? WHERE effect_id=? AND run_id=? AND phase=?`, c.After.Phase, []byte(c.After.Outcome), c.After.ID, id, c.Before.Phase)
+		}
+		if e != nil {
+			return kernel.Snapshot{}, false, conflictOrDatabaseError(e)
+		}
+	}
+	encoded, e := encodeRecord(m.Record)
+	if e != nil {
+		return kernel.Snapshot{}, false, e
+	}
+	events, e := encodeEvents(m.Events)
+	if e != nil {
+		return kernel.Snapshot{}, false, e
+	}
+	plan := statehistory.Prepare(string(current.Run.Kind), current.State, m.Record.State, manifest, m.Record.Run.Revision)
+	update := `UPDATE runtime_runs SET scope_id=?,kind=?,status=?,revision=?,run_json=?,state_json=?,checkpoint_json=?,result_json=?,event_head=event_head+?`
+	args := []any{m.Record.Run.Actor.TenantID, string(m.Record.Run.Kind), string(m.Record.Run.Status), m.Record.Run.Revision, encoded.run, plan.Physical(), encoded.checkpoint, encoded.result, len(m.Events)}
+	if revoked {
+		update += `,execution_epoch=execution_epoch+1,execution_owner='',execution_lease_id='',execution_expiry_ms=0`
+	}
+	update += ` WHERE run_id=? AND revision=?`
+	args = append(args, id, rev)
+	if a.Lease != nil {
+		update += ` AND execution_epoch=? AND execution_owner=? AND execution_lease_id=? AND execution_expiry_ms>CAST(unixepoch('subsec')*1000 AS INTEGER)`
+		args = append(args, a.Lease.Epoch, a.Lease.OwnerID, a.Lease.LeaseID)
+	}
+	res, e := tx.ExecContext(ctx, update, args...)
+	if e != nil {
+		return kernel.Snapshot{}, false, conflictOrDatabaseError(e)
+	}
+	n, e := res.RowsAffected()
+	if e != nil {
+		return kernel.Snapshot{}, false, e
+	}
+	if n != 1 {
+		return kernel.Snapshot{}, false, kernel.ErrConflict
+	}
+	if e = sqliteAppendHistory(ctx, tx, id, plan.Appends); e != nil {
+		return kernel.Snapshot{}, false, e
+	}
+	out, e := commitRunJournal(ctx, tx, m, encoded, events)
+	if e != nil {
+		return kernel.Snapshot{}, false, e
+	}
+	e = tx.Commit()
+	return out, revoked, e
+}
+
+type effectScanner interface{ Scan(...any) error }
+
+func scanEffect(row effectScanner) (kernel.Effect, error) {
+	var v kernel.Effect
+	var phase string
+	var input, outcome []byte
+	e := row.Scan(&v.ID, &v.RunID, &v.Kind, &phase, &input, &outcome)
+	v.Input, v.Outcome = json.RawMessage(input), json.RawMessage(outcome)
+	v.Phase = kernel.EffectPhase(phase)
+	if errors.Is(e, sql.ErrNoRows) {
+		e = kernel.ErrNotFound
+	}
+	return v, e
+}
+func (s *Store) LoadEffect(ctx context.Context, id string) (kernel.Effect, error) {
+	return scanEffect(s.db.QueryRowContext(ctx, `SELECT effect_id,run_id,kind,phase,input_json,outcome_json FROM runtime_effects WHERE effect_id=?`, id))
+}
+func (s *Store) ListChildren(ctx context.Context, id string) ([]kernel.Snapshot, error) {
+	rows, e := s.db.QueryContext(ctx, `SELECT run_id FROM runtime_runs WHERE json_extract(CAST(run_json AS TEXT),'$.parentRunID')=? OR json_extract(CAST(run_json AS TEXT),'$.logicalParentRunID')=? ORDER BY run_id`, id, id)
+	if e != nil {
+		return nil, e
+	}
+	var ids []string
+	for rows.Next() {
+		var id string
+		if e = rows.Scan(&id); e != nil {
+			_ = rows.Close()
+			return nil, e
+		}
+		ids = append(ids, id)
+	}
+	e = rows.Err()
+	_ = rows.Close()
+	if e != nil {
+		return nil, e
+	}
+	var out []kernel.Snapshot
+	for _, id := range ids {
+		v, e := s.Load(ctx, id)
+		if e != nil {
+			return nil, e
+		}
+		out = append(out, v)
+	}
+	return out, nil
+}
+
+// The qualified Run CAS has already committed its row within tx. Both
+// ordinary control and managed cancellation write the same journal/proof.
+func commitRunJournal(ctx context.Context, tx *sql.Tx, mutation kernel.StoreMutation, encoded encodedRecord, events []byte) (kernel.Snapshot, error) {
+	runID := mutation.Record.Run.ID
 	snapshot, err := loadTx(ctx, tx, runID)
 	if err != nil {
 		return kernel.Snapshot{}, err
@@ -644,9 +548,6 @@ func (s *Store) applyWithAuthority(ctx context.Context, lease *kernel.ExecutionL
 		return kernel.Snapshot{}, err
 	}
 	if err = writeCommitProof(ctx, tx, mutation.Record.Run, commitFingerprint(encoded, events)); err != nil {
-		return kernel.Snapshot{}, err
-	}
-	if err = tx.Commit(); err != nil {
 		return kernel.Snapshot{}, err
 	}
 	return snapshot, nil

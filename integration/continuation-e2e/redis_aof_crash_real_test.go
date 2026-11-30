@@ -17,9 +17,7 @@ import (
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/continuation"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
 	queuecore "github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/queue"
-	gormpostgres "gorm.io/driver/postgres"
 	"gorm.io/gorm"
-	"gorm.io/gorm/logger"
 )
 
 // SIGKILL is ONLY allowed for the disposable test container explicitly named
@@ -62,23 +60,8 @@ func TestStage4RealRedisAOFCrashRetainsProtectedDeliveryAndPGFence(t *testing.T)
 		defer cancel()
 		_ = exec.CommandContext(callCtx, "docker", "start", containerName).Run()
 	})
-	connectDB := func() *gorm.DB {
-		t.Helper()
-		db, err := gorm.Open(gormpostgres.Open(dsn), &gorm.Config{
-			Logger: logger.Default.LogMode(logger.Silent),
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() {
-			sqlDB, e := db.DB()
-			if e == nil {
-				_ = sqlDB.Close()
-			}
-		})
-		return db
-	}
-	db := connectDB()
+	db, isolated := isolatedPostgresDatabase(t, dsn)
+	connectDB := func() *gorm.DB { return openPostgresDatabase(t, isolated) }
 	if err := postgresadapter.Migrate(db); err != nil {
 		t.Fatal(err)
 	}

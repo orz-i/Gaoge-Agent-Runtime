@@ -20,7 +20,7 @@ func TestSelfTriggerCannotBorrowAnotherRunOrRevision(t *testing.T) {
 	}{
 		{name: "wrong source run", trigger: continuation.TriggerRunReady, sourceID: "another-run", sourceRevision: 1},
 		{name: "wrong source revision", trigger: continuation.TriggerRunReady, sourceID: "scope-candidate", sourceRevision: 2},
-		{name: "wrong tool deadline origin", trigger: continuation.TriggerToolWaitDeadline, sourceID: "another-run", sourceRevision: 1},
+		{name: "wrong tool deadline origin", trigger: continuation.TriggerToolWait, sourceID: "another-run", sourceRevision: 1},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			rt := newRuntime(t)
@@ -35,7 +35,7 @@ func TestSelfTriggerCannotBorrowAnotherRunOrRevision(t *testing.T) {
 				ExpectedRevision: run.Run.Revision, Trigger: test.trigger,
 				SourceRunID: test.sourceID, SourceRevision: test.sourceRevision,
 			}
-			if test.trigger == continuation.TriggerToolWaitDeadline {
+			if test.trigger == continuation.TriggerToolWait {
 				payload.WaitGeneration = 1
 			}
 			if err = dispatcher.Dispatch(t.Context(), payload); !errors.Is(err, continuation.ErrInvalidInput) {

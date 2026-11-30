@@ -34,6 +34,7 @@ func TestNativeToolUnknownOutcomeBlocksReplayAfterExpiry(t *testing.T) {
 		t.Fatal(err)
 	}
 	attempts, physicalEffects := 0, 0
+	confirmed := false
 	catalog, err := tools.NewRegistry([]tools.Registration{{
 		Definition: tools.Definition{Key: "effect", Name: "Effect", InputSchema: json.RawMessage(`{"type":"object"}`)},
 		Handler: tools.HandlerFunc(func(_ context.Context, req tools.ExecutionRequest) (tools.ExecutionResult, error) {
@@ -47,8 +48,7 @@ func TestNativeToolUnknownOutcomeBlocksReplayAfterExpiry(t *testing.T) {
 				clock.Advance(31 * time.Second)
 			}
 			physicalEffects++ // real side effect while caller lease might have expired
-			return tools.ExecutionResult{Content: json.RawMessage(`{"ok":true}`),
-				Receipt: tools.Receipt{ExecutionID: req.Call.ID, Disposition: "committed"}}, nil
+			return tools.ExecutionResult{}, errors.New("transport response lost after external commit")
 		}),
 	}})
 	if err != nil {
@@ -62,7 +62,7 @@ func TestNativeToolUnknownOutcomeBlocksReplayAfterExpiry(t *testing.T) {
 			RunExecution: &agent.RunExecution{OwnerID: owner, LeaseDuration: 2 * time.Minute},
 			ToolOutcomeVerifier: agent.ToolOutcomeVerifierFunc(func(_ context.Context, req tools.ExecutionRequest) (tools.ExecutionResult, error) {
 				// Simulate the provider-owned receipt lookup, NOT user input.
-				if req.RunID != "tool-retry-expiry" || req.Call.ID != "effect-tool" || physicalEffects != 1 {
+				if !confirmed || req.RunID != "tool-retry-expiry" || req.Call.ID != "effect-tool" || physicalEffects != 1 {
 					return tools.ExecutionResult{}, errors.New("provider does not confirm this COMMIT")
 				}
 				return tools.ExecutionResult{Content: json.RawMessage(`{"ok":true}`),
@@ -83,8 +83,8 @@ func TestNativeToolUnknownOutcomeBlocksReplayAfterExpiry(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected CAS failure after first physical external commit and Store lease expiry")
 	}
-	if !errors.Is(err, kernel.ErrExecutionConflict) {
-		t.Fatalf("expected stale fencing after effect, got %v", err)
+	if !errors.Is(err, agent.ErrToolOutcomeUnknown) {
+		t.Fatalf("expected an unknown outcome after the lost external result, got %v", err)
 	}
 	if physicalEffects != 1 || attempts != 2 {
 		t.Fatalf("first segment expected 1 physical effect after two invocations: attempts=%d effects=%d", attempts, physicalEffects)
@@ -101,9 +101,10 @@ func TestNativeToolUnknownOutcomeBlocksReplayAfterExpiry(t *testing.T) {
 		t.Fatalf("ambiguous physical Tool was replayed: effects=%d err=%v", physicalEffects, resumeErr)
 	}
 	if _, err := next.ReconcileToolOutcome(t.Context(), run.Run.ID,
-		resumeCandidate.Run.Revision, "wrong-call"); !errors.Is(err, agent.ErrToolOutcomeUnknown) {
+		resumeCandidate.Run.Revision, "wrong-call"); !errors.Is(err, agent.ErrToolReceiptMismatch) {
 		t.Fatalf("wrong CallID reached provider verifier: %v", err)
 	}
+	confirmed = true
 	reconciled, err := next.ReconcileToolOutcome(t.Context(), run.Run.ID,
 		resumeCandidate.Run.Revision, "effect-tool")
 	if err != nil || reconciled.Run.Revision != resumeCandidate.Run.Revision+1 {

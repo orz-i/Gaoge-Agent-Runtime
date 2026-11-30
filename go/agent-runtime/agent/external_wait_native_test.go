@@ -46,7 +46,7 @@ func TestNativeExternalResultSignalIsGuardedAndIdempotent(t *testing.T) {
 				return tools.ExecutionResult{}, errors.New("provider receipt is not yet committed")
 			}
 			return tools.ExecutionResult{Content: json.RawMessage(`{"ok":true}`),
-				Receipt: tools.Receipt{ExecutionID: req.Call.ID, Disposition: "committed"}}, nil
+				Receipt: tools.Receipt{ExecutionID: req.Call.ID, Disposition: "committed", OwnerReceiptDigest: strings.Repeat("b", 64)}}, nil
 		}),
 	})
 	if err != nil {
@@ -84,7 +84,11 @@ func TestNativeExternalResultSignalIsGuardedAndIdempotent(t *testing.T) {
 		t.Fatalf("native ready notification executed pending Tool: effects=%d err=%v", effects, err)
 	}
 	confirmed = true
-	done, err := runner.ReconcileToolOutcome(t.Context(), ready.Run.ID, ready.Run.Revision, "external-call")
+	recorded, err := runner.ReconcileToolOutcome(t.Context(), ready.Run.ID, ready.Run.Revision, "external-call")
+	if err != nil || recorded.Run.Status != kernel.RunStatusRunning {
+		t.Fatalf("read-only verifier did not record the original receipt: %+v %v", recorded.Run, err)
+	}
+	done, err := runner.Resume(t.Context(), recorded.Run.ID, recorded.Run.Revision)
 	if err != nil || done.Run.Status != kernel.RunStatusCompleted || effects != 1 || lookups != 2 {
 		t.Fatalf("verified external ready receipt did not complete: %+v effects=%d lookups=%d err=%v", done.Run, effects, lookups, err)
 	}

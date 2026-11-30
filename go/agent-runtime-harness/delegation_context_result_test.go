@@ -1,43 +1,81 @@
-package harness
+package harness_test
 
 import (
+	"context"
 	"encoding/json"
-	"errors"
 	"strings"
 	"testing"
 
+	harness "github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-harness"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/agent"
-	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/handoff"
+	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
+	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/memory"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/model"
+	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/runrelation"
+	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/tools"
 )
 
+type childSearchCatalog struct{}
+
+func (childSearchCatalog) Resolve(_ context.Context, key, _ string) (model.HostedTool, bool, error) {
+	return model.HostedTool{Key: key, DefinitionVersion: "v1"}, key == "native.search", nil
+}
+
 func TestDelegationForwardsAnswerWithoutEmbeddingNativeSearchPages(t *testing.T) {
-	f := newPR82HandoffFixture(t)
-	delegation := f.delegation()
-	if err := f.runner.prepareHandoffChild(t.Context(), f.turn, f.parent, delegation, f.startedItemID); err != nil {
-		t.Fatal(err)
-	}
-	coordinator, err := handoff.New(&pr82BoundKernelChild{runtime: f.runtime})
+	const source = "https://example.org/source"
+	page, err := json.Marshal(map[string]string{"page": strings.Repeat("large web page ", 20_000)})
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.runner.handoffs = coordinator
-	if _, err = coordinator.StartOrLoad(t.Context(), f.parentRun, delegation); !errors.Is(err, handoff.ErrChildPending) {
-		t.Fatal(err)
-	}
-	raw, err := json.Marshal(agent.Result{Content: "verified answer https://example.org/source", Citations: []string{"https://example.org/source"}, HostedToolCalls: []model.HostedToolCall{{ID: "native-receipt", ToolKey: "native.search", Status: "completed", Output: json.RawMessage(`{"page":"` + strings.Repeat("large web page ", 20_000) + `"}`)}}})
+	forwarded := ""
+	client := &agentSessionModel{generate: func(q model.Request) (model.Response, error) {
+		if q.Model == "search" {
+			return model.Response{Content: "verified answer " + source, Citations: []string{source},
+				HostedToolCalls: []model.HostedToolCall{{ID: "native-receipt", ToolKey: "native.search", Status: "completed", Output: page}}}, nil
+		}
+		for _, message := range q.Messages {
+			if message.Role == model.RoleTool {
+				forwarded = model.TextValue(message.Content)
+				return model.Response{Content: "done"}, nil
+			}
+		}
+		return model.Response{ToolCalls: []tools.Call{{ID: "search-child", ToolKey: harness.DelegationToolKey,
+			Arguments: json.RawMessage(`{"memberID":"searcher","goal":"verify source"}`)}}}, nil
+	}}
+	runs := memory.NewStore()
+	options := agentSessionOptions(t, runs, harness.NewMemoryStore(), client)
+	options.Relations, err = runrelation.New(memory.NewRunRelationStore(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	delegation.Status, delegation.Result = handoff.StatusCompleted, raw
-	forwarded, err := f.runner.delegationModelResult(t.Context(), delegation)
+	options.HostedTools = childSearchCatalog{}
+	options.NamedAgents = []harness.NamedAgent{{MemberID: "searcher", MemberRevision: "v1",
+		AgentSpec: harness.AgentSpec{Model: "search", HostedToolGrants: []agent.HostedToolGrant{{Key: "native.search", DefinitionVersion: "v1"}}}}}
+	session, err := harness.OpenAgentSession(options)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(forwarded) > 1024 || !strings.Contains(string(forwarded), "verified answer") || !strings.Contains(string(forwarded), "native-receipt") || !strings.Contains(string(forwarded), "https://example.org/source") {
-		t.Fatalf("invalid supervisor projection: %d bytes", len(forwarded))
+	out, err := session.Prompt(t.Context(), "search", "find original evidence")
+	for attempts := 0; err == nil && out.Turn.Status == harness.TurnRunning && attempts < 2; attempts++ {
+		out, err = session.Resume(t.Context(), "search")
 	}
-	if !strings.Contains(string(raw), "large web page") {
-		t.Fatal("exact child receipt was mutated")
+	if err != nil || out.Turn.Status != harness.TurnCompleted || len(out.Subtasks) != 1 {
+		t.Fatalf("delegation did not complete: %+v %v", out.Subtasks, err)
+	}
+	if len(forwarded) > 1024 || !strings.Contains(forwarded, "verified answer") || !strings.Contains(forwarded, "native-receipt") ||
+		!strings.Contains(forwarded, source) || strings.Contains(forwarded, "large web page") {
+		t.Fatalf("invalid supervisor projection of %d bytes", len(forwarded))
+	}
+	child, err := runs.Load(t.Context(), out.Subtasks[0].RunID)
+	if err != nil || child.Run.Status != kernel.RunStatusCompleted {
+		t.Fatalf("child source: %+v %v", child.Run, err)
+	}
+	view, err := agent.ViewState(child)
+	if err != nil || len(view.ModelInvocations) != 1 {
+		t.Fatalf("child invocation: %+v %v", view, err)
+	}
+	original, err := agent.ReadModelResponse(t.Context(), options.Runtime, view.ModelInvocations[0])
+	if err != nil || len(original.HostedToolCalls) != 1 || string(original.HostedToolCalls[0].Output) != string(page) {
+		t.Fatalf("original hosted evidence changed: %v", err)
 	}
 }

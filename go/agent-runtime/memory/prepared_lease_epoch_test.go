@@ -22,9 +22,10 @@ func (settlementLeaseModel) Generate(context.Context, model.Request) (model.Resp
 	return model.Response{Content: "done"}, nil
 }
 
-func TestPreparedCustodySurvivesExpiredUndispatchedLease(t *testing.T) {
+func TestPreparedRunCanCancelAfterUndispatchedLeaseExpires(t *testing.T) {
 	clock := &settlementLeaseClock{now: time.Date(2026, 11, 19, 0, 0, 0, 0, time.UTC)}
-	rt, err := kernel.New(kernel.Dependencies{Store: memory.NewStoreWithExecutionClock(clock)})
+	store := memory.NewStoreWithExecutionClock(clock)
+	rt, err := kernel.New(kernel.Dependencies{Store: store})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -36,17 +37,27 @@ func TestPreparedCustodySurvivesExpiredUndispatchedLease(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = rt.AcquireExecution(t.Context(), kernel.ExecutionAcquireRequest{RunID: prepared.Run.ID, OwnerID: "crashed-before-physical", LeaseDuration: time.Minute}); err != nil {
+	first, err := rt.AcquireExecution(t.Context(), kernel.ExecutionAcquireRequest{RunID: prepared.Run.ID, OwnerID: "crashed-before-admission", LeaseDuration: time.Minute})
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err = rt.VerifyPreparedRootSettlement(t.Context(), prepared); !errors.Is(err, kernel.ErrExecutionConflict) {
+	if _, err = r.Resume(t.Context(), prepared.Run.ID, prepared.Run.Revision); !errors.Is(err, kernel.ErrExecutionConflict) {
 		t.Fatalf("live lease was ignored: %v", err)
 	}
 	clock.now = clock.now.Add(2 * time.Minute)
-	if err = rt.VerifyPreparedRootSettlement(t.Context(), prepared); err != nil {
-		t.Fatalf("expired undispatched lease lost physical proof: %v", err)
+	current, err := rt.Load(t.Context(), prepared.Run.ID)
+	if err != nil || current.Run.Frontier != "" || current.Run.Revision != prepared.Run.Revision {
+		t.Fatalf("undispatched Run acquired an Effect: %+v %v", current.Run, err)
 	}
-	if _, err = rt.Cancel(t.Context(), prepared.Run.ID, prepared.Run.Revision, "stop before physical admission"); err != nil {
+	cancelled, err := rt.Cancel(t.Context(), prepared.Run.ID, prepared.Run.Revision, "stop before admission")
+	if err != nil || cancelled.Run.Status != kernel.RunStatusCancelled {
+		t.Fatalf("expired computation blocked Cancel: %+v %v", cancelled.Run, err)
+	}
+	bound, err := rt.WithExecution(first)
+	if err != nil {
 		t.Fatal(err)
+	}
+	if err = bound.RequireExecution(t.Context(), prepared.Run.ID); err == nil {
+		t.Fatal("cancelled Run accepted the original lease")
 	}
 }

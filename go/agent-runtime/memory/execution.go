@@ -12,15 +12,11 @@ import (
 
 type memoryExecutionState struct {
 	epoch          uint64
-	physicalEpoch  uint64 // Last actual owned callback admission, never lease churn.
 	lease          kernel.ExecutionLease
 	quarantineRev  uint64
 	quarantineGen  uint64
 	quarantineCode string
 }
-
-var _ kernel.ExecutionStore = (*Store)(nil)
-var _ kernel.ExecutionQuarantineStore = (*Store)(nil)
 
 // NewStoreWithExecutionClock supplies a deterministic Store-owned clock for
 // fault tests. The default NewStore uses the host monotonic wall-clock source.
@@ -66,17 +62,14 @@ func (store *Store) AcquireExecution(ctx context.Context, request kernel.Executi
 	}
 	store.mu.Lock()
 	defer store.mu.Unlock()
-	if err := store.nativeEntryGateLocked(request.RunID); err != nil {
-		return kernel.ExecutionLease{}, kernel.ErrChildExecutionBusy
+	snap, readErr := store.snapshotLocked(request.RunID)
+	if readErr != nil {
+		return kernel.ExecutionLease{}, readErr
 	}
-	snap, ok := store.records[request.RunID]
-	if !ok {
-		return kernel.ExecutionLease{}, kernel.ErrNotFound
+	if err := store.validateLiveRunOwners(ctx, snap.Run); err != nil {
+		return kernel.ExecutionLease{}, err
 	}
-	if _, exists := store.ownedGrantLocked(request.RunID); exists {
-		return kernel.ExecutionLease{}, kernel.ErrChildExecutionBusy
-	}
-	state := store.execution[request.RunID]
+	state := store.runs[request.RunID].execution
 	current := state.lease
 	current.Epoch = state.epoch
 	id, err := newMemoryLeaseID()
@@ -88,7 +81,7 @@ func (store *Store) AcquireExecution(ctx context.Context, request kernel.Executi
 		return kernel.ExecutionLease{}, err
 	}
 	state.epoch, state.lease = lease.Epoch, lease
-	store.execution[request.RunID] = state
+	store.setExecutionLocked(request.RunID, state)
 	return lease, nil
 }
 func (store *Store) RenewExecution(ctx context.Context, req kernel.ExecutionRenewRequest) (kernel.ExecutionLease, error) {
@@ -100,19 +93,13 @@ func (store *Store) RenewExecution(ctx context.Context, req kernel.ExecutionRene
 	}
 	store.mu.Lock()
 	defer store.mu.Unlock()
-	if err := store.nativeEntryGateLocked(req.Lease.RunID); err != nil {
-		return kernel.ExecutionLease{}, err
-	}
 	now := store.currentExecutionTime()
-	state := store.execution[req.Lease.RunID]
-	if g, ok := store.ownedGrantLocked(req.Lease.RunID); ok && !g.grant.MatchesExecution(req.Lease) {
-		return kernel.ExecutionLease{}, kernel.ErrExecutionConflict
-	}
+	state := store.runs[req.Lease.RunID].execution
 	if !activeMemoryLease(state, req.Lease, now) {
 		return kernel.ExecutionLease{}, kernel.ErrExecutionConflict
 	}
 	state.lease.ExpiresAt = now.Add(req.LeaseDuration)
-	store.execution[req.Lease.RunID] = state
+	store.setExecutionLocked(req.Lease.RunID, state)
 	return state.lease, nil
 }
 func (store *Store) ReleaseExecution(ctx context.Context, lease kernel.ExecutionLease) error {
@@ -124,57 +111,13 @@ func (store *Store) ReleaseExecution(ctx context.Context, lease kernel.Execution
 	}
 	store.mu.Lock()
 	defer store.mu.Unlock()
-	if err := store.nativeEntryGateLocked(lease.RunID); err != nil {
-		return err
-	}
-	if _, exists := store.ownedGrantLocked(lease.RunID); exists {
-		return kernel.ErrChildExecutionBusy
-	}
-	state := store.execution[lease.RunID]
+	state := store.runs[lease.RunID].execution
 	if !activeMemoryLease(state, lease, store.currentExecutionTime()) {
 		return kernel.ErrExecutionConflict
 	}
 	state.lease = kernel.ExecutionLease{} // Preserve epoch; old token stays fenced.
-	store.execution[lease.RunID] = state
+	store.setExecutionLocked(lease.RunID, state)
 	return nil
-}
-func (store *Store) ApplyExecution(ctx context.Context, lease kernel.ExecutionLease, expectedRevision uint64, mutation kernel.StoreMutation) (kernel.Snapshot, error) {
-	if store == nil || ctx == nil || !validMemoryLease(lease) || expectedRevision == 0 || mutation.Record.Run.ID != lease.RunID || mutation.Record.Run.Revision != expectedRevision+1 {
-		return kernel.Snapshot{}, kernel.ErrInvalidInput
-	}
-	if err := ctx.Err(); err != nil {
-		return kernel.Snapshot{}, err
-	}
-	store.mu.Lock()
-	defer store.mu.Unlock()
-	if err := store.nativeEntryGateLocked(lease.RunID); err != nil {
-		return kernel.Snapshot{}, err
-	}
-	state := store.execution[lease.RunID]
-	if g, ok := store.ownedGrantLocked(lease.RunID); ok && !g.grant.MatchesExecution(lease) {
-		return kernel.Snapshot{}, kernel.ErrExecutionConflict
-	}
-	if state.quarantineRev != 0 {
-		return kernel.Snapshot{}, kernel.ErrExecutionQuarantined
-	}
-	if !activeMemoryLease(state, lease, store.currentExecutionTime()) {
-		return kernel.Snapshot{}, kernel.ErrExecutionConflict
-	}
-	current, ok := store.records[lease.RunID]
-	if !ok {
-		return kernel.Snapshot{}, kernel.ErrNotFound
-	}
-	if mutation.Ledger != nil && current.Run.ParentRunID != "" {
-		if _, err := store.validateLiveRunOwners(ctx, current.Run); err != nil {
-			return kernel.Snapshot{}, err
-		}
-	}
-	if current.Run.Status != kernel.RunStatusRunning {
-		// Even the incumbent owner cannot lift a manual approval/budget gate.
-		// Only a Feature-validated ApplyControl can release it.
-		return kernel.Snapshot{}, kernel.ErrExecutionRequired
-	}
-	return store.applyLocked(ctx, lease.RunID, expectedRevision, mutation, false)
 }
 
 // CheckExecution obtains the Store-owned clock under the same mutex as epoch
@@ -188,17 +131,14 @@ func (store *Store) CheckExecution(ctx context.Context, runID string, lease *ker
 	}
 	store.mu.RLock()
 	defer store.mu.RUnlock()
-	if err := store.nativeEntryGateLocked(runID); err != nil {
-		return err
-	}
-	snap, ok := store.records[runID]
-	if !ok {
-		return kernel.ErrNotFound
+	snap, readErr := store.snapshotLocked(runID)
+	if readErr != nil {
+		return readErr
 	}
 	if snap.Run.Status == kernel.RunStatusCompleted || snap.Run.Status == kernel.RunStatusFailed || snap.Run.Status == kernel.RunStatusCancelled {
 		return kernel.ErrTerminal
 	}
-	state := store.execution[runID]
+	state := store.runs[runID].execution
 	if state.quarantineRev != 0 {
 		return kernel.ErrExecutionQuarantined
 	}
@@ -207,9 +147,6 @@ func (store *Store) CheckExecution(ctx context.Context, runID string, lease *ker
 			return kernel.ErrExecutionRequired
 		}
 		return nil
-	}
-	if g, ok := store.ownedGrantLocked(runID); ok && !g.grant.MatchesExecution(*lease) {
-		return kernel.ErrExecutionConflict
 	}
 	if !validMemoryLease(*lease) || lease.RunID != runID {
 		return kernel.ErrExecutionConflict
@@ -222,3 +159,5 @@ func (store *Store) CheckExecution(ctx context.Context, runID string, lease *ker
 	}
 	return nil
 }
+
+var _ kernel.Store = (*Store)(nil)

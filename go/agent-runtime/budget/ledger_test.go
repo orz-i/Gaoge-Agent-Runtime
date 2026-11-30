@@ -253,7 +253,7 @@ func TestProvenUnsentBudgetRequeueRefusesUnrelatedLedgerRevisionChange(t *testin
 
 func TestProvenUnsentRequeueNeverRefundsPhysicalToolDispatch(t *testing.T) {
 	coordinator := newLedger(t, budget.Limits{MaxToolCalls: 1})
-	request := budget.Reservation{ID: "tool:physical-effect", RunID: "root", RequestHash: "tool-input", Requested: budget.Usage{ToolCalls: 1}}
+	request := budget.Reservation{ID: budget.ToolReservationID("root", "physical-effect"), RunID: "root", RequestHash: "tool-input", Requested: budget.Usage{ToolCalls: 1}}
 	if _, err := coordinator.Reserve(t.Context(), "turn", request, true); err != nil {
 		t.Fatal(err)
 	}

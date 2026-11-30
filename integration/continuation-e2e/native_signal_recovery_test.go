@@ -16,7 +16,6 @@ import (
 	"github.com/google/uuid"
 	postgresadapter "github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-postgres"
 	redisadapter "github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-redis"
-	continuationadapter "github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/adapters/continuation"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/agent"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/continuation"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
@@ -24,9 +23,7 @@ import (
 	queuecore "github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/queue"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/runrelation"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/tools"
-	gormpostgres "gorm.io/driver/postgres"
 	"gorm.io/gorm"
-	"gorm.io/gorm/logger"
 )
 
 type hostedSignalModel struct {
@@ -100,21 +97,8 @@ func TestRealPostgresRedisNativeEarlySignalProviderRecovery(t *testing.T) {
 		}
 		return syncHostFile(providerJournal, data)
 	}
-	openDB := func() *gorm.DB {
-		t.Helper()
-		db, err := gorm.Open(gormpostgres.Open(dsn), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() {
-			sqlDB, e := db.DB()
-			if e == nil {
-				_ = sqlDB.Close()
-			}
-		})
-		return db
-	}
-	db := openDB()
+	db, isolated := isolatedPostgresDatabase(t, dsn)
+	openDB := func() *gorm.DB { return openPostgresDatabase(t, isolated) }
 	if err := postgresadapter.Migrate(db); err != nil {
 		t.Fatal(err)
 	}
@@ -191,7 +175,7 @@ func TestRealPostgresRedisNativeEarlySignalProviderRecovery(t *testing.T) {
 				}
 				return tools.ExecutionResult{
 					Content: json.RawMessage("{\"ok\":true}"),
-					Receipt: tools.Receipt{ExecutionID: request.Call.ID, Disposition: "committed"},
+					Receipt: tools.Receipt{ExecutionID: request.Call.ID, Disposition: "committed", OwnerReceiptDigest: kernel.Digest(recorded)},
 				}, nil
 			}),
 		})
@@ -266,7 +250,7 @@ func TestRealPostgresRedisNativeEarlySignalProviderRecovery(t *testing.T) {
 		Outbox: postgresadapter.NewKernelStore(db), Queue: queue, Relations: relations,
 		Runs:                projectorRuntime,
 		RequireDurableQueue: true, ProjectorID: id + "-projector",
-	}, continuationadapter.Triggers()...)
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -283,7 +267,7 @@ func TestRealPostgresRedisNativeEarlySignalProviderRecovery(t *testing.T) {
 		if err = json.Unmarshal(job.Payload, &payload); err != nil {
 			t.Fatal(err)
 		}
-		if payload.RunID == id && payload.Trigger == continuation.TriggerToolResultReady &&
+		if payload.RunID == id && payload.Trigger == continuation.TriggerToolWait &&
 			payload.WaitGeneration == pending.Generation {
 			readyJob = job
 		}

@@ -32,7 +32,7 @@ func TestRealPostgresExpiredExecutionCannotCommitAfterRowLockWait(t *testing.T) 
 		t.Fatal(err)
 	}
 	created, err := rt.Create(ctx, kernel.CreateRequest{
-		ID: "expiry-lock-wait", Kind: "agent", ExecutionRequired: true,
+		ID: "expiry-lock-wait", Kind: "test", ExecutionRequired: true,
 		Actor:  kernel.ActorRef{TenantID: "tenant", ActorID: "actor"},
 		Thread: kernel.ThreadRef{Kind: "conversation", ID: "thread"},
 		Goal:   "reject an expired owner after a row-lock wait", State: json.RawMessage(`{}`),

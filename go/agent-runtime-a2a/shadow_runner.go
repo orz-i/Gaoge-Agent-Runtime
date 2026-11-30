@@ -127,10 +127,6 @@ func (runner *ShadowRunner) MatchesRemoteDelegation(d handoff.Delegation) bool {
 		runner.revision != "" && d.MemberID == TargetPrefix+runner.targetID && d.MemberRevision == runner.revision
 }
 
-func (runner *ShadowRunner) CancelRemote(ctx context.Context, id string, revision uint64) (kernel.Snapshot, error) {
-	return runner.cancelRunAtRevision(ctx, id, revision)
-}
-
 // ObservesFrozenRemoteShadow is the first-party, read-only ownership
 // attestation used by Harness receipt and cancellation checks. It makes no
 // network call and never applies a Kernel mutation. Frozen origin/Invocation
@@ -172,7 +168,8 @@ func (runner *ShadowRunner) StartRun(ctx context.Context, request agent.StartReq
 	// but its source must still be authenticated on every later read.
 	initial := kernel.Snapshot{Run: kernel.Run{
 		ID: runID, Kind: RunKind, Actor: request.Actor, Thread: request.Thread,
-		RequestID: strings.TrimSpace(request.RequestID), Goal: goal,
+		LogicalParentRunID: request.LogicalParentRunID,
+		RequestID:          strings.TrimSpace(request.RequestID), Goal: goal,
 		Revision: 1, Status: kernel.RunStatusRunning,
 	}}
 	proof, err := runner.proofMAC(initial, state, initial.Run.Revision,
@@ -187,7 +184,8 @@ func (runner *ShadowRunner) StartRun(ctx context.Context, request agent.StartReq
 	}
 	snapshot, err := runner.runtime.Create(ctx, kernel.CreateRequest{
 		ID: runID, Kind: RunKind, Actor: request.Actor, Thread: request.Thread,
-		RequestID: request.RequestID, Goal: goal, State: encoded,
+		LogicalParentRunID: request.LogicalParentRunID,
+		RequestID:          request.RequestID, Goal: goal, State: encoded,
 		Events: []kernel.EventDraft{{Type: "a2a.remote_started", Message: "A2A remote child started"}},
 	})
 	if err != nil {
@@ -199,6 +197,11 @@ func (runner *ShadowRunner) StartRun(ctx context.Context, request agent.StartReq
 	// A delayed Create success cannot authorize a physical Send after caller
 	// cancellation. The original signed CAS elects the first dispatch; its
 	// reservation is never re-sent during read-only recovery.
+	send := SendRequest{MessageID: state.MessageID, Text: goal}
+	input, err := json.Marshal(send)
+	if err != nil {
+		return snapshot, err
+	}
 	snapshot, err = handoff.AdmitRemoteFirstDispatch(ctx, runner.runtime, snapshot,
 		func(candidate kernel.Snapshot) bool {
 			candidateState, decodeErr := runner.decodeState(candidate)
@@ -209,14 +212,12 @@ func (runner *ShadowRunner) StartRun(ctx context.Context, request agent.StartReq
 		func(callCtx context.Context, current kernel.Snapshot) (kernel.Snapshot, error) {
 			return runner.applyAttested(callCtx, current, state, kernel.Mutation{Status: kernel.RunStatusRunning,
 				Events: []kernel.EventDraft{{Type: "a2a.remote_first_dispatch_admitted",
-					Message: "Original A2A SendMessage dispatch claimed"}}})
+					Message: "Original A2A SendMessage dispatch claimed"}}}, input)
 		})
 	if err != nil {
 		return snapshot, errors.Join(ErrRemoteOutcomeUnknown, err)
 	}
-	interaction, sendErr := runner.client.SendMessage(ctx, runner.discovery, SendRequest{
-		MessageID: state.MessageID, Text: goal,
-	})
+	interaction, sendErr := runner.client.SendMessage(ctx, runner.discovery, send)
 	if sendErr != nil {
 		// The provider may have accepted the message before the HTTP reply
 		// was lost. Signed terminal failure would strand a live remote task
@@ -289,24 +290,11 @@ func (runner *ShadowRunner) LoadRun(ctx context.Context, runID string) (kernel.S
 	return runner.applyTask(ctx, snapshot, state, remote)
 }
 
-// CancelRun uses the current revision as an implicit one-shot control source.
-// The public Plugin additionally pins the caller's original revision.
-func (runner *ShadowRunner) CancelRun(ctx context.Context, runID string) (kernel.Snapshot, error) {
-	if runner == nil || runner.runtime == nil {
-		return kernel.Snapshot{}, ErrInvalidShadowRunner
-	}
-	original, err := runner.runtime.Load(ctx, runID)
-	if err != nil {
-		return original, err
-	}
-	return runner.cancelRunAtRevision(ctx, runID, original.Run.Revision)
-}
-
-// cancelRunAtRevision gives one physical CancelTask the same durable CAS
+// CancelRemote gives one physical CancelTask the same durable CAS
 // admission as Resume input. An existing input/cancel callback which has not
 // returned can never race a successful cancellation ACK. No locks, TTLs or
 // process-local state grant authority; the sealed Store revision does.
-func (runner *ShadowRunner) cancelRunAtRevision(
+func (runner *ShadowRunner) CancelRemote(
 	ctx context.Context, runID string, expectedRevision uint64,
 ) (kernel.Snapshot, error) {
 	if runner == nil || runner.runtime == nil || expectedRevision == 0 {
@@ -323,7 +311,12 @@ func (runner *ShadowRunner) cancelRunAtRevision(
 	if err != nil || !shadowRunRefreshable(snapshot.Run.Status) {
 		return snapshot, err
 	}
-	if state.PendingCancel || (state.PendingMessageID != "" && !state.PendingMessageReturned) {
+	if state.PendingCancel {
+		// Recovery observes the original Task only. The protocol's persisted
+		// admission, not a Host receipt or a new caller, forbids another RPC.
+		return runner.LoadRun(ctx, runID)
+	}
+	if state.PendingMessageID != "" && !state.PendingMessageReturned {
 		return snapshot, ErrRemoteOutcomeUnknown
 	}
 	if state.RemoteTaskID == "" || state.RemoteContextID == "" {
@@ -387,21 +380,10 @@ func (runner *ShadowRunner) cancelRunAtRevision(
 // durable, uniquely identified user message. The MessageID is correlation,
 // NOT proof that a remote peer deduplicates sends. Only the pending input hash
 // is persisted locally; message content stays in the caller request.
-func (runner *ShadowRunner) ResumeRun(ctx context.Context, runID, text string) (kernel.Snapshot, error) {
-	if runner == nil || runner.runtime == nil || strings.TrimSpace(runID) == "" || strings.TrimSpace(text) == "" {
-		return kernel.Snapshot{}, ErrInvalidShadowRunner
-	}
-	snapshot, err := runner.runtime.Load(ctx, strings.TrimSpace(runID))
-	if err != nil {
-		return snapshot, err
-	}
-	return runner.resumeRunAtRevision(ctx, runID, snapshot.Run.Revision, text)
-}
-
-// resumeRunAtRevision binds the caller's original wait revision all the way
+// It binds the caller's original wait revision all the way
 // through the Store CAS granting the physical SendMessage. A resolver or GET
 // may not transparently select a newer prompt or cancellation state.
-func (runner *ShadowRunner) resumeRunAtRevision(
+func (runner *ShadowRunner) ResumeRun(
 	ctx context.Context, runID string, expectedRevision uint64, text string,
 ) (kernel.Snapshot, error) {
 	if runner == nil || runner.runtime == nil || expectedRevision == 0 || strings.TrimSpace(runID) == "" || strings.TrimSpace(text) == "" {

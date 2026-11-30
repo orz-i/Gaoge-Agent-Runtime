@@ -6,14 +6,37 @@ import (
 	"testing"
 	"time"
 
+	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/internal/featurecontrol"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
 )
 
 func TestPausedBudgetIsNonterminalCASLifecycle(t *testing.T) {
 	t.Parallel()
 	runtime := newTestRuntime(t)
-	started := createTestRun(t, runtime, nil)
-	paused, err := runtime.Apply(t.Context(), started.Run.ID, started.Run.Revision, kernel.Mutation{
+	started, err := runtime.Create(t.Context(), kernel.CreateRequest{
+		Kind: testRunKind, Actor: kernel.ActorRef{TenantID: testTenantID, ActorID: testActorID},
+		Thread: kernel.ThreadRef{Kind: testThreadKind, ID: testThreadID}, Goal: testGoal,
+		State: json.RawMessage(`{}`), ExecutionRequired: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	claim := func() *kernel.Runtime {
+		t.Helper()
+		lease, err := runtime.AcquireExecution(t.Context(), kernel.ExecutionAcquireRequest{
+			RunID: started.Run.ID, OwnerID: "budget-worker", LeaseDuration: time.Minute,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		bound, err := runtime.WithExecution(lease)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return bound
+	}
+	owner := claim()
+	paused, err := owner.Apply(t.Context(), started.Run.ID, started.Run.Revision, kernel.Mutation{
 		Status: kernel.RunStatusPausedBudget, State: json.RawMessage(`{"paused":"model"}`),
 		ErrorCode: "agent.model_allowance_exhausted",
 		Events:    []kernel.EventDraft{{Type: "agent.budget_paused", Message: "model_calls"}},
@@ -32,22 +55,34 @@ func TestPausedBudgetIsNonterminalCASLifecycle(t *testing.T) {
 	}); !errors.Is(err, kernel.ErrInvalidInput) {
 		t.Fatalf("budget pause cannot be treated as approval: %v", err)
 	}
-	resumed, err := runtime.Apply(t.Context(), paused.Run.ID, paused.Run.Revision, kernel.Mutation{
+	resume := kernel.Mutation{
 		Status: kernel.RunStatusRunning, State: json.RawMessage(`{"paused":false}`),
 		Events: []kernel.EventDraft{{Type: "agent.allowance_granted", Wakeup: true}},
-	})
-	if err != nil || resumed.Run.EndedAt != nil || resumed.Run.ErrorCode != "" {
-		t.Fatalf("resume=%#v err=%v", resumed.Run, err)
+	}
+	for _, caller := range []*kernel.Runtime{runtime, owner} {
+		if _, err = caller.Apply(t.Context(), paused.Run.ID, paused.Run.Revision, resume); !errors.Is(err, kernel.ErrExecutionRequired) {
+			t.Fatalf("unguarded write resumed a paused Run: %v", err)
+		}
+	}
+	guard := kernel.ControlGuard{Kind: kernel.ControlAllowance, BlockedCode: paused.Run.ErrorCode}
+	proof := featurecontrol.Seal(paused.Run.ID, paused.Run.Revision, string(guard.Kind), guard.BlockedCode, resume.State, resume.Checkpoint)
+	resumed, revoked, err := runtime.ApplyControl(t.Context(), paused.Run.ID, paused.Run.Revision, guard, resume, proof)
+	if err != nil || !revoked || resumed.Run.EndedAt != nil || resumed.Run.ErrorCode != "" {
+		t.Fatalf("resume=%#v revoked=%v err=%v", resumed.Run, revoked, err)
 	}
 	if _, err = runtime.Apply(t.Context(), resumed.Run.ID, paused.Run.Revision, kernel.Mutation{
 		Status: kernel.RunStatusRunning, State: json.RawMessage(`{}`),
 	}); !errors.Is(err, kernel.ErrConflict) {
 		t.Fatalf("double resume: %v", err)
 	}
-	failed, err := runtime.Apply(t.Context(), resumed.Run.ID, resumed.Run.Revision, kernel.Mutation{
+	fail := kernel.Mutation{
 		Status: kernel.RunStatusFailed, State: resumed.State,
 		ErrorCode: "other.failure",
-	})
+	}
+	if _, err = runtime.Apply(t.Context(), resumed.Run.ID, resumed.Run.Revision, fail); !errors.Is(err, kernel.ErrExecutionRequired) {
+		t.Fatalf("unfenced write after allowance: %v", err)
+	}
+	failed, err := claim().Apply(t.Context(), resumed.Run.ID, resumed.Run.Revision, fail)
 	if err != nil || failed.Run.EndedAt == nil {
 		t.Fatalf("failure after resume: %#v %v", failed.Run, err)
 	}

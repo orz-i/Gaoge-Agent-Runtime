@@ -47,7 +47,7 @@ func runNativeToolBudget(t *testing.T, factory func(*testing.T) ExecutionBudgetS
 		t.Run(tc.name, func(t *testing.T) {
 			f := factory(t)
 			ctx := t.Context()
-			wrapped := &nativeBudgetFault{ea1AgentAdmissionStore: ea1AgentAdmissionWrap(t, f.Store), LedgerStore: f.Ledger, event: tc.event, after: tc.after, contend: tc.contend}
+			wrapped := &nativeBudgetFault{Store: f.Store, LedgerStore: f.Ledger, event: tc.event, after: tc.after, contend: tc.contend}
 			var store kernel.Store = wrapped
 			var ledgerStore budget.LedgerStore = wrapped
 			if tc.child {
@@ -61,7 +61,7 @@ func runNativeToolBudget(t *testing.T, factory func(*testing.T) ExecutionBudgetS
 				if _, err := rt.Create(ctx, kernel.CreateRequest{ID: "parent", Kind: "workflow", Budget: &budget.RunEnrollment{ScopeID: "scope", Limits: budget.Limits{MaxLLMCalls: 2, MaxToolCalls: 2, MaxConcurrentRuns: 2}}, Actor: actor, Thread: thread, Goal: "parent", State: json.RawMessage(`{}`)}); err != nil {
 					t.Fatal(err)
 				}
-				start.ID, start.ParentRunID, start.RequestID, start.OriginFingerprint = "child", "parent", "child-source", agent.FrozenOriginFingerprint([]byte(`{}`))
+				start.ID, start.LogicalParentRunID, start.RequestID, start.OriginFingerprint = "child", "parent", "child-source", agent.FrozenOriginFingerprint([]byte(`{}`))
 			}
 			models, sends := 0, 0
 			var physical tools.ExecutionRequest
@@ -83,11 +83,11 @@ func runNativeToolBudget(t *testing.T, factory func(*testing.T) ExecutionBudgetS
 				}
 				found, ok, e := agent.FrozenPendingDispatch(snap)
 				l, e2 := f.Ledger.LoadBudget(c, "scope")
-				res := l.Reservations["tool:"+q.RunID+":"+q.Call.ID]
-				if e != nil || e2 != nil || !ok || found.ID != q.Call.ID || !res.Dispatched || res.Status != budget.ReservationHeld || res.RequestHash != kernel.ManagedDigest(q) {
+				res := l.Reservations[budget.ToolReservationID(q.RunID, q.Call.ID)]
+				if e != nil || e2 != nil || !ok || found.ID != q.Call.ID || !res.Dispatched || res.Status != budget.ReservationHeld || res.RequestHash != kernel.Digest(q) {
 					t.Fatalf("physical handler without paired admission: %v %v %+v", e, e2, res)
 				}
-				receipt = tools.ExecutionResult{Content: json.RawMessage(`{ "result": true }`), Receipt: tools.Receipt{ExecutionID: q.Call.ID, Disposition: "committed", OwnerReceiptDigest: kernel.ManagedDigest("owner")}}
+				receipt = tools.ExecutionResult{Content: json.RawMessage(`{ "result": true }`), Receipt: tools.Receipt{ExecutionID: q.Call.ID, Disposition: "committed", OwnerReceiptDigest: kernel.Digest("owner")}}
 				switch tc.name {
 				case "unknown":
 					return tools.ExecutionResult{}, agent.ErrToolOutcomeUnknown
@@ -106,13 +106,13 @@ func runNativeToolBudget(t *testing.T, factory func(*testing.T) ExecutionBudgetS
 				if e != nil {
 					t.Fatal(e)
 				}
-				d := agent.Dependencies{Runtime: rt, Model: p, Catalog: registry, Executor: registry, BoundedBudget: b, StartControlPreflight: func(context.Context, agent.StartRequest) error { return nil }}
+				d := agent.Dependencies{Runtime: rt, Model: p, Catalog: registry, Executor: registry, BoundedBudget: b}
 				if verify {
 					d.ToolOutcomeVerifier = agent.ToolOutcomeVerifierFunc(func(_ context.Context, q tools.ExecutionRequest) (tools.ExecutionResult, error) {
 						if tc.sends == 0 {
 							return tools.ExecutionResult{}, agent.ErrToolOutcomeUnknown
 						}
-						if kernel.ManagedDigest(q) != kernel.ManagedDigest(physical) {
+						if kernel.Digest(q) != kernel.Digest(physical) {
 							t.Fatal("verifier request changed")
 						}
 						return tools.CloneExecutionResult(receipt), nil
@@ -126,7 +126,7 @@ func runNativeToolBudget(t *testing.T, factory func(*testing.T) ExecutionBudgetS
 			}
 			r := makeRunner(rt, ledgerStore, false)
 			final, callErr := r.StartRun(ctx, start)
-			success := tc.name == "success" || tc.name == "child-success" || tc.name == "refusal" || tc.name == "receipt-contended"
+			success := tc.name == "success" || tc.name == "child-success" || tc.name == "refusal" || tc.name == "receipt-contended" || tc.name == "receipt-ack"
 			if success && (callErr != nil || final.Run.Status != kernel.RunStatusCompleted) {
 				t.Fatalf("complete: %s %v", final.Run.Status, callErr)
 			}
@@ -147,7 +147,7 @@ func runNativeToolBudget(t *testing.T, factory func(*testing.T) ExecutionBudgetS
 			if e != nil {
 				t.Fatal(e)
 			}
-			res, exists := l.Reservations["tool:"+start.ID+":call"]
+			res, exists := l.Reservations[budget.ToolReservationID(start.ID, "call")]
 			_, pending, e := agent.FrozenPendingDispatch(snap)
 			if e != nil || exists != tc.dispatched || res.Dispatched != tc.dispatched || (res.Status == budget.ReservationSettled) != tc.settled || pending != (tc.dispatched && !tc.settled) {
 				t.Fatalf("split Tool facts: pending=%v ledger=%+v err=%v original=%v", pending, res, e, callErr)
@@ -155,7 +155,10 @@ func runNativeToolBudget(t *testing.T, factory func(*testing.T) ExecutionBudgetS
 			if tc.settled && res.Usage.ToolCalls != 1 {
 				t.Fatal("double charge or missing charge")
 			}
-			if tc.name == "receipt-before" || tc.name == "receipt-ack" || tc.name == "unknown" || tc.name == "pending" || tc.name == "dispatch-ack" {
+			if tc.name == "receipt-ack" && (snap.Run.Status != kernel.RunStatusCompleted || l.View(start.ID).Usage.ToolCalls != 1) {
+				t.Fatalf("receipt ACK was lost without atomic recovery: %s %+v", snap.Run.Status, res)
+			}
+			if tc.name == "receipt-before" || tc.name == "unknown" || tc.name == "pending" || tc.name == "dispatch-ack" {
 				reopened := makeRunner(ea1StartRuntime(t, f.Store), f.Ledger, true)
 				if !tc.settled {
 					repaired, e := reopened.ReconcileToolOutcome(ctx, start.ID, snap.Run.Revision, "call")
@@ -175,7 +178,7 @@ func runNativeToolBudget(t *testing.T, factory func(*testing.T) ExecutionBudgetS
 					t.Fatalf("consume original Tool receipt: %s %v sends=%d", completed.Run.Status, e, sends)
 				}
 				l, e = f.Ledger.LoadBudget(ctx, "scope")
-				if e != nil || l.Reservations["tool:"+start.ID+":call"].Status != budget.ReservationSettled || l.View(start.ID).Usage.ToolCalls != 1 {
+				if e != nil || l.Reservations[budget.ToolReservationID(start.ID, "call")].Status != budget.ReservationSettled || l.View(start.ID).Usage.ToolCalls != 1 {
 					t.Fatalf("original Tool accounting: %v %+v", e, l)
 				}
 			}

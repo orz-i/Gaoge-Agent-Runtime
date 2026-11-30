@@ -21,7 +21,6 @@ import (
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/memory"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/model"
-	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/plugin"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/runrelation"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/tools"
 	"gorm.io/gorm"
@@ -31,18 +30,34 @@ type generationModel struct {
 	calls             int
 	failFirst         bool
 	delegateEveryRoot bool
+	continueFirst     bool
+	unknownChild      bool
 }
 
 var generationBackends = []string{"memory", "sql", "native-sqlite"}
 
-func generationNativeSQLite(t *testing.T) *nativesqlite.Store {
+func generationNativeSQLite(t *testing.T, reopen ...*func() kernel.Store) *nativesqlite.Store {
 	t.Helper()
 	dir := testprofile.Dir(t)
-	s, err := nativesqlite.CreateNew(t.Context(), filepath.Join(dir, "kernel.sqlite"))
+	path := filepath.Join(dir, "kernel.sqlite")
+	s, err := nativesqlite.CreateNew(t.Context(), path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = s.Close() })
+	if len(reopen) != 0 {
+		*reopen[0] = func() kernel.Store {
+			if err := s.Close(); err != nil {
+				t.Fatal(err)
+			}
+			next, err := nativesqlite.OpenExisting(t.Context(), path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			s = next
+			return s
+		}
+	}
 	return s
 }
 
@@ -51,7 +66,14 @@ func (*generationModel) PlanTokenAdmission(context.Context, model.Request) (mode
 }
 func (m *generationModel) Generate(_ context.Context, req model.Request) (model.Response, error) {
 	m.calls++
+	if m.unknownChild && req.Model == "specialist-model" {
+		return model.Response{}, agent.ErrModelOutcomeUnknown
+	}
 	response := model.Response{Usage: &model.Usage{InputTokens: 20, OutputTokens: 10}}
+	if m.continueFirst && m.calls == 1 {
+		response.Content, response.Continue = "original continuation", true
+		return response, nil
+	}
 	if m.failFirst && m.calls == 1 {
 		return response, model.NewResponseRejectedError(model.NewClassifiedError(errors.New("known refusal"), "model.upstream_request_invalid"))
 	}
@@ -65,7 +87,6 @@ func (m *generationModel) Generate(_ context.Context, req model.Request) (model.
 
 type generationStore interface {
 	harness.Store
-	budget.LedgerStore
 }
 type generationClock struct{}
 
@@ -104,11 +125,22 @@ func newGenerationHarnessBackend(t *testing.T, backend string, m *generationMode
 		relationStore = postgres.NewRunRelationStore(db)
 	}
 	if backend == "native-sqlite" {
-		s := generationNativeSQLite(t)
+		var reopen func() kernel.Store
+		s := generationNativeSQLite(t, &reopen)
 		ks, relationStore = s, nativesqlite.NewRunRelationStore(s)
+		defer func() {
+			if capture, ok := hs.(interface{ setGenerationReopen(func() kernel.Store) }); ok {
+				capture.setGenerationReopen(reopen)
+			}
+		}()
 	}
 	for _, wrap := range wrappers {
 		hs = wrap(hs)
+	}
+	if capture, ok := hs.(interface {
+		wrapGenerationKernel(kernel.Store) kernel.Store
+	}); ok {
+		ks = capture.wrapGenerationKernel(ks)
 	}
 	rt, err := kernel.New(kernel.Dependencies{Store: ks})
 	if err != nil {
@@ -121,7 +153,7 @@ func newGenerationHarnessBackend(t *testing.T, backend string, m *generationMode
 	if capture, ok := hs.(interface{ setGenerationRelations(*runrelation.Registry) }); ok {
 		capture.setGenerationRelations(relations)
 	}
-	deps := harness.BudgetAuthorityDependencies{Store: hs, Relations: relations, Meter: m, Clock: generationClock{}}
+	deps := harness.BudgetAuthorityDependencies{Runtime: rt, Store: hs, Relations: relations, Meter: m, Clock: generationClock{}}
 	shared, err := harness.NewBudgetAuthority(deps)
 	if err != nil {
 		t.Fatal(err)
@@ -137,15 +169,34 @@ func newGenerationHarnessBackend(t *testing.T, backend string, m *generationMode
 	}
 	original, err := agent.NewRunner(agent.Dependencies{Runtime: rt, Model: m, Catalog: registry, Executor: registry,
 		ToolOutcomeVerifier: d,
-		RunMiddleware:       []plugin.RunMiddleware{bounded}, ModelMiddleware: []plugin.ModelMiddleware{bounded}, ToolMiddleware: []plugin.ToolMiddleware{bounded}})
+		BoundedBudget:       bounded})
 	if err != nil {
 		t.Fatal(err)
 	}
-	c, err := handoff.NewDeferredAgent(original)
+	var remote handoff.ChildRunnerResolver
+	if capture, ok := hs.(interface {
+		generationRemote(*kernel.Runtime) handoff.ChildRunnerResolver
+	}); ok {
+		remote = capture.generationRemote(rt)
+	}
+	c, err := handoff.New(handoff.Config{Local: original, PrepareLocal: true, Remote: remote})
 	if err != nil {
 		t.Fatal(err)
 	}
-	r, err := harness.NewRunner(harness.Dependencies{Runtime: rt, Agent: original, Store: hs, Clock: generationClock{}, Handoffs: c, Relations: relations, Budget: shared, DelegationPolicy: generationPolicy{}})
+	if capture, ok := hs.(interface {
+		setGenerationBudget(*harness.BudgetAuthority)
+	}); ok {
+		capture.setGenerationBudget(shared)
+	}
+	hd := harness.Dependencies{Runtime: rt, Agent: original, Store: hs, Clock: generationClock{}, Handoffs: c, Relations: relations, Budget: shared, DelegationPolicy: generationPolicy{}}
+	if remote != nil {
+		hd.DelegationPolicy = remoteGenerationPolicy{}
+	}
+	hostOnly, _ := hs.(interface{ hostProtocolFixture() bool })
+	if hostOnly != nil && hostOnly.hostProtocolFixture() {
+		hd.Budget = nil
+	}
+	r, err := harness.NewRunner(hd)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -163,10 +214,16 @@ func newGenerationHarnessBackend(t *testing.T, backend string, m *generationMode
 				ToolKeys: []string{harness.DelegationToolKey}},
 		},
 	}
+	if hostOnly != nil && hostOnly.hostProtocolFixture() {
+		req.Config.SharedBudget = nil
+	}
+	if remote != nil {
+		req.Config.DelegationPolicy.NamedAgents = []harness.NamedAgentSnapshot{{MemberID: "researcher", MemberRevision: "v3", Remote: true}}
+	}
 	return r, hs, rt, original, req
 }
 
-// CI's PostgreSQL/Redis integration job sets TEST_POSTGRES_DSN. The exact same
+// TEST_POSTGRES_DSN runs the same
 // lifecycle matrix then exercises isolated real PostgreSQL transactions and
 // durable RunRelations, rather than a separate weaker positive-only scenario.
 func newGenerationSQLStore(t *testing.T) (*harnesspostgres.Store, *gorm.DB) {
@@ -186,8 +243,8 @@ func newGenerationSQLStore(t *testing.T) (*harnesspostgres.Store, *gorm.DB) {
 	return store, db
 }
 
-// scripts/run-integration.mjs deliberately selects TestRealPostgres*, so DSN
-// support in the fixture alone is insufficient to exercise this matrix in CI.
+// scripts/run-integration.mjs selects TestRealPostgres* tests. The DSN
+// exposes this lifecycle matrix to the real backend run.
 func TestRealPostgresRootGenerationLifecycle(t *testing.T) {
 	if strings.TrimSpace(os.Getenv("TEST_POSTGRES_DSN")) == "" {
 		t.Skip("TEST_POSTGRES_DSN is not configured")
@@ -196,78 +253,61 @@ func TestRealPostgresRootGenerationLifecycle(t *testing.T) {
 		name string
 		run  func(*testing.T)
 	}{
-		{"callback-custody", TestGenerationControlRejectsForeignCallbackCustody},
 		{"retry-cancellation", TestRetriedRootCancellationCleansItsDeferredChildren},
+		{"unknown-child-effect", TestUnresolvedChildEffectFencesParentRetry},
 		{"historical-terminal", TestHistoricalHandoffDoesNotBlockReplacementTerminalLifecycle},
 		{"repeated-generations", TestRepeatedRetryCancellationPreservesPriorChildReceipts},
 		{"undispatched-leases", TestPreparedChildCancellationSurvivesLeaseOnlyEpochs},
-		{"cancel-attempt-CAS", TestCancellationAdmissionCompetesWithExactRetryAttempt},
-		{"historical-controls", TestHistoricalChildControlsRejectBeforeIntentAdmission},
 		{"waiting-history-retry", TestWaitingOnlyHistorySurvivesRetryAndNoRunCancellation},
-		{"retirement-frontier", TestRetiredCallbackClosurePrecedesEveryNewGeneration},
-		{"all-cancellation-phases", TestNativeRootCancellationReplaysEveryDurablePhase},
 		{"terminal-independent-child-retry", TestFailedRootRetryPreservesIndependentTerminalChildProjection},
-		{"cancel-effect-exclusivity", TestCancellationProtocolUnknownEffectsNeverReenterOrBorrowNativeProof},
-		{"cancel-effect-terminal-domain", TestCancellationProtocolKernelTerminalDoesNotSignHostReceipt},
-		{"cancel-effect-descendant-domain", TestCancellationProtocolRootBusyCannotRedispatchUnknownDescendant},
-		{"cancel-effect-owner-reconciliation", TestCancellationProtocolOriginalOwnerReconcilesWithoutRedispatch},
-		{"cancel-effect-durable-cuts", TestCancellationProtocolHostDurableCutRecovery},
-		{"cancel-waiting-durable-cuts", TestCancellationProtocolWaitingNoDispatchAllDurableCuts},
-		{"cancel-initial-root-durable-cuts", TestCancellationProtocolInitialRootNoDispatchAllDurableCuts},
-		{"cancel-prepared-child-controls", TestCancellationProtocolPreparedHandoffNoDispatchRecoversBothControls},
-		{"cancel-frozen-before-invocation", TestCancellationProtocolFrozenStartedBeforeInvocationIsNoDispatch},
-		{"cancel-effect-public-append-denied", TestCancellationProtocolPublicAppendCannotMintClaimsOrReceipts},
-		{"cancel-legacy-quarantine", TestCancellationProtocolLegacyIntentCannotInheritCurrentNativeCustody},
-		{"cancel-terminal-projection-race", TestCancellationProtocolTerminalProjectionCompetesWithLateEffectClaim},
-		{"cancel-waiting-started-admission-history", TestCancellationProtocolWaitingToStartedNoInvocationRetainsHistory},
-		{"cancel-nested-waiting-attempt", TestCancellationProtocolHistoricalNestedWaitingRejectsBeforeElection},
 	} {
 		t.Run(test.name, test.run)
 	}
 }
 
-type detachedGenerationCompletion struct {
-	release  <-chan struct{}
-	finished chan<- struct{}
-}
-
-func (p detachedGenerationCompletion) ValidateCompletion(context.Context, kernel.Run, model.Response) (agent.CompletionCorrection, error) {
-	go func() { <-p.release; close(p.finished) }()
-	return agent.CompletionCorrection{}, nil
-}
-
-func TestGenerationControlRejectsForeignCallbackCustody(t *testing.T) {
+func TestUnresolvedChildEffectFencesParentRetry(t *testing.T) {
 	for _, backend := range generationBackends {
 		t.Run(backend, func(t *testing.T) {
-			m := &generationModel{}
-			r, hs, rt, original, req := newGenerationHarnessBackend(t, backend, m)
-			first, err := r.StartAgentTurn(t.Context(), req)
-			if err != nil || len(first.Subtasks) != 1 {
-				t.Fatalf("delegation fixture: %+v %v", first.Turn, err)
+			m := &generationModel{unknownChild: true}
+			r, hs, rt, native, req := newGenerationHarnessBackend(t, backend, m)
+			started, err := r.StartAgentTurn(t.Context(), req)
+			if err != nil || len(started.Subtasks) != 1 {
+				t.Fatalf("delegation fixture: %+v %v", started.Turn, err)
 			}
-			release, finished := make(chan struct{}), make(chan struct{})
-			foreign, err := agent.NewRunner(agent.Dependencies{Runtime: rt, Model: m, CompletionPolicies: []agent.CompletionPolicy{detachedGenerationCompletion{release, finished}}})
+			root, ok := harness.TopLevelInvocation(started)
+			if !ok {
+				t.Fatal("missing root invocation")
+			}
+			child, err := rt.Load(t.Context(), started.Subtasks[0].RunID)
 			if err != nil {
 				t.Fatal(err)
 			}
-			child, err := rt.Load(t.Context(), first.Subtasks[0].RunID)
-			if err != nil {
-				t.Fatal(err)
+			_, err = native.Resume(t.Context(), child.Run.ID, child.Run.Revision)
+			if !errors.Is(err, agent.ErrModelOutcomeUnknown) {
+				t.Fatalf("expected unknown original child effect: %v", err)
 			}
-			done, err := foreign.Resume(t.Context(), child.Run.ID, child.Run.Revision)
-			if err != nil {
-				t.Fatal(err)
+			occupied, err := rt.Load(t.Context(), child.Run.ID)
+			if err != nil || occupied.Run.Frontier == "" {
+				t.Fatalf("child lost its original frontier: %+v %v", occupied.Run, err)
 			}
-			t.Cleanup(func() { close(release); <-finished })
-			if original.VerifiedDeferredRootControl(t.Context(), rt, done) || foreign.VerifiedDeferredRootControl(t.Context(), rt, done) {
-				t.Fatal("a same-Kernel observer upgraded the executing opaque callback")
+			pending, err := rt.LoadEffect(t.Context(), occupied.Run.Frontier)
+			if err != nil || pending.Phase != kernel.EffectPending {
+				t.Fatalf("child lost its unresolved effect: %+v %v", pending, err)
 			}
-			if _, err = r.CancelSubtask(t.Context(), first.Turn.ID, first.Subtasks[0].ID, "stop foreign callback"); !errors.Is(err, harness.ErrHandoffCancellationUnverified) {
-				t.Fatalf("untracked effect settled cancellation: %v", err)
+			calls := m.calls
+			if _, err = r.Cancel(t.Context(), started.Turn.ID, "never invent the child result"); err == nil {
+				t.Fatal("an unknown child result allowed terminal cancellation")
 			}
-			items, err := hs.ListItems(t.Context(), first.Turn.ID, 0, 500)
-			if err != nil || !harness.ActiveCancellationFence(items) {
-				t.Fatalf("unknown effects lost their original fence: %v", err)
+			if _, err = r.RetryInvocation(t.Context(), root.ID); !errors.Is(err, harness.ErrConflict) {
+				t.Fatalf("an unresolved child allowed Retry: %v", err)
+			}
+			unchanged, err := hs.GetInvocation(t.Context(), root.ID)
+			if err != nil || unchanged.Attempt != root.Attempt || unchanged.ExecutionRefID != root.ExecutionRefID || m.calls != calls {
+				t.Fatalf("rejected Retry changed original root or replayed child: %+v %v calls=%d", unchanged, err, m.calls)
+			}
+			retained, err := rt.LoadEffect(t.Context(), pending.ID)
+			if err != nil || kernel.Digest(retained) != kernel.Digest(pending) {
+				t.Fatalf("rejected controls changed unresolved effect: %+v %v", retained, err)
 			}
 		})
 	}
@@ -307,13 +347,14 @@ func TestRetriedRootCancellationCleansItsDeferredChildren(t *testing.T) {
 				if err != nil || child.Run.Status != kernel.RunStatusCancelled {
 					t.Fatalf("live child after cancellation: %+v %v", child.Run, err)
 				}
-				ledger, err := hs.LoadBudget(t.Context(), next.Turn.ID)
-				if err != nil || ledger.Cancelled != closeOriginal || !ledger.View("").Cancelled || ledger.View("").Usage.LLMCalls != 2 {
+				ledger, err := rt.BudgetStore().LoadBudget(t.Context(), next.Turn.ID)
+				current, ok := harness.TopLevelInvocation(next)
+				if err != nil || !ok || ledger.Cancelled || !ledger.RunCancelled(current.ExecutionRefID) || ledger.View("").Usage.LLMCalls != 2 {
 					t.Fatalf("changed history or divergent current cancellation: %+v %v", ledger, err)
 				}
-				items, err := hs.ListItems(t.Context(), first.Turn.ID, 0, 500)
-				if err != nil || harness.ActiveCancellationFence(items) {
-					t.Fatalf("stranded original cancellation fence: %v", err)
+				observed, err := hs.GetInvocation(t.Context(), root.ID)
+				if err != nil || observed.Status != harness.InvocationCancelled || observed.ExecutionRefID != current.ExecutionRefID {
+					t.Fatalf("cancelled root did not project to the selected Attempt: %+v %v", observed, err)
 				}
 			})
 		}
@@ -440,7 +481,7 @@ func TestPreparedChildCancellationSurvivesLeaseOnlyEpochs(t *testing.T) {
 				name += "/lease-only-abort"
 			}
 			t.Run(name, func(t *testing.T) {
-				r, hs, rt, _, req := newGenerationHarnessBackend(t, backend, &generationModel{})
+				r, _, rt, _, req := newGenerationHarnessBackend(t, backend, &generationModel{})
 				first, err := r.StartAgentTurn(t.Context(), req)
 				if err != nil || len(first.Subtasks) != 1 {
 					t.Fatalf("delegation fixture: %+v %v", first.Turn, err)
@@ -453,24 +494,27 @@ func TestPreparedChildCancellationSurvivesLeaseOnlyEpochs(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if cancelWhileHeld {
-					if _, err = r.CancelSubtask(t.Context(), first.Turn.ID, first.Subtasks[0].ID, "compete with undispatched lease"); err == nil {
-						t.Fatal("live execution lease incorrectly claimed settled")
+				if !cancelWhileHeld {
+					if err = rt.ReleaseExecution(t.Context(), lease); err != nil {
+						t.Fatal(err)
+					}
+					observed, err := rt.Load(t.Context(), child.Run.ID)
+					if err != nil || observed.Run.Revision != child.Run.Revision || observed.Run.Frontier != "" {
+						t.Fatalf("lease-only epoch changed original operation facts: %+v %v", observed, err)
 					}
 				}
-				if err = rt.ReleaseExecution(t.Context(), lease); err != nil {
-					t.Fatal(err)
-				}
-				if err = rt.VerifyPreparedRootSettlement(t.Context(), child); err != nil {
-					t.Fatalf("lease-only epoch invalidated physical history: %v", err)
-				}
 				cancelled, err := r.CancelSubtask(t.Context(), first.Turn.ID, first.Subtasks[0].ID, "stop undispatched child")
+				if cancelWhileHeld && err == nil {
+					if _, renewErr := rt.RenewExecution(t.Context(), kernel.ExecutionRenewRequest{Lease: lease, LeaseDuration: time.Minute}); renewErr == nil {
+						t.Fatal("cancelled lease retained authority")
+					}
+				}
 				if err != nil || len(cancelled.Subtasks) != 1 || cancelled.Subtasks[0].Status != "cancelled" {
 					t.Fatalf("original prepared cancellation/recovery: %+v %v", cancelled.Subtasks, err)
 				}
-				items, err := hs.ListItems(t.Context(), first.Turn.ID, 0, 500)
-				if err != nil || harness.ActiveCancellationFence(items) {
-					t.Fatalf("lease-only abort stranded the Turn intent: %v", err)
+				observed, err := rt.Load(t.Context(), child.Run.ID)
+				if err != nil || observed.Run.Status != kernel.RunStatusCancelled || observed.Run.Frontier != "" {
+					t.Fatalf("lease-only abort did not cancel the original empty frontier: %+v %v", observed, err)
 				}
 			})
 		}

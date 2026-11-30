@@ -115,10 +115,11 @@ func TestForeignResponsesOuterResourceNeverExecutesLocalTool(t *testing.T) {
 			}
 			if view.Budget.Usage.ToolCalls != 0 || view.Budget.Usage.LLMCalls != 1 ||
 				len(view.ModelInvocations) != 2 || view.ModelInvocations[1].Status != agent.ModelInvocationPending ||
-				view.ModelInvocations[1].ProviderResponseID != "" || len(view.ModelInvocations[1].Response.ToolCalls) != 0 {
+				view.ModelInvocations[1].ProviderResponseID != "" {
 				t.Fatalf("foreign object must not become completed or tool-bearing: budget=%+v invocations=%+v",
 					view.Budget.Usage, view.ModelInvocations)
 			}
+			assertPendingOriginalModelEffect(t, rt, view.ModelInvocations[1])
 		})
 	}
 }

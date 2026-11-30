@@ -9,8 +9,7 @@ import (
 )
 
 // Validate the complete expected DDL. A file with the same user_version but
-// an incompatible table/index shape fails closed, never reinterpreted.
-// Historical schema acceptance is limited to the explicit migration entry.
+// an incompatible table/index shape fails closed before journal setup.
 type schemaQuery interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
 	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
@@ -32,6 +31,9 @@ func validateSchemaDDL(ctx context.Context, query schemaQuery, ddlSet []string) 
 			return fmt.Errorf("%w: malformed expected DDL", ErrUnsupportedSchema)
 		}
 		kind, name := strings.ToLower(parts[1]), parts[2]
+		if strings.EqualFold(parts[1], "UNIQUE") && len(parts) >= 4 && strings.EqualFold(parts[2], "INDEX") {
+			kind, name = "index", parts[3]
+		}
 		expected[schemaObject{kind, name}] = struct{}{}
 		var actual string
 		err := query.QueryRowContext(ctx, "SELECT sql FROM sqlite_master WHERE type=? AND name=?", kind, name).Scan(&actual)

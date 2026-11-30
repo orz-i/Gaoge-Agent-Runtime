@@ -2,6 +2,7 @@ package harness_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
@@ -38,11 +39,12 @@ func (p *pendingMemberOwner) VerifyExternalToolNoEffect(_ context.Context, req t
 }
 
 type memberExternalCase struct {
-	host   *harness.Runner
-	native *agent.Runner
-	store  *harness.MemoryStore
-	model  *roleBudgetModel
-	owner  *pendingMemberOwner
+	host    *harness.Runner
+	native  *agent.Runner
+	runtime *kernel.Runtime
+	store   *harness.MemoryStore
+	model   *roleBudgetModel
+	owner   *pendingMemberOwner
 }
 
 func newMemberExternalCase(t *testing.T, withCommittedReader bool) memberExternalCase {
@@ -56,13 +58,14 @@ func newMemberExternalCase(t *testing.T, withCommittedReader bool) memberExterna
 	c := memberExternalCase{store: harness.NewMemoryStore(), model: &roleBudgetModel{}, owner: &pendingMemberOwner{}}
 	rt, err := kernel.New(kernel.Dependencies{Store: memory.NewStore()})
 	fail(err)
+	c.runtime = rt
 	edges, err := runrelation.New(memory.NewRunRelationStore(), nil)
 	fail(err)
 	delegate := harness.NewDelegationToolHandler()
 	registry, err := tools.NewRegistry([]tools.Registration{harness.DelegationToolRegistration(delegate),
 		{Definition: tools.Definition{Key: roleEvidenceTool, Name: "prepare_browser", InputSchema: []byte(`{"type":"object"}`)}, Handler: c.owner}})
 	fail(err)
-	d := harness.BudgetAuthorityDependencies{Store: c.store, Relations: edges, Meter: c.model, Clock: fixedClock{}}
+	d := harness.BudgetAuthorityDependencies{Runtime: rt, Store: c.store, Relations: edges, Meter: c.model, Clock: fixedClock{}}
 	shared, err := harness.NewBudgetAuthority(d)
 	fail(err)
 	bounded, err := shared.Adapter()
@@ -77,10 +80,9 @@ func newMemberExternalCase(t *testing.T, withCommittedReader bool) memberExterna
 		committed = delegate
 	}
 	c.native, err = agent.NewRunner(agent.Dependencies{Runtime: rt, Model: c.model, Catalog: registry, Executor: registry, ApprovalPolicies: []plugin.ApprovalPolicy{approval},
-		ToolOutcomeVerifier: committed, DelegatedToolResults: delegate, ExternalToolNoEffectVerifier: c.owner, RunMiddleware: []plugin.RunMiddleware{bounded},
-		ModelMiddleware: []plugin.ModelMiddleware{bounded}, ToolMiddleware: []plugin.ToolMiddleware{bounded}})
+		ToolOutcomeVerifier: committed, ExternalToolNoEffectVerifier: c.owner, BoundedBudget: bounded})
 	fail(err)
-	route, err := handoff.NewDeferredAgent(c.native)
+	route, err := handoff.New(handoff.Config{Local: c.native, PrepareLocal: true})
 	fail(err)
 	policy := hostSelectedAgentPolicy{MemberID: "researcher", MemberRevision: "v3", Agent: agent.StartRequest{Model: "specialist-model", Instructions: "Find evidence", ToolKeys: []string{roleEvidenceTool}, Limits: budget.Limits{MaxLLMCalls: 2}}}
 	c.host, err = harness.NewRunner(harness.Dependencies{Runtime: rt, Agent: c.native, Store: c.store, Clock: fixedClock{}, Handoffs: route, Relations: edges, Budget: shared, DelegationPolicy: policy})
@@ -117,7 +119,10 @@ func TestExternalWaitOnMemberOnlyToolUsesExactElectedSubtree(t *testing.T) {
 				t.Fatalf("member preparation: calls=%d run=%+v err=%v", c.owner.prepared, wait.Run, err)
 			}
 			control := agent.ExternalToolControl{Actor: wait.Run.Actor, ParentRunID: root.ExecutionRefID, RunID: member.RunID, CallID: "lookup", OperationID: "external-browser", InputDigest: strings.Repeat("e", 64), ControlID: "elected-product-control"}
-			c.owner.original = control
+			effect, err := c.runtime.LoadEffect(ctx, wait.Run.Frontier)
+			if err != nil || effect.Kind != "tool" || effect.Phase != kernel.EffectPending {
+				t.Fatalf("missing pending original: %+v %v", effect, err)
+			}
 			selected := member.RunID
 			cancel := func() (harness.Snapshot, error) {
 				return c.host.CancelSubtask(ctx, start.Turn.ID, member.ID, "cancel original member")
@@ -129,14 +134,16 @@ func TestExternalWaitOnMemberOnlyToolUsesExactElectedSubtree(t *testing.T) {
 			verify := func(target string, receipt agent.ExternalToolControl) error {
 				return c.host.VerifyExternalToolControlScope(ctx, start.Turn.ID, target, receipt)
 			}
-			if verify(selected, control) == nil {
-				t.Fatal("accepted control before native election")
+			if _, err = c.native.ReconcileExternalToolNoEffectForControl(ctx, wait.Run.Revision, control); !errors.Is(err, agent.ErrToolOutcomeUnknown) {
+				t.Fatalf("accepted control before external owner authorized it: %v", err)
 			}
-			if _, err = cancel(); err == nil {
-				t.Fatal("cancelled before external owner returned proof")
+			_, cancelErr := cancel()
+			if !errors.Is(cancelErr, kernel.ErrEffectPending) && !errors.Is(cancelErr, kernel.ErrChildExecutionBusy) {
+				t.Fatalf("cancelled before external owner returned proof: %v", cancelErr)
 			}
+			c.owner.original = control
 			if err = verify(selected, control); err != nil {
-				t.Fatalf("original election: %v", err)
+				t.Fatalf("authorized original external Tool: %v", err)
 			}
 			swapped := control
 			swapped.ParentRunID = member.RunID
@@ -152,8 +159,16 @@ func TestExternalWaitOnMemberOnlyToolUsesExactElectedSubtree(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err = c.native.ReconcileExternalToolNoEffectForControl(ctx, applied.Run.Revision, control); err != nil {
-				t.Fatal(err)
+			replay, err := c.native.ReconcileExternalToolNoEffectForControl(ctx, wait.Run.Revision, control)
+			if err != nil || replay.Run.Revision != applied.Run.Revision {
+				t.Fatalf("lost response replay changed the Run: %+v %v", replay.Run, err)
+			}
+			consumed, err := c.runtime.LoadEffect(ctx, effect.ID)
+			var receipt agent.ExternalToolNoEffectReceipt
+			if err != nil || consumed.Phase != kernel.EffectConsumed || string(consumed.Input) != string(effect.Input) ||
+				json.Unmarshal(consumed.Outcome, &receipt) != nil || receipt.ExternalToolControl != control || receipt.ReceiptID != "cancel-prepared-browser" ||
+				strings.Contains(string(applied.State), receipt.ReceiptID) {
+				t.Fatalf("withdrawal receipt lost or duplicated in the Run: %+v %v", consumed, err)
 			}
 			out, err := cancel()
 			if err != nil {
@@ -166,12 +181,13 @@ func TestExternalWaitOnMemberOnlyToolUsesExactElectedSubtree(t *testing.T) {
 			if target == "root" && out.Turn.Status != harness.TurnCancelled || target == "member" && out.Turn.Status == harness.TurnCancelled {
 				t.Fatalf("scope widened or lost: %+v", out.Turn)
 			}
-			ledger, err := c.store.LoadBudget(ctx, start.Turn.ID)
+			ledger, err := c.runtime.BudgetStore().LoadBudget(ctx, start.Turn.ID)
 			if err != nil {
 				t.Fatal(err)
 			}
-			original := ledger.Reservations["tool:"+member.RunID+":lookup"]
-			if original.Status != budget.ReservationSettled || original.Usage.ToolCalls != 0 || ledger.View(member.RunID).Usage.ToolCalls != 0 || c.owner.prepared != 1 || len(c.model.requests) != 2 {
+			original := ledger.Reservations[budget.ToolReservationID(member.RunID, "lookup")]
+			if original.Status != budget.ReservationSettled || len(original.Receipt) != 0 || original.Usage.ToolCalls != 0 ||
+				ledger.View(member.RunID).Usage.ToolCalls != 0 || c.owner.prepared != 1 || len(c.model.requests) != 2 {
 				t.Fatalf("budget/effects: %+v calls=%d prepared=%d", original, len(c.model.requests), c.owner.prepared)
 			}
 		})

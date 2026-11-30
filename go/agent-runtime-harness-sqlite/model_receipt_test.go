@@ -1,6 +1,7 @@
 package harnesssqlite_test
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"reflect"
@@ -11,18 +12,12 @@ import (
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/tools"
 )
 
-func TestOriginalModelQualificationAndOpaqueReceiptAcrossSQLiteReopen(t *testing.T) {
+func TestOriginalModelQualificationAcrossSQLiteReopen(t *testing.T) {
 	for _, reject := range []bool{false, true} {
 		t.Run(map[bool]string{false: "accepted", true: "rejected"}[reject], func(t *testing.T) {
-			path, host := newHost(t)
+			path, host := newBudgetKernel(t, budget.Limits{MaxLLMCalls: 1, MaxTotalTokens: 100})
 			ctx := t.Context()
 			c := budget.Coordinator{Store: host}
-			if _, err := c.Ensure(ctx, "turn", budget.Limits{MaxLLMCalls: 1, MaxTotalTokens: 100}); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := c.RegisterRun(ctx, "turn", "run", budget.RunBudget{}); err != nil {
-				t.Fatal(err)
-			}
 			request := model.Request{RunID: "run", InvocationID: "original", MaxOutputTokens: 10}
 			hash, err := model.PhysicalRequestHash(request)
 			if err != nil {
@@ -52,18 +47,28 @@ func TestOriginalModelQualificationAndOpaqueReceiptAcrossSQLiteReopen(t *testing
 			if err = host.Close(); err != nil {
 				t.Fatal(err)
 			}
-			host = reopenHost(t, path)
+			host = reopenBudgetKernel(t, path)
 			reopened, err := host.LoadBudget(ctx, "turn")
 			if err != nil || reopened.Revision != settled.Revision || reopened.View("").Usage.OutputTokens != response.Usage.OutputTokens {
 				t.Fatalf("original charge lost: %+v %v", reopened, err)
 			}
-			actual, receiptErr := budget.DecodeModelReceipt(reopened.Reservations[res.ID])
+			accounted := reopened.Reservations[res.ID]
+			if bytes.Contains(accounted.Receipt, []byte("signature")) || bytes.Contains(accounted.Receipt, []byte("  original  ")) || bytes.Contains(accounted.Receipt, []byte("toolCalls")) {
+				t.Fatal("accounting duplicated the original Model response")
+			}
+			actual, receiptErr := budget.QualifyModelSettlement(accounted, response)
 			if reject {
 				if !model.IsResponseRejectedError(receiptErr) || !errors.Is(receiptErr, budget.ErrInvalidUsage) || !reflect.DeepEqual(actual, model.BillingOnlyResponse(response)) {
 					t.Fatalf("reopened rejection was promoted: %+v %v", actual, receiptErr)
 				}
 			} else if receiptErr != nil || !reflect.DeepEqual(model.CloneResponse(actual), model.CloneResponse(response)) {
-				t.Fatalf("reopened receipt altered original bytes: %+v %v", actual, receiptErr)
+				t.Fatalf("reopened reservation could not qualify original bytes: %+v %v", actual, receiptErr)
+			} else {
+				changed := model.CloneResponse(response)
+				changed.ToolCalls[1].Arguments = json.RawMessage("null")
+				if _, err := budget.QualifyModelSettlement(accounted, changed); !errors.Is(err, budget.ErrLedgerConflict) {
+					t.Fatalf("explicit null was substituted for an omitted argument: %v", err)
+				}
 			}
 		})
 	}

@@ -7,10 +7,13 @@ import (
 	"strings"
 	"time"
 
-	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/agent"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/handoff"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
 )
+
+// ErrExecutionOutcomeUnknown identifies an original execution whose outcome
+// cannot yet be read from its Runtime or external protocol owner.
+var ErrExecutionOutcomeUnknown = errors.New("harness physical feature start outcome is unknown")
 
 type topLevelStartEnvelope struct {
 	request StartRequest
@@ -36,6 +39,9 @@ func (runner *Runner) prepareTopLevelStartEnvelope(
 	if err != nil {
 		return topLevelStartEnvelope{}, err
 	}
+	if resolvedConfig.SharedBudget != nil && !runner.nativeBudget() {
+		return topLevelStartEnvelope{}, ErrInvalidRequest
+	}
 	request, err = sealStartAdmission(request, &resolvedConfig, root)
 	if err != nil {
 		return topLevelStartEnvelope{}, err
@@ -59,39 +65,7 @@ func (runner *Runner) finishTopLevelStart(
 	startErr error,
 ) (Snapshot, error) {
 	if runtimeSnapshot.Run.ID == "" {
-		// An empty-snapshot conflict from a composite Feature or a retry is
-		// not proof that its remote work stopped. A same-ID cancelled
-		// Kernel Run cannot settle another unresolved physical dispatch.
-		// Only the original first-attempt Agent can reconcile a cancelled
-		// Run after a pre-dispatch conflict, with no unknown-effect receipt
-		// and no outstanding dispatch grant.
-		if invocation.Attempt == 1 &&
-			errors.Is(startErr, kernel.ErrConflict) && !errors.Is(startErr, ErrExecutionOutcomeUnknown) {
-			pending, checkErr := runner.pendingExecutionDispatch(ctx, turn.ID, nil, nil)
-			if checkErr != nil {
-				return Snapshot{}, errors.Join(startErr, checkErr)
-			}
-			if !pending {
-				recovered, recoverErr := runner.Refresh(ctx, turn.ID)
-				if recoverErr == nil && initialAgentCancelledStartConflict(invocation, recovered.Turn.Status, startErr) {
-					return recovered, nil
-				}
-			}
-		}
-		if native, e := runner.nativeRootCommands(ctx, turn.ID, true); e != nil {
-			return Snapshot{}, errors.Join(startErr, e)
-		} else if native != nil {
-			return runner.finishNativeRootStart(ctx, turn, invocation, startErr)
-		}
-		if startErr == nil {
-			// Neither a physical Run nor an error is a completed effect.
-			return Snapshot{}, ErrExecutionOutcomeUnknown
-		}
-		if !isDispatchProvenNoEffect(startErr) {
-			return Snapshot{}, startErr
-		}
-		failed, failErr := runner.failTopLevelInvocationAndTurn(ctx, turn, invocation, startErr)
-		return failed, errors.Join(startErr, failErr)
+		return runner.finishNativeRootStart(ctx, turn, invocation, startErr)
 	}
 	snapshot, syncErr := runner.syncRuntimeSnapshotWithRetry(ctx, turn, invocation, runtimeSnapshot)
 	if initialAgentCancelledStartConflict(invocation, snapshot.Turn.Status, startErr) {
@@ -117,17 +91,9 @@ func (runner *Runner) RefreshInvocation(ctx context.Context, invocationID string
 	if !isHandoffDelegationInvocation(invocation) {
 		return Snapshot{}, ErrConflict
 	}
-	coordinator, ok := runner.handoffs.(*handoff.Coordinator)
-	if !ok {
-		return Snapshot{}, ErrHandoffCancellationUnverified
-	}
-	runtimeSnapshot, frozen, err := runner.localDelegationObservation(ctx, invocation.ExecutionRefID)
+	runtimeSnapshot, _, err := runner.delegationObservation(ctx, invocation.ExecutionRefID)
 	if err != nil {
 		return Snapshot{}, err
-	}
-	if !frozen.NativeLocal && coordinator.ObservesLocalKernelRunner(runner.runtime) &&
-		!coordinator.OwnsLocalKernelRunner(runner.runtime) && !coordinator.SupportsDeferredAgent(runner.runtime) {
-		return Snapshot{}, ErrHandoffCancellationUnverified
 	}
 	turn, err := loadVerifiedTurn(ctx, runner.store, invocation.TurnID)
 	if err != nil {
@@ -137,7 +103,7 @@ func (runner *Runner) RefreshInvocation(ctx context.Context, invocationID string
 	if err != nil {
 		return Snapshot{}, err
 	}
-	if pending {
+	if pending && !terminalRuntimeStatus(runtimeSnapshot.Run.Status) {
 		return runner.loadSnapshot(ctx, turn, &runtimeSnapshot)
 	}
 	return runner.syncChildInvocationSnapshot(ctx, turn, invocation, runtimeSnapshot)
@@ -187,11 +153,7 @@ func (runner *Runner) startNextInvocationAttempt(
 	nextAttempt := invocation.Attempt + 1
 	nextRef := invocationExecutionRefID(invocation.ID, nextAttempt)
 	// The Host CAS chooses one immutable Attempt. Native execution admission
-	// follows that choice; legacy external ledgers retain their original CAS.
-	ctx, err := runner.withAtomicRetryBudget(ctx, turn, invocation, nextRef)
-	if err != nil {
-		return Snapshot{}, err
-	}
+	// follows that choice and alone admits the native accounting generation.
 	retried, err := runner.store.RetryInvocation(ctx, invocation.ID, invocation.Revision, nextRef, runner.clock.Now().UTC())
 	if err != nil {
 		return Snapshot{}, err
@@ -295,7 +257,7 @@ func (runner *Runner) startInvocationAttempt(
 	}
 	requestID := stableID("hretry", invocation.ID, attemptString(invocation.Attempt))
 	var input agentInvocationInput
-	if err := json.Unmarshal(invocation.Input, &input); err != nil {
+	if !decodeTypedAuthorityJSON(invocation.Input, &input) {
 		return kernel.Snapshot{}, ErrConflict
 	}
 	config, err := loadSealedConfig(ctx, runner.store, turn.ConfigSnapshotID)
@@ -304,75 +266,31 @@ func (runner *Runner) startInvocationAttempt(
 	}
 	start := rootAgentStartRequest(config, invocation.ExecutionRefID, actor, thread,
 		requestID, input.Goal, input.InitialToolKeys, input.RequiredToolKeys)
-	start.CallAllowance, start.AutoAllowance = input.CallAllowance, input.AutoAllowance
-	return runner.startOriginalRoot(ctx, invocation, "start-retry", start)
+	start.CallAllowance = input.CallAllowance
+	return runner.startOriginalRoot(ctx, invocation, start)
 }
 
-// CancelInvocation cancels one original Handoff child with its frozen route
-// and durable Invocation identity; ordinary Native Child is retired.
-func (runner *Runner) CancelInvocation(ctx context.Context, invocationID, reason string) (snapshot Snapshot, err error) {
+// CancelInvocation stops the original delegated Run and projects its outcome.
+func (runner *Runner) CancelInvocation(ctx context.Context, invocationID, reason string) (Snapshot, error) {
 	invocationID = strings.TrimSpace(invocationID)
 	invocation, err := runner.store.GetInvocation(ctx, invocationID)
-	if err != nil {
-		return Snapshot{}, err
+	if err != nil || invocation.ID != invocationID || !isHandoffDelegationInvocation(invocation) {
+		return Snapshot{}, errors.Join(ErrConflict, err)
 	}
-	if !validInvocationExecutionAuthority(invocation) || invocation.ID != invocationID ||
-		!isHandoffDelegationInvocation(invocation) || strings.TrimSpace(invocation.ExecutionRefID) == "" {
-		return Snapshot{}, ErrConflict
-	}
-	if _, err = verifyProtectiveInvocation(ctx, runner.store, invocation); err != nil {
-		return Snapshot{}, err
-	}
-	// A protective child stop uses only the original Turn identity here.
-	// The existing related-Run and ancestry fences must still prove ownership
-	// before any physical cancellation; ancillary Config reads can fail.
 	turn, err := loadVerifiedTurnIdentity(ctx, runner.store, invocation.TurnID)
 	if err != nil {
 		return Snapshot{}, err
 	}
-	intent, err := runner.cancelPreflightWithIntent(ctx, turn, invocation.ExecutionRefID,
-		func() error {
-			_, checkErr := runner.inspectRelatedCancellation(ctx, turn, invocation.ExecutionRefID)
-			return checkErr
-		},
-		func(writeAttempted *bool) error {
-			return runner.fenceRelatedCancellation(ctx, turn, invocation.ExecutionRefID, writeAttempted)
-		},
-		invocation,
-	)
-	if err != nil {
+	if _, err = verifyProtectiveInvocation(ctx, runner.store, invocation); err != nil {
 		return Snapshot{}, err
 	}
-	settled := false
-	defer func() {
-		if settled && err == nil {
-			err = runner.finishCancellationFenceAfterRequest(ctx, intent)
-		}
-	}()
-	ctx = withCancellationElection(ctx, intent)
-	runtimeSnapshot, found, err := runner.cancelRuntimeRun(ctx, invocation.ExecutionRefID, reason, nil)
-	if err != nil {
-		return Snapshot{}, runner.releaseNoEffectCancellation(ctx, turn, intent, invocation.ExecutionRefID, err)
-	}
-	if found && !terminalRuntimeStatus(runtimeSnapshot.Run.Status) {
-		return Snapshot{}, ErrRuntimeCancellationUnverified
-	}
-	runs, err := runner.cancelOwnedDescendants(ctx, turn, invocation.ExecutionRefID, reason)
-	if err != nil {
+	if _, err = runner.cancelSelectedRun(ctx, turn, invocation, reason); err != nil {
 		return Snapshot{}, err
 	}
-	if found {
-		runs[invocation.ExecutionRefID] = runtimeSnapshot
-	}
-	if err = runner.syncInvocationRuns(ctx, turn, runs); err != nil {
+	if err = runner.projectChildRuns(ctx, turn); err != nil {
 		return Snapshot{}, err
 	}
-	if err = runner.syncTerminalDelegations(ctx, turn, runs); err != nil {
-		return Snapshot{}, err
-	}
-	snapshot, err = runner.loadSnapshot(ctx, turn, nil)
-	settled = err == nil
-	return snapshot, err
+	return runner.loadSnapshot(ctx, turn, nil)
 }
 
 func (runner *Runner) validateParentItem(ctx context.Context, turnID, parentItemID string) error {
@@ -401,26 +319,22 @@ func (runner *Runner) validateParentItem(ctx context.Context, turnID, parentItem
 	return nil
 }
 
-// Native eligibility is operation-specific. An opaque callback or actual
-// independent accounting/cancellation domain needs Host arbitration; invalid
-// original evidence is a rejection, never permission to fall back.
-func (runner *Runner) nativeRootCommands(ctx context.Context, turnID string, scoped bool) (*agent.Runner, error) {
-	native, ok := runner.agent.(*agent.Runner)
-	if !ok || !native.ObservesKernelRuntime(runner.runtime) {
-		return nil, nil
-	}
+// Concrete first-party Agents always use their Runtime execution authority.
+// Invalid composition is an error, never permission to elect a Host dispatch.
+// Check the frozen budget composition; no alternate execution route exists.
+func (runner *Runner) checkNativeTurnBudget(ctx context.Context, turnID string) error {
 	turn, err := loadVerifiedTurnIdentity(ctx, runner.store, turnID)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	ledger, err := runner.frozenTurnBudget(ctx, turn)
-	cancel, local := runner.cancellation.(*kernel.Runtime)
-	_, bound := runner.runtime.BoundExecutionLease()
-	if err != nil || ledger != nil && !runner.nativeBudget() ||
-		!local || cancel != runner.runtime || bound || scoped && !native.NativeRootCallbacksScoped() {
-		return nil, err
+	if err != nil {
+		return err
 	}
-	return native, nil
+	if ledger != nil && !runner.nativeBudget() {
+		return ErrInvalidRequest
+	}
+	return nil
 }
 
 // Host authorization is read-only for an existing native Run. Do not bypass
@@ -437,7 +351,7 @@ func (runner *Runner) originalNativeCommand(ctx context.Context, inv Invocation)
 	if terminalTurnStatus(turn.Status) {
 		return ErrConflict
 	}
-	if e = runner.requireUnclaimedInteractionContinuation(ctx, inv.TurnID, ""); e != nil {
+	if e = runner.requireVerifiedInteractionResponses(ctx, inv.TurnID, ""); e != nil {
 		return e
 	}
 	current, e := verifyProtectiveInvocation(ctx, runner.store, inv)
@@ -452,29 +366,7 @@ func (runner *Runner) originalNativeCommand(ctx context.Context, inv Invocation)
 	} else if e = runner.requireLiveInvocationParents(ctx, inv); e != nil {
 		return e
 	}
-	// Re-read after at most one exact original receipt repair, including
-	// the cancellation fence; repair itself is not new admission.
-	for attempt := range 2 {
-		items, e := runner.loadGlobalPhysicalEvidence(ctx, inv.TurnID)
-		if e != nil {
-			return e
-		}
-		if ActiveCancellationFence(items) {
-			return ErrConflict
-		}
-		if !PendingExecutionDispatch(items, inv.ID) {
-			return nil
-		}
-		if inv.ParentItemID != "" {
-			return ErrConflict
-		}
-		if attempt == 0 {
-			if repaired, e := runner.recoverOriginalPhysicalDispatch(ctx, inv); e != nil || !repaired {
-				return errors.Join(ErrExecutionOutcomeUnknown, e)
-			}
-		}
-	}
-	return ErrExecutionOutcomeUnknown
+	return nil
 }
 
 func (runner *Runner) resumeInvocationExecution(
@@ -498,33 +390,17 @@ func (runner *Runner) resumeInvocationExecution(
 		return kernel.Snapshot{}, err
 	}
 	// Root continuation also respects pending child continuations.
-	if err = runner.requireUnclaimedInteractionContinuation(ctx, turn.ID, ""); err != nil {
+	if err = runner.requireVerifiedInteractionResponses(ctx, turn.ID, ""); err != nil {
 		return kernel.Snapshot{}, err
 	}
-	resumer, ok := runner.agent.(agentResumer)
-	if !ok {
-		return kernel.Snapshot{}, ErrInvalidRequest
-	}
-	if snapshot, managed, managedErr := runner.recoverManagedInvocation(ctx, invocation); managed {
-		return snapshot, managedErr
-	}
-	if native, e := runner.nativeRootCommands(ctx, turn.ID, false); e != nil {
+
+	if e := runner.checkNativeTurnBudget(ctx, turn.ID); e != nil {
 		return kernel.Snapshot{}, e
-	} else if native != nil {
-		if e := runner.originalNativeCommand(ctx, invocation); e != nil {
-			return kernel.Snapshot{}, e
-		}
-		if !native.SupportsManagedRecovery() {
-			return native.Resume(ctx, invocation.ExecutionRefID, expectedRevision)
-		}
-		snap, _, e := runner.observeNativeCommand(ctx, native, invocation, "resume", nil, func(c context.Context) (kernel.Snapshot, error) {
-			return native.Resume(c, invocation.ExecutionRefID, expectedRevision)
-		})
-		return snap, e
 	}
-	return runner.withPhysicalInvocationDispatch(ctx, invocation, "resume", func(physicalCtx context.Context) (kernel.Snapshot, error) {
-		return resumer.Resume(physicalCtx, invocation.ExecutionRefID, expectedRevision)
-	})
+	if e := runner.originalNativeCommand(ctx, invocation); e != nil {
+		return kernel.Snapshot{}, e
+	}
+	return runner.agent.Resume(ctx, invocation.ExecutionRefID, expectedRevision)
 }
 
 func (runner *Runner) syncChildInvocationSnapshot(
@@ -532,7 +408,6 @@ func (runner *Runner) syncChildInvocationSnapshot(
 	turn Turn,
 	invocation Invocation,
 	runtimeSnapshot kernel.Snapshot,
-	verifiedCancellation ...bool,
 ) (Snapshot, error) {
 	// Handoff observations can also synchronize an independently advancing
 	// Kernel Run. Do not overwrite a claimed, unverified business response
@@ -544,19 +419,8 @@ func (runner *Runner) syncChildInvocationSnapshot(
 	if pending {
 		return runner.loadSnapshot(ctx, turn, &runtimeSnapshot)
 	}
-	// Handoff Refresh must not commit a terminal child
-	// projection while its original Host callback continuation is unknown.
-	// A Cancel path has its original elected cancellation proof.
-	verifiedCancel := len(verifiedCancellation) == 1 && verifiedCancellation[0]
-	if !verifiedCancel {
-		continuationPending, continuationErr := runner.pendingInteractionContinuation(ctx, turn.ID, invocation.ID)
-		if continuationErr != nil {
-			return Snapshot{}, continuationErr
-		}
-		if continuationPending {
-			return runner.loadSnapshot(ctx, turn, &runtimeSnapshot)
-		}
-	}
+	// Cancellation and terminal projection still require the real external
+	// effect receipts. No Host continuation claim is consumed.
 	if runtimeSnapshotConflicts(invocation, runtimeSnapshot) {
 		return Snapshot{}, ErrConflict
 	}
@@ -592,14 +456,13 @@ func (runner *Runner) syncChildInvocationSnapshot(
 		return Snapshot{}, err
 	}
 	if terminalTurnStatus(status) {
-		frozen, e := decodeFrozenHandoffDelegation(invocation.Input)
-		if e != nil {
-			return Snapshot{}, e
+		frozen, parent, err := runner.originalHandoffParent(ctx, invocation)
+		if err != nil {
+			return Snapshot{}, err
 		}
-		if frozen.NativeLocal {
-			if err = runner.syncTerminalDelegations(ctx, turn, map[string]kernel.Snapshot{runtimeSnapshot.Run.ID: runtimeSnapshot}); err != nil {
-				return Snapshot{}, err
-			}
+		d := handoff.ProjectChild(frozen, runtimeSnapshot)
+		if _, err := runner.recordDelegationItem(ctx, turn, parent, d, delegationItemStatus(d.Status), invocation.ParentItemID); err != nil {
+			return Snapshot{}, err
 		}
 	}
 	if err = runner.syncSubtaskItems(ctx, turn); err != nil {

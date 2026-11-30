@@ -51,10 +51,11 @@ func TestCapabilityShellManualCutoverRejectsOldRowsAndAppliesAtomically(t *testi
 	if err := harnesspostgres.Migrate(db); err != nil {
 		t.Fatal(err)
 	}
-	// Reconstruct the stopped historical writer's table for the historical
-	// manual SQL. Fresh native Migrate must not create this retired table.
-	if err := db.Exec("CREATE TABLE agent_harness_managed_recovery (id TEXT PRIMARY KEY)").Error; err != nil {
-		t.Fatal(err)
+	// Reconstruct the historical schema for the exact old manual SQL.
+	for _, table := range []string{"agent_harness_budgets", "agent_harness_managed_recovery"} {
+		if err := db.Exec("CREATE TABLE " + table + " (id TEXT PRIMARY KEY)").Error; err != nil {
+			t.Fatal(err)
+		}
 	}
 	for _, column := range []string{"capability_key TEXT NOT NULL DEFAULT 'runtime.agent'", "definition_version TEXT NOT NULL DEFAULT 'v1'"} {
 		if err := db.Exec("ALTER TABLE agent_harness_invocations ADD COLUMN " + column).Error; err != nil {
@@ -76,6 +77,14 @@ func TestCapabilityShellManualCutoverRejectsOldRowsAndAppliesAtomically(t *testi
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = sqlConn.Close() })
+	sqlConn.SetMaxOpenConns(1)
+	apply := func() error {
+		err := script.Exec(string(original)).Error
+		if err != nil {
+			return errors.Join(err, script.Exec("ROLLBACK").Error)
+		}
+		return nil
+	}
 	add := func(category string) {
 		t.Helper()
 		err = db.Exec(`INSERT INTO agent_harness_invocations
@@ -93,7 +102,7 @@ func TestCapabilityShellManualCutoverRejectsOldRowsAndAppliesAtomically(t *testi
 	}
 	for _, category := range []string{"app.legacy", "runtime.agent"} {
 		add(category)
-		if err := script.Exec(string(original)).Error; err == nil {
+		if err := apply(); err == nil {
 			t.Fatalf("old %s execution evidence was promoted into Agent by SQL cutover", category)
 		}
 		var n int64
@@ -112,7 +121,7 @@ func TestCapabilityShellManualCutoverRejectsOldRowsAndAppliesAtomically(t *testi
             VALUES('obsolete-invocation-fact','old-turn',1,'capability_invocation','completed',NOW(),NOW())`).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := script.Exec(string(original)).Error; err == nil {
+	if err := apply(); err == nil {
 		t.Fatal("legacy orphaned Item allowed original execution proof to cross Agent cutover")
 	}
 	if !db.Migrator().HasColumn("agent_harness_invocations", "capability_key") {
@@ -121,7 +130,7 @@ func TestCapabilityShellManualCutoverRejectsOldRowsAndAppliesAtomically(t *testi
 	if err := db.Exec(`DELETE FROM agent_harness_items WHERE id='obsolete-invocation-fact'`).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := script.Exec(string(original)).Error; err != nil {
+	if err := apply(); err != nil {
 		t.Fatalf("empty retired evidence could not complete exact Agent hard cut: %v", err)
 	}
 	for _, column := range []string{"capability_key", "definition_version"} {
@@ -129,10 +138,10 @@ func TestCapabilityShellManualCutoverRejectsOldRowsAndAppliesAtomically(t *testi
 			t.Fatalf("retired column %s remains", column)
 		}
 	}
-	if err := harnesspostgres.Migrate(db); err != nil {
-		t.Fatalf("native new-schema Migrate: %v", err)
+	if err := harnesspostgres.Migrate(db); !errors.Is(err, harness.ErrConflict) {
+		t.Fatalf("historical cutover admitted an obsolete profile: %v", err)
 	}
-	if _, err := harnesspostgres.New(db); err != nil {
-		t.Fatalf("native new-schema Open: %v", err)
+	if _, err := harnesspostgres.New(db); !errors.Is(err, harness.ErrConflict) {
+		t.Fatalf("historical cutover opened an obsolete profile: %v", err)
 	}
 }

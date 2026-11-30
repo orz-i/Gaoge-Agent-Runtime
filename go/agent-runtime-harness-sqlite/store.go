@@ -6,7 +6,6 @@ import (
 	"context"
 	"database/sql"
 	_ "embed"
-	"errors"
 	"fmt"
 	"strings"
 
@@ -14,8 +13,6 @@ import (
 	harness "github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-harness"
 	harnessdb "github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-harness-postgres"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-sqlite/profile"
-	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/budget"
-	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
 )
@@ -34,9 +31,7 @@ type TurnConfigQuery = harnessdb.TurnConfigQuery
 type TurnConfigProjection = harnessdb.TurnConfigProjection
 
 var (
-	_ harness.Store                   = (*Store)(nil)
-	_ budget.LedgerStore              = (*Store)(nil)
-	_ kernel.ManagedRecoveryHostStore = (*Store)(nil)
+	_ harness.Store = (*Store)(nil)
 )
 
 // CreateNew publishes a fully initialized database without replacing any file.
@@ -49,7 +44,7 @@ func CreateNewWith(ctx context.Context, path string, open profile.OpenConnection
 	return openStore(open.CreateNew(ctx, path, initialize, validate))
 }
 
-// OpenExisting verifies the schema and original recovery authority before use.
+// OpenExisting verifies the current Harness schema before use.
 func OpenExisting(ctx context.Context, path string) (*Store, error) {
 	return OpenExistingWith(ctx, path, nil)
 }
@@ -87,10 +82,10 @@ func (s *Store) Close() error { return s.db.Close() }
 // The application ID "GAHS" distinguishes Harness from Kernel and third-party
 // databases. Each schema version pins all persisted table and index definitions.
 const applicationID = 0x47414853
-const schemaVersion = 4
+const schemaVersion = 5
 
-//go:embed schema_v4.sql
-var schemaV4 string
+//go:embed schema_v5.sql
+var schemaV5 string
 
 const schemaObjects = `SELECT sql FROM sqlite_schema
 	WHERE substr(name,1,7) <> 'sqlite_' ORDER BY type,name`
@@ -141,15 +136,9 @@ func validate(ctx context.Context, pool *sql.DB) error {
 		if err := checkSchema(tx); err != nil {
 			return err
 		}
-		store, err := harnessdb.New(tx)
+		_, err := harnessdb.New(tx)
 		if err != nil {
-			return err
-		}
-		if _, err := store.ManagedRecoveryAuthority(ctx); err != nil {
-			if errors.Is(err, harness.ErrNotFound) || errors.Is(err, harness.ErrConflict) {
-				return fmt.Errorf("%w: original Harness authority: %w", profile.ErrUnsupportedSchema, err)
-			}
-			return err
+			return fmt.Errorf("%w: %w", profile.ErrUnsupportedSchema, err)
 		}
 		return nil
 	})
@@ -161,7 +150,7 @@ func checkSchema(tx *gorm.DB) error {
 		return err
 	}
 	defer func() { _ = rows.Close() }()
-	for definition := range strings.Lines(schemaV4) {
+	for definition := range strings.Lines(schemaV5) {
 		if !rows.Next() {
 			if err := rows.Err(); err != nil {
 				return err

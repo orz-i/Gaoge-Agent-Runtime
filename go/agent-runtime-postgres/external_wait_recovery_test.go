@@ -69,7 +69,7 @@ func externalWaitStoreRecovery(t *testing.T, db *gorm.DB) {
 					return tools.ExecutionResult{}, errors.New("provider COMMIT not yet verified")
 				}
 				return tools.ExecutionResult{Content: json.RawMessage("42"),
-					Receipt: tools.Receipt{ExecutionID: request.Call.ID, Disposition: "committed"}}, nil
+					Receipt: tools.Receipt{ExecutionID: request.Call.ID, Disposition: "committed", OwnerReceiptDigest: strings.Repeat("a", 64)}}, nil
 			}),
 		})
 		if runnerErr != nil {

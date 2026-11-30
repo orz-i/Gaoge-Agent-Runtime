@@ -3,6 +3,7 @@ package agent_test
 import (
 	"context"
 	"errors"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -43,9 +44,9 @@ func newControlWait(t *testing.T) (*externalFixture, *externalCancellationOwner,
 func TestExternalNoEffectRequiresTheOriginalWaitAndReadOnlyOwner(t *testing.T) {
 	f, owner, wait := newControlWait(t)
 	ctx := t.Context()
-	g, err := f.runtime.LookupChildExecution(ctx, wait.Run.ID)
-	if err != nil {
-		t.Fatal(err)
+	effect, err := f.runtime.LoadEffect(ctx, wait.Run.Frontier)
+	if err != nil || effect.Phase != kernel.EffectPending {
+		t.Fatalf("original Tool Effect: %+v %v", effect, err)
 	}
 	for _, change := range []func(*agent.ExternalToolControl){
 		func(c *agent.ExternalToolControl) { c.Actor.ActorID = "foreign" },
@@ -74,8 +75,8 @@ func TestExternalNoEffectRequiresTheOriginalWaitAndReadOnlyOwner(t *testing.T) {
 	if _, err = f.runner.ReconcileExternalToolNoEffectForControl(ctx, wait.Run.Revision, owner.original); !errors.Is(err, agent.ErrToolOutcomeUnknown) {
 		t.Fatalf("missing: %v", err)
 	}
-	if current, err := f.runtime.LookupChildExecution(ctx, wait.Run.ID); current != g || err != nil {
-		t.Fatalf("lost original grant %+v %v", current, err)
+	if current, err := f.runtime.LoadEffect(ctx, effect.ID); err != nil || !reflect.DeepEqual(current, effect) {
+		t.Fatalf("lost original Tool Effect %+v %v", current, err)
 	}
 	now, err := f.runtime.Load(ctx, wait.Run.ID)
 	if err != nil || now.Run.Revision != wait.Run.Revision || f.model.calls != 1 || f.executions != 1 {
@@ -122,23 +123,22 @@ func TestExternalNoEffectSurvivesLostResponseAndParksWorker(t *testing.T) {
 	}
 }
 
-type withoutExternalReturn struct{ *memory.Store }
+type withoutOriginalToolEffect struct{ *memory.Store }
 
-func (s withoutExternalReturn) RecordOwnedPhysicalCallbackReturn(context.Context, kernel.ChildExecutionGrant, uint64, kernel.OwnedPhysicalCallbackOutcome, kernel.OwnedPhysicalCallbackReturn) error {
-	return errors.New("original callback return was not persisted")
+func (s withoutOriginalToolEffect) LoadEffect(ctx context.Context, id string) (kernel.Effect, error) {
+	if strings.HasPrefix(id, "tool:") {
+		return kernel.Effect{}, kernel.ErrNotFound
+	}
+	return s.Store.LoadEffect(ctx, id)
 }
 
-func TestExternalNoEffectRequiresDurableOriginalCallbackReturn(t *testing.T) {
-	f := newExternalFixture(t)
-	owner := &externalCancellationOwner{receipt: "valid-host-withdrawal"}
-	f.controlOwner = owner
-	f.restart(t, withoutExternalReturn{f.store})
-	s, err := f.runner.StartRun(t.Context(), startRequest("external-run", "external-request", "compute", "test.external"))
-	if err == nil {
-		t.Fatal("missing callback was acknowledged")
+func TestExternalNoEffectRequiresDurableOriginalEffect(t *testing.T) {
+	f, owner, wait := newControlWait(t)
+	f.restart(t, withoutOriginalToolEffect{f.store})
+	if _, err := f.runner.ReconcileExternalToolNoEffectForControl(t.Context(), wait.Run.Revision, owner.original); !errors.Is(err, agent.ErrToolOutcomeUnknown) || owner.reads != 0 {
+		t.Fatalf("missing original Effect reached external owner: reads=%d err=%v", owner.reads, err)
 	}
-	owner.original = agent.ExternalToolControl{Actor: s.Run.Actor, RunID: s.Run.ID, CallID: "external-call", OperationID: "external-operation", InputDigest: strings.Repeat("a", 64), ControlID: "original-control"}
-	if _, err = f.runner.ReconcileExternalToolNoEffectForControl(t.Context(), s.Run.Revision, owner.original); !errors.Is(err, agent.ErrRootOutcomeUnknown) || owner.reads != 0 {
-		t.Fatalf("missing callback: reads=%d err=%v", owner.reads, err)
+	if pending, err := f.store.LoadEffect(t.Context(), wait.Run.Frontier); err != nil || pending.Phase != kernel.EffectPending {
+		t.Fatalf("unverified withdrawal changed original Effect: %+v %v", pending, err)
 	}
 }

@@ -21,28 +21,38 @@ func RemoteProofMAC(
 	revision uint64, status kernel.RunStatus, result *kernel.Result,
 	checkpoint *kernel.Checkpoint, errorCode, errorDetail string,
 ) ([]byte, error) {
+	encoded, err := json.Marshal(state)
+	if err != nil {
+		return nil, err
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(encoded, &fields); err != nil {
+		return nil, err
+	}
+	delete(fields, "proof")
 	payload := struct {
-		Domain      string
-		RunID       string
-		Kind        kernel.RunKind
-		Actor       kernel.ActorRef
-		Thread      kernel.ThreadRef
-		RequestID   string
-		Goal        string
-		ParentRunID string
-		Revision    uint64
-		Status      kernel.RunStatus
-		State       any
-		Result      *kernel.Result
-		Checkpoint  *kernel.Checkpoint
-		ErrorCode   string
-		ErrorDetail string
+		Domain             string
+		RunID              string
+		Kind               kernel.RunKind
+		Actor              kernel.ActorRef
+		Thread             kernel.ThreadRef
+		RequestID          string
+		Goal               string
+		ParentRunID        string
+		LogicalParentRunID string `json:",omitempty"`
+		Revision           uint64
+		Status             kernel.RunStatus
+		State              map[string]json.RawMessage
+		Result             *kernel.Result
+		Checkpoint         *kernel.Checkpoint
+		ErrorCode          string
+		ErrorDetail        string
 	}{
 		Domain: domain, RunID: snapshot.Run.ID, Kind: snapshot.Run.Kind,
 		Actor: snapshot.Run.Actor, Thread: snapshot.Run.Thread,
 		RequestID: snapshot.Run.RequestID, Goal: snapshot.Run.Goal,
-		ParentRunID: snapshot.Run.ParentRunID,
-		Revision:    revision, Status: status, State: state,
+		ParentRunID: snapshot.Run.ParentRunID, LogicalParentRunID: snapshot.Run.LogicalParentRunID,
+		Revision: revision, Status: status, State: fields,
 		Result: result, Checkpoint: checkpoint, ErrorCode: errorCode,
 		ErrorDetail: errorDetail,
 	}

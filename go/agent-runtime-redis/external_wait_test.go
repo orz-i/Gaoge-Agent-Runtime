@@ -42,7 +42,7 @@ func verifyWaitGenerationRecovery(t *testing.T, first *DeliveryQueue, clock *red
 	t.Helper()
 	payload := continuation.Payload{
 		SchemaVersion: continuation.SchemaVersion, RunID: "external-wait", ExpectedRevision: 8,
-		Trigger: continuation.TriggerToolWaitDeadline, SourceRunID: "external-wait", SourceRevision: 8, WaitGeneration: 5,
+		Trigger: continuation.TriggerToolWait, SourceRunID: "external-wait", SourceRevision: 8, WaitGeneration: 5,
 	}
 	encoded, err := json.Marshal(payload)
 	if err != nil {

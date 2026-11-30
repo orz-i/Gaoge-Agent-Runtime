@@ -14,29 +14,23 @@ import (
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/tools"
 )
 
-// Physical Tool/Provider bytes have to survive *every* typed State field,
-// including model-intent receipts and recovered Tools, not just Messages.
+// Tool and Provider input bytes survive every typed State field, including
+// pending calls and the original model intent.
 func TestAgentStateOneSealedOpaquePathForAllOriginalEvidence(t *testing.T) {
 	const raw = `{ "html": "<>&", "n": 9007199254740993, "escape": "\\u003c" }`
 	call := tools.Call{ID: "tool", ToolKey: "lookup", Name: "lookup", Arguments: json.RawMessage(raw)}
 	message := model.Message{Role: model.RoleAssistant, ToolCalls: []tools.Call{call},
 		ProviderReplay: &model.ProviderReplay{Provider: "openai", Format: "responses.output.v1", Data: json.RawMessage(`{ "cipher": "<>&" }`)}}
 	original := runState{
-		Messages:       []model.Message{message},
-		ModelOptions:   json.RawMessage(`{ "name": "<>&" }`),
-		PendingCalls:   []tools.Call{call},
-		RecoveredTools: []rootToolReceipt{{Call: call, Result: tools.ExecutionResult{Content: json.RawMessage(`{ "original": "<>&" }`)}}},
+		Messages:     []model.Message{message},
+		ModelOptions: json.RawMessage(`{ "name": "<>&" }`),
+		PendingCalls: []tools.Call{call},
 		ModelInvocations: []ModelInvocation{{
 			Request: model.Request{
 				ModelOptions: json.RawMessage(raw),
 				Messages:     []model.Message{message},
 				Tools:        []tools.Definition{{Key: "lookup", Name: "lookup", InputSchema: json.RawMessage(`{ "type": "object" }`)}},
 				HostedTools:  []model.HostedTool{{Key: "native", Target: json.RawMessage(`{ "target": "<>&" }`)}},
-			},
-			Response: model.Response{
-				ToolCalls:       []tools.Call{call},
-				ProviderReplay:  model.CloneProviderReplay(message.ProviderReplay),
-				HostedToolCalls: []model.HostedToolCall{{ID: "native-1", ToolKey: "native", Input: json.RawMessage(raw), Output: json.RawMessage(raw)}},
 			},
 		}},
 	}
@@ -79,6 +73,7 @@ func TestAgentStateMissingOrContradictoryOriginalEvidenceFailsClosed(t *testing.
 		edit func(*persistedRunState)
 	}{
 		{"missing-original", func(v *persistedRunState) { v.OriginalStateEvidence = nil }},
+		{"prior-wire-version", func(v *persistedRunState) { v.OriginalStateEvidence.Version = "agent-state-opaque-v5" }},
 		{"changed-original", func(v *persistedRunState) { v.OriginalStateEvidence.Fields[0].Raw = []byte(`{"html":"forged"}`) }},
 		{"stripped-field", func(v *persistedRunState) { v.OriginalStateEvidence.Fields = v.OriginalStateEvidence.Fields[:1] }},
 		{"duplicate-field", func(v *persistedRunState) {
@@ -136,6 +131,28 @@ func TestAgentStateMissingOrContradictoryOriginalEvidenceFailsClosed(t *testing.
 				t.Fatalf("recomputed checksum promoted foreign Agent evidence: %v", err)
 			}
 		})
+	}
+}
+
+func TestAgentRejectsSealedManagedState(t *testing.T) {
+	type managedState struct {
+		runState
+		ManagedRecovery bool `json:"managedRecovery"`
+	}
+	old := managedState{ManagedRecovery: true}
+	seal, err := jsoncontract.SealOpaque("agent-state-opaque-v5", old)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wire, err := json.Marshal(struct {
+		managedState
+		OriginalStateEvidence originalStateEvidence `json:"_originalStateEvidence"`
+	}{old, seal})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := decodeOriginalRunState(wire); !errors.Is(err, ErrInvalidRequest) {
+		t.Fatalf("old sealed Managed state admitted: %v", err)
 	}
 }
 

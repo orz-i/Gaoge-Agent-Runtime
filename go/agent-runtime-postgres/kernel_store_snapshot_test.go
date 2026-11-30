@@ -35,7 +35,7 @@ func testKernelStoreApplyOwnSnapshot(t *testing.T, db *gorm.DB) {
 		if tx.Statement.Context.Value(ownSnapshotQueryKey{}) != true {
 			return
 		}
-		// Locking the original Root Run and checking its physical Grant
+		// Locking the original Run and checking its frontier
 		// can issue multiple valid queries INSIDE the commit transaction.
 		// Only a post-commit read would substitute another worker's r3
 		// for the r2 snapshot owned by this Apply operation.
@@ -49,16 +49,14 @@ func testKernelStoreApplyOwnSnapshot(t *testing.T, db *gorm.DB) {
 
 	applyA := make(chan snapshotResult, 1)
 	go func() {
-		result, err := store.Apply(context.WithValue(context.Background(), ownSnapshotQueryKey{}, true),
-			record.Run.ID, 1, snapshotMutation(record, 2, `{"worker":"A"}`))
+		result, _, err := store.Commit(context.WithValue(context.Background(), ownSnapshotQueryKey{}, true), record.Run.ID, 1, snapshotMutation(record, 2, `{"worker":"A"}`), kernel.CommitAuthority{})
 		applyA <- snapshotResult{result, err}
 	}()
 	var own snapshotResult
 	select {
 	case <-aboutToRead:
 		// A has already committed r2. B commits r3 before the old post-commit Load.
-		if _, err := store.Apply(t.Context(), record.Run.ID, 2,
-			snapshotMutation(record, 3, `{"worker":"B"}`)); err != nil {
+		if _, _, err := store.Commit(t.Context(), record.Run.ID, 2, snapshotMutation(record, 3, `{"worker":"B"}`), kernel.CommitAuthority{}); err != nil {
 			close(releaseRead)
 			t.Fatalf("concurrent worker B: %v", err)
 		}
@@ -66,8 +64,7 @@ func testKernelStoreApplyOwnSnapshot(t *testing.T, db *gorm.DB) {
 		own = <-applyA
 	case own = <-applyA:
 		// A returned its own snapshot before B committed.
-		if _, err := store.Apply(t.Context(), record.Run.ID, 2,
-			snapshotMutation(record, 3, `{"worker":"B"}`)); err != nil {
+		if _, _, err := store.Commit(t.Context(), record.Run.ID, 2, snapshotMutation(record, 3, `{"worker":"B"}`), kernel.CommitAuthority{}); err != nil {
 			t.Fatalf("subsequent worker B: %v", err)
 		}
 	case <-time.After(10 * time.Second):
@@ -112,16 +109,14 @@ func testKernelStoreCreateOwnSnapshot(t *testing.T, db *gorm.DB) {
 	var own snapshotResult
 	select {
 	case <-aboutToRead:
-		if _, err := store.Apply(t.Context(), record.Run.ID, 1,
-			snapshotMutation(record, 2, `{"worker":"B"}`)); err != nil {
+		if _, _, err := store.Commit(t.Context(), record.Run.ID, 1, snapshotMutation(record, 2, `{"worker":"B"}`), kernel.CommitAuthority{}); err != nil {
 			close(releaseRead)
 			t.Fatal(err)
 		}
 		close(releaseRead)
 		own = <-createdCh
 	case own = <-createdCh:
-		if _, err := store.Apply(t.Context(), record.Run.ID, 1,
-			snapshotMutation(record, 2, `{"worker":"B"}`)); err != nil {
+		if _, _, err := store.Commit(t.Context(), record.Run.ID, 1, snapshotMutation(record, 2, `{"worker":"B"}`), kernel.CommitAuthority{}); err != nil {
 			t.Fatal(err)
 		}
 	case <-time.After(10 * time.Second):
@@ -135,9 +130,9 @@ func testKernelStoreCreateOwnSnapshot(t *testing.T, db *gorm.DB) {
 }
 
 func snapshotTestRecord(id string) kernel.Record {
-	now := time.Now().UTC()
+	now := time.Now().UTC().Truncate(time.Microsecond)
 	return kernel.Record{
-		Run: kernel.Run{ID: id, Kind: "agent", Status: kernel.RunStatusRunning,
+		Run: kernel.Run{ID: id, Kind: "test", Status: kernel.RunStatusRunning,
 			Actor:  kernel.ActorRef{TenantID: "tenant", ActorID: "actor"},
 			Thread: kernel.ThreadRef{Kind: "conversation", ID: "thread"},
 			Goal:   "snapshot isolation", Revision: 1, CreatedAt: now, UpdatedAt: now},

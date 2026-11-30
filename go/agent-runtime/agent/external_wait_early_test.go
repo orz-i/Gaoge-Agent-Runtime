@@ -56,7 +56,7 @@ func TestNativeExternalSignalBeforeToolWaitIsRetryable(t *testing.T) {
 				return tools.ExecutionResult{}, errors.New("no verified provider COMMIT")
 			}
 			return tools.ExecutionResult{Content: json.RawMessage(`{"ok":true}`),
-				Receipt: tools.Receipt{ExecutionID: r.Call.ID, Disposition: "committed"}}, nil
+				Receipt: tools.Receipt{ExecutionID: r.Call.ID, Disposition: "committed", OwnerReceiptDigest: strings.Repeat("b", 64)}}, nil
 		}),
 	})
 	if err != nil {
@@ -89,7 +89,11 @@ func TestNativeExternalSignalBeforeToolWaitIsRetryable(t *testing.T) {
 	if err != nil || duplicate.Run.Revision != ready.Run.Revision {
 		t.Fatalf("host duplicate redelivery advanced Run: %+v %v", duplicate.Run, err)
 	}
-	done, err := runner.ReconcileToolOutcome(ctx, ready.Run.ID, ready.Run.Revision, signal.CallID)
+	recorded, err := runner.ReconcileToolOutcome(ctx, ready.Run.ID, ready.Run.Revision, signal.CallID)
+	if err != nil || recorded.Run.Status != kernel.RunStatusRunning {
+		t.Fatalf("read-only verifier did not record the original receipt: %+v %v", recorded.Run, err)
+	}
+	done, err := runner.Resume(ctx, recorded.Run.ID, recorded.Run.Revision)
 	if err != nil || done.Run.Status != kernel.RunStatusCompleted || effects != 1 {
 		t.Fatalf("external Tool was replayed or never reconciled %+v effects=%d err=%v", done.Run, effects, err)
 	}

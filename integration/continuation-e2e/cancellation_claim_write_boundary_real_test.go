@@ -34,12 +34,12 @@ func (s *pgCancellationClaimLostReplyStore) UpdateInvocation(
 	}
 	return updated, err
 }
-func TestRealPostgresCancellationClaimCommittedLostReplyStaysFenced(t *testing.T) {
+func TestRealPostgresCancellationLostProjectionReplyRetainsNativeOutcome(t *testing.T) {
 	dsn := strings.TrimSpace(os.Getenv("TEST_POSTGRES_DSN"))
 	if dsn == "" {
 		t.Skip("TEST_POSTGRES_DSN required")
 	}
-	db, isolated := managedRecoveryDatabase(t, dsn)
+	db, isolated := isolatedPostgresDatabase(t, dsn)
 	if err := postgresadapter.Migrate(db); err != nil {
 		t.Fatal(err)
 	}
@@ -87,7 +87,7 @@ func TestRealPostgresCancellationClaimCommittedLostReplyStaysFenced(t *testing.T
 		t.Fatal(err)
 	}
 	runner, err := harness.NewRunner(harness.Dependencies{
-		Runtime: runtime, Agent: native, Store: wrapped, Clock: managedRecoveryClock{},
+		Runtime: runtime, Agent: native, Store: wrapped, Clock: invoiceFixtureClock{},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -104,21 +104,22 @@ func TestRealPostgresCancellationClaimCommittedLostReplyStaysFenced(t *testing.T
 	if !errors.Is(firstErr, errPGCancellationClaimLostACK) || wrapped.persistedCAS.Load() != 1 {
 		t.Fatalf("fault did not commit Host Invocation cancellation CAS before losing ACK: err=%v CAS=%d", firstErr, wrapped.persistedCAS.Load())
 	}
-	db2 := openManagedRecoveryDB(t, isolated)
-	_, store2, rt2 := newRealControlHost(t, db2, nil)
+	db2 := openPostgresDatabase(t, isolated)
+	peer, store2, rt2 := newRealControlHost(t, db2, nil)
 	changed, err := store2.GetInvocation(t.Context(), owner.ID)
 	if err != nil || changed.Status != harness.InvocationCancelled {
 		t.Fatalf("real SQL Host Invocation not changed: status=%s err=%v", changed.Status, err)
 	}
 	run, err := rt2.Load(t.Context(), owner.ExecutionRefID)
-	if err != nil || run.Run.Status != kernel.RunStatusRunning {
-		t.Fatalf("Kernel was modified unexpectedly: run=%s err=%v", run.Run.Status, err)
+	if err != nil || run.Run.Status != kernel.RunStatusCancelled {
+		t.Fatalf("lost Host ACK changed native cancellation: run=%s err=%v", run.Run.Status, err)
 	}
-	items, err := store2.ListItems(t.Context(), paused.Turn.ID, 0, 500)
-	if err != nil {
-		t.Fatal(err)
+	recovered, err := peer.Cancel(t.Context(), paused.Turn.ID, "retry same cancellation after ACK loss")
+	if err != nil || recovered.Turn.Status != harness.TurnCancelled {
+		t.Fatalf("could not project original cancellation: %v %+v", err, recovered.Turn)
 	}
-	if !harness.ActiveCancellationFence(items) {
-		t.Fatalf("UNSAFE: Host InvocationCancelled CAS committed, lost ACK, yet Harness released cancellation fence before Kernel cancellation; Host=%s Kernel=%s", changed.Status, run.Run.Status)
+	unchanged, err := rt2.Load(t.Context(), owner.ExecutionRefID)
+	if err != nil || unchanged.Run.Revision != run.Run.Revision {
+		t.Fatalf("projection replay changed native cancellation: %v %+v", err, unchanged.Run)
 	}
 }

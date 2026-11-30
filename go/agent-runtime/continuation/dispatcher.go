@@ -40,85 +40,42 @@ func (dispatcher *Dispatcher) Dispatch(ctx context.Context, payload Payload) err
 	if err != nil {
 		return err
 	}
-	if normalized.WaitGeneration != 0 {
-		return dispatcher.dispatchToolWait(ctx, normalized)
+	attempts := 1
+	stable := normalized.Trigger == TriggerChildTerminal || normalized.WaitGeneration != 0
+	if stable {
+		attempts = maxStableFactCASRetries
 	}
-	if normalized.Trigger == TriggerChildTerminal {
-		return dispatcher.dispatchChildTerminal(ctx, normalized)
+	for range attempts {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		snapshot, eligible, err := dispatcher.eligibleSnapshot(ctx, normalized)
+		if err != nil || !eligible {
+			return err
+		}
+		resumer, err := dispatcher.resumer(snapshot.Run.Kind)
+		if err != nil {
+			return err
+		}
+		var resumed kernel.Snapshot
+		if normalized.WaitGeneration != 0 {
+			wait, ok := resumer.(ToolWaitResumer)
+			if !ok {
+				return ErrUnsupportedRunKind
+			}
+			resumed, err = wait.ResumeToolWait(ctx, snapshot.Run.ID, snapshot.Run.Revision, normalized.WaitGeneration)
+		} else {
+			resumed, err = resumer.Resume(ctx, snapshot.Run.ID, snapshot.Run.Revision)
+		}
+		if errors.Is(err, kernel.ErrConflict) && stable {
+			continue
+		}
+		return dispatcher.resumeResult(ctx, snapshot.Run.ID, resumed, err)
 	}
-	snapshot, eligible, err := dispatcher.eligibleSnapshot(ctx, normalized)
-	if err != nil {
-		return err
-	}
-	if !eligible {
-		return nil
-	}
-	resumer, err := dispatcher.resumer(snapshot.Run.Kind)
-	if err != nil {
-		return err
-	}
-	return dispatcher.resumeOnce(ctx, resumer, snapshot)
+	return kernel.ErrConflict
 }
 
 const maxStableFactCASRetries = 8
-
-// A child-terminal fact is still actionable after an unrelated parent Run
-// revision changes. A CAS conflict does not prove that the child was consumed.
-// Retry from the authoritative parent Snapshot; if contention persists, let
-// the durable Worker NACK instead of losing the recovery obligation.
-func (dispatcher *Dispatcher) dispatchChildTerminal(ctx context.Context, payload Payload) error {
-	for attempt := 0; attempt < maxStableFactCASRetries; attempt++ {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		snapshot, eligible, err := dispatcher.eligibleSnapshot(ctx, payload)
-		if err != nil || !eligible {
-			return err
-		}
-		resumer, err := dispatcher.resumer(snapshot.Run.Kind)
-		if err != nil {
-			return err
-		}
-		resumed, resumeErr := resumer.Resume(ctx, snapshot.Run.ID, snapshot.Run.Revision)
-		if errors.Is(resumeErr, kernel.ErrConflict) {
-			continue
-		}
-		return dispatcher.resumeResult(ctx, snapshot.Run.ID, resumed, resumeErr)
-	}
-	return kernel.ErrConflict
-}
-
-// A waiting generation outlives ordinary Run revisions. A concurrent mutation
-// can land between the Dispatch load and ResumeToolWait's CAS; that conflict is
-// not a consumed wait. Re-read the current Run before each bounded attempt and
-// let the durable queue NACK/redeliver if contention persists.
-func (dispatcher *Dispatcher) dispatchToolWait(ctx context.Context, payload Payload) error {
-	for attempt := 0; attempt < maxStableFactCASRetries; attempt++ {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		snapshot, eligible, err := dispatcher.eligibleSnapshot(ctx, payload)
-		if err != nil || !eligible {
-			return err
-		}
-		resumer, err := dispatcher.resumer(snapshot.Run.Kind)
-		if err != nil {
-			return err
-		}
-		waitResumer, ok := resumer.(ToolWaitResumer)
-		if !ok {
-			return ErrUnsupportedRunKind
-		}
-		resumed, resumeErr := waitResumer.ResumeToolWait(ctx, snapshot.Run.ID, snapshot.Run.Revision, payload.WaitGeneration)
-		if errors.Is(resumeErr, kernel.ErrConflict) {
-			continue
-		}
-		// An unresolved native Tool MUST NACK, irrespective of a non-empty
-		// Snapshot; a terminal-looking result with an error needs Store proof.
-		return dispatcher.resumeResult(ctx, snapshot.Run.ID, resumed, resumeErr)
-	}
-	return kernel.ErrConflict
-}
 
 func (dispatcher *Dispatcher) eligibleSnapshot(
 	ctx context.Context,
@@ -157,26 +114,6 @@ func (dispatcher *Dispatcher) eligibleSnapshot(
 	return snapshot, true, nil
 }
 
-func (dispatcher *Dispatcher) resumeOnce(ctx context.Context, resumer Resumer, snapshot kernel.Snapshot) error {
-	resumed, err := resumer.Resume(ctx, snapshot.Run.ID, snapshot.Run.Revision)
-	if errors.Is(err, kernel.ErrConflict) {
-		// An interleaved CAS may only be an unrelated write. An advanced
-		// nonterminal Revision does not prove this wakeup was consumed.
-		current, loadErr := dispatcher.runs.Load(ctx, snapshot.Run.ID)
-		if errors.Is(loadErr, kernel.ErrNotFound) {
-			return errors.Join(err, loadErr)
-		}
-		if loadErr != nil {
-			return errors.Join(err, loadErr)
-		}
-		if terminalSnapshotAfterResume(current) {
-			return nil
-		}
-		return err
-	}
-	return dispatcher.resumeResult(ctx, snapshot.Run.ID, resumed, err)
-}
-
 // A terminal-looking Feature Snapshot is not proof of a committed Run,
 // even when a custom Resumer returns nil error. Likewise ErrTerminal and
 // ErrNotFound may describe a dependency rather than the parent Run.
@@ -186,7 +123,7 @@ func (dispatcher *Dispatcher) resumeResult(ctx context.Context, runID string, re
 		if resumeErr == nil {
 			return nil
 		}
-		if !errors.Is(resumeErr, kernel.ErrTerminal) && !errors.Is(resumeErr, kernel.ErrNotFound) {
+		if !errors.Is(resumeErr, kernel.ErrTerminal) && !errors.Is(resumeErr, kernel.ErrNotFound) && !errors.Is(resumeErr, kernel.ErrConflict) {
 			return resumeErr
 		}
 	}

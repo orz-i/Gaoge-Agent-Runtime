@@ -9,79 +9,71 @@ import (
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/tools"
 )
 
-// toolOutcomeReceipt is the same immutable terminal fact in the Budget ledger
-// and the Agent's recovered outcome slot. No-effect rejection is not success.
-type toolRejection struct {
-	ErrorCode       string   `json:"errorCode,omitempty"`
-	ErrorMessage    string   `json:"errorMessage,omitempty"`
-	BlockedTools    []string `json:"blockedTools,omitempty"`
-	AllowCompletion bool     `json:"allowCompletion,omitempty"`
+const toolRetryExhausted = "agent.tool_retry_exhausted"
+const toolEffectResultEvidence = "agent-tool-effect-result-v1"
+const toolEffectRequestEvidence = "agent-tool-effect-request-v1"
+
+type toolEffectRequest struct {
+	tools.ExecutionRequest
+	Evidence *jsoncontract.OpaqueEvidence `json:"evidence"`
 }
 
-type toolOutcomeReceipt struct {
-	Result tools.ExecutionResult `json:"result"`
-	toolRejection
-}
-
-func newToolOutcomeReceipt(result tools.ExecutionResult, err error) toolOutcomeReceipt {
-	code, message, _ := tools.RecoverableCallErrorInfo(err)
-	return toolOutcomeReceipt{Result: tools.CloneExecutionResult(result), toolRejection: toolRejection{
-		ErrorCode: code, ErrorMessage: message,
-		BlockedTools: tools.RecoverableCallErrorBlockedToolKeys(err), AllowCompletion: tools.RecoverableCallErrorAllowsCompletion(err)}}
-}
-
-const toolOutcomeEvidenceVersion = "budget-tool-outcome-opaque-v1"
-
-type persistedToolOutcome struct {
-	toolOutcomeReceipt
-	Evidence *jsoncontract.OpaqueEvidence `json:"_originalEvidence,omitempty"`
-}
-
-func encodeToolOutcome(r toolOutcomeReceipt) (json.RawMessage, error) {
-	if _, err := r.terminalError(r.Result.Receipt.ExecutionID); err != nil {
-		return nil, err
-	}
-	seal, err := jsoncontract.SealOpaque(toolOutcomeEvidenceVersion, r)
+func encodeToolEffectRequest(request tools.ExecutionRequest) (json.RawMessage, error) {
+	evidence, err := jsoncontract.SealOpaque(toolEffectRequestEvidence, request)
 	if err != nil {
 		return nil, err
 	}
-	return json.Marshal(persistedToolOutcome{toolOutcomeReceipt: r, Evidence: &seal})
+	return json.Marshal(toolEffectRequest{ExecutionRequest: request, Evidence: &evidence})
 }
 
-func decodeToolOutcome(raw json.RawMessage, id string, requireOriginal bool) (toolOutcomeReceipt, error) {
-	var saved persistedToolOutcome
-	if err := json.Unmarshal(raw, &saved); err != nil {
-		return toolOutcomeReceipt{}, err
+func decodeToolEffectRequest(encoded json.RawMessage) (tools.ExecutionRequest, error) {
+	var input toolEffectRequest
+	if json.Unmarshal(encoded, &input) != nil ||
+		jsoncontract.RestoreOpaque(toolEffectRequestEvidence, &input.ExecutionRequest, input.Evidence) != nil {
+		return tools.ExecutionRequest{}, ErrToolReceiptMismatch
 	}
-	r := saved.toolOutcomeReceipt
-	if saved.Evidence != nil {
-		if err := jsoncontract.RestoreOpaque(toolOutcomeEvidenceVersion, &r, saved.Evidence); err != nil {
-			return toolOutcomeReceipt{}, errors.Join(ErrToolReceiptMismatch, err)
-		}
-	} else if requireOriginal {
-		// Old adapter-only receipts remain readable but cannot claim newly
-		// sealed native original-callback custody.
+	return input.ExecutionRequest, nil
+}
+
+// toolOutcomeReceipt is the immutable terminal result in the original Effect.
+type toolOutcomeReceipt struct {
+	Result          tools.ExecutionResult        `json:"result"`
+	ErrorCode       string                       `json:"errorCode,omitempty"`
+	ErrorMessage    string                       `json:"errorMessage,omitempty"`
+	BlockedTools    []string                     `json:"blockedTools,omitempty"`
+	AllowCompletion bool                         `json:"allowCompletion,omitempty"`
+	Evidence        *jsoncontract.OpaqueEvidence `json:"evidence"`
+}
+
+func decodeToolOutcomeReceipt(encoded json.RawMessage) (toolOutcomeReceipt, error) {
+	var outcome toolOutcomeReceipt
+	if json.Unmarshal(encoded, &outcome) != nil ||
+		jsoncontract.RestoreOpaque(toolEffectResultEvidence, &outcome.Result, outcome.Evidence) != nil {
 		return toolOutcomeReceipt{}, ErrToolReceiptMismatch
 	}
-	if _, err := r.terminalError(id); err != nil {
-		return toolOutcomeReceipt{}, err
-	}
-	return r, nil
+	return outcome, nil
 }
 
-func (r toolOutcomeReceipt) rejection() *toolRejection {
-	if r.ErrorCode == "" {
-		return nil
+func newToolOutcomeReceipt(result tools.ExecutionResult, err error) toolOutcomeReceipt {
+	if tools.ValidRetryableNoEffectReceipt(result, err, result.Receipt.ExecutionID) {
+		return toolOutcomeReceipt{Result: tools.CloneExecutionResult(result), ErrorCode: toolRetryExhausted, ErrorMessage: err.Error()}
 	}
-	value := r.toolRejection
-	return &value
+	code, message, _ := tools.RecoverableCallErrorInfo(err)
+	return toolOutcomeReceipt{Result: tools.CloneExecutionResult(result),
+		ErrorCode: code, ErrorMessage: message,
+		BlockedTools: tools.RecoverableCallErrorBlockedToolKeys(err), AllowCompletion: tools.RecoverableCallErrorAllowsCompletion(err)}
 }
 
 // terminalError distinguishes an exact original refusal from invalid evidence.
 // The second error never reaches the model as a recoverable Tool error.
 func (r toolOutcomeReceipt) terminalError(id string) (error, error) {
 	var refusal error
-	if r.ErrorCode != "" {
+	if r.ErrorCode == toolRetryExhausted {
+		refusal = tools.NewRetryableExecutionError(errors.New(r.ErrorMessage))
+		if len(r.BlockedTools) != 0 || r.AllowCompletion || !tools.ValidRetryableNoEffectReceipt(r.Result, refusal, id) {
+			return nil, ErrToolReceiptMismatch
+		}
+	} else if r.ErrorCode != "" {
 		refusal = tools.NewRecoverableCallErrorWithBlockedTools(r.ErrorCode, r.ErrorMessage, nil, r.BlockedTools...)
 		var typed *tools.RecoverableCallError
 		if !errors.As(refusal, &typed) || typed.Code != r.ErrorCode || typed.Message != r.ErrorMessage ||
@@ -92,7 +84,7 @@ func (r toolOutcomeReceipt) terminalError(id string) (error, error) {
 	} else if r.ErrorMessage != "" || len(r.BlockedTools) != 0 || r.AllowCompletion {
 		return nil, ErrToolReceiptMismatch
 	}
-	if !validBoundedToolReceipt(r.Result, refusal, id) {
+	if terminal, _ := qualifyToolReturn(r.Result, refusal, id); !terminal {
 		return nil, ErrToolReceiptMismatch
 	}
 	return refusal, nil

@@ -62,7 +62,7 @@ func TestRealPostgresExecutionBudgetExpiryDuringLedgerLock(t *testing.T) {
 	original, err := s.Create(ctx, kernel.Record{
 		ExecutionRequired: true,
 		BudgetEnrollment:  &budget.RunEnrollment{ScopeID: "scope", Limits: budget.Limits{MaxToolCalls: 1}},
-		Run:               kernel.Run{ID: "run", BudgetScopeID: "scope", Kind: "agent", Actor: kernel.ActorRef{TenantID: "tenant", ActorID: "actor"}, Thread: kernel.ThreadRef{Kind: "thread", ID: "thread"}, Goal: "ledger lock", Revision: 1, Status: kernel.RunStatusRunning, CreatedAt: now, UpdatedAt: now},
+		Run:               kernel.Run{ID: "run", BudgetScopeID: "scope", Kind: "test", Actor: kernel.ActorRef{TenantID: "tenant", ActorID: "actor"}, Thread: kernel.ThreadRef{Kind: "thread", ID: "thread"}, Goal: "ledger lock", Revision: 1, Status: kernel.RunStatusRunning, CreatedAt: now, UpdatedAt: now},
 		State:             json.RawMessage(`{"phase":"initial"}`),
 	}, nil)
 	if err != nil {
@@ -73,7 +73,7 @@ func TestRealPostgresExecutionBudgetExpiryDuringLedgerLock(t *testing.T) {
 		t.Fatal(err)
 	}
 	plan, err := budget.PlanLedgerMutation(ctx, l, func(c budget.Coordinator) error {
-		_, e := c.Reserve(ctx, "scope", budget.Reservation{ID: "tool:run:call", RunID: "run", RequestHash: "original", Requested: budget.Usage{ToolCalls: 1}}, true)
+		_, e := c.Reserve(ctx, "scope", budget.Reservation{ID: budget.ToolReservationID("run", "call"), RunID: "run", RequestHash: "original", Requested: budget.Usage{ToolCalls: 1}}, true)
 		return e
 	})
 	if err != nil || plan == nil {
@@ -89,7 +89,7 @@ func TestRealPostgresExecutionBudgetExpiryDuringLedgerLock(t *testing.T) {
 		t.Fatal(err)
 	}
 	var id string
-	if err = tx.Raw("SELECT id FROM agent_harness_budgets WHERE id = ? FOR UPDATE", "scope").Scan(&id).Error; err != nil || id != "scope" {
+	if err = tx.Raw("SELECT id FROM agent_runtime_budgets WHERE id = ? FOR UPDATE", "scope").Scan(&id).Error; err != nil || id != "scope" {
 		t.Fatalf("ledger lock: %v", err)
 	}
 	lease, err := s.AcquireExecution(ctx, kernel.ExecutionAcquireRequest{RunID: "run", OwnerID: "owner", LeaseDuration: time.Second})
@@ -101,7 +101,7 @@ func TestRealPostgresExecutionBudgetExpiryDuringLedgerLock(t *testing.T) {
 	run.UpdatedAt = time.Now().UTC()
 	done := make(chan error, 1)
 	go func() {
-		_, e := s.ApplyExecution(ctx, lease, original.Run.Revision, kernel.StoreMutation{Record: kernel.Record{Run: run, State: json.RawMessage(`{"phase":"prepared"}`)}, Ledger: plan})
+		_, _, e := s.Commit(ctx, (lease).RunID, original.Run.Revision, kernel.StoreMutation{Record: kernel.Record{Run: run, State: json.RawMessage(`{"phase":"prepared"}`)}, Ledger: plan}, kernel.LeaseCommit(lease))
 		done <- e
 	}()
 	// Confirm the actual writer is blocked by this transaction before expiry.

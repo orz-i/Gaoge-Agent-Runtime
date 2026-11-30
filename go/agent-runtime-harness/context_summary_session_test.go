@@ -15,7 +15,6 @@ import (
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/memory"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/model"
-	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/plugin"
 )
 
 func summaryTestPolicy() *agent.WorkingStateSummaryPolicy {
@@ -49,37 +48,85 @@ type sharedSummaryReceiptFaultStore struct {
 	armed, after, fired bool
 }
 
-func (s *sharedSummaryReceiptFaultStore) ApplyExecution(ctx context.Context, lease kernel.ExecutionLease, revision uint64, mutation kernel.StoreMutation) (kernel.Snapshot, error) {
-	if s.armed && !s.fired {
-		for _, event := range mutation.Events {
-			if event.Type == "agent.model_invocation.completed" {
-				s.fired = true
-				if s.after {
-					if _, err := s.Store.ApplyExecution(ctx, lease, revision, mutation); err != nil {
-						return kernel.Snapshot{}, err
-					}
+func (s *sharedSummaryReceiptFaultStore) Commit(commitCtx context.Context, commitID string, commitRev uint64, commitMutation kernel.StoreMutation, commitAuth kernel.CommitAuthority) (kernel.Snapshot, bool, error) {
+	for _, change := range commitMutation.Effects {
+		if s.armed && !s.fired && change.After.Kind == "summary" && change.After.Phase == kernel.EffectRecorded {
+			s.fired = true
+			if s.after {
+				if _, _, err := s.Store.Commit(commitCtx, commitID, commitRev, commitMutation, commitAuth); err != nil {
+					return kernel.Snapshot{}, false, err
 				}
-				return kernel.Snapshot{}, errSharedSummaryReceiptCut
 			}
+			return kernel.Snapshot{}, false, errSharedSummaryReceiptCut
 		}
 	}
-	return s.Store.ApplyExecution(ctx, lease, revision, mutation)
+	return s.Store.Commit(commitCtx, commitID, commitRev, commitMutation, commitAuth)
+}
+
+type summaryProcessExit struct{}
+
+type summaryProcessCut struct {
+	*memory.Store
+	event       string
+	count       int
+	before, hit bool
+}
+
+func (s *summaryProcessCut) Commit(ctx context.Context, id string, revision uint64, mutation kernel.StoreMutation, authority kernel.CommitAuthority) (kernel.Snapshot, bool, error) {
+	for _, draft := range mutation.Events {
+		if draft.Type == s.event && !s.hit {
+			s.count--
+			s.hit = s.count == 0
+		}
+	}
+	if s.hit && s.before {
+		panic(summaryProcessExit{})
+	}
+	out, changed, err := s.Store.Commit(ctx, id, revision, mutation, authority)
+	if s.hit && err == nil {
+		panic(summaryProcessExit{})
+	}
+	return out, changed, err
+}
+
+func (s *summaryProcessCut) ReleaseExecution(ctx context.Context, lease kernel.ExecutionLease) error {
+	if s.hit {
+		return nil // A failed process cannot release its computation lease.
+	}
+	return s.Store.ReleaseExecution(ctx, lease)
+}
+
+type summaryInputLog struct {
+	*agent.MemoryRunInputs
+	reads int
+}
+
+func (l *summaryInputLog) ReadRunInputs(ctx context.Context, run kernel.Run, cursor uint64, limit int) ([]agent.RunInput, error) {
+	l.reads++
+	return l.MemoryRunInputs.ReadRunInputs(ctx, run, cursor, limit)
+}
+
+func summaryRequestText(request model.Request) string {
+	var text strings.Builder
+	for _, message := range request.Messages {
+		text.WriteString(model.TextValue(message.Content))
+	}
+	return text.String()
 }
 
 func TestAgentSessionSummaryProducesNativeStateAndVerifiesPriorOrigin(t *testing.T) {
-	for _, name := range []string{"success", "invalid output fallback", "missing prior origin", "native recovery complete source", "shared budget", "shared token budget", "last shared call", "shared before receipt", "shared after receipt", "combined managed pending", "combined managed completed", "combined managed consumed", "combined managed input before", "combined managed input after", "combined managed business before", "combined managed business after"} {
+	for _, name := range []string{"success", "invalid output fallback", "missing prior origin", "shared budget", "shared token budget", "last shared call", "shared before receipt", "shared after receipt", "combined pending", "combined completed", "combined consumed", "combined input before", "combined input after", "combined business before", "combined business after"} {
 		t.Run(name, func(t *testing.T) {
 			invalid := name == "invalid output fallback"
-			combined := strings.HasPrefix(name, "combined managed ")
-			inputFrontier := strings.HasPrefix(name, "combined managed input ")
-			businessFrontier := strings.HasPrefix(name, "combined managed business ")
+			combined := strings.HasPrefix(name, "combined ")
+			inputFrontier := strings.HasPrefix(name, "combined input ")
+			businessFrontier := strings.HasPrefix(name, "combined business ")
 			interphase := inputFrontier || businessFrontier
-			var inputs *managedCountingInputs
-			nativeRecovery := name == "native recovery complete source" || combined
+			var inputs *summaryInputLog
 			shared := strings.HasPrefix(name, "shared ") || name == "last shared call" || combined
 			fault := name == "shared before receipt" || name == "shared after receipt"
 			tokenBudget := name == "shared token budget"
-			clock := &managedObligationClock{now: time.Now().UTC()}
+			clock := &resumeTurnClock{now: time.Now().UTC()}
 			store, runs := harness.NewMemoryStore(), memory.NewStoreWithExecutionClock(clock)
 			backing := &sharedSummaryReceiptFaultStore{Store: runs, after: name == "shared after receipt"}
 			client := &summarySessionModel{}
@@ -160,38 +207,33 @@ func TestAgentSessionSummaryProducesNativeStateAndVerifiesPriorOrigin(t *testing
 					options.BudgetMeter = &samplingMeter{}
 				}
 			}
-			var combinedStore *managedObligationStore
-			if nativeRecovery {
-				var nativeStore kernel.Store = runs
-				if combined {
-					event := "agent.model_invocation.pending"
-					switch name {
-					case "combined managed completed":
-						event = "agent.model_invocation.completed"
-					case "combined managed consumed":
-						event = agent.EventContextSummaryConsumed
-					}
-					count := 1
-					if inputFrontier {
-						event = "agent.input_applied"
-					}
-					if businessFrontier {
-						count = 2
-					}
-					combinedStore = &managedObligationStore{Store: runs, event: event, count: count, before: strings.HasSuffix(name, " before")}
-					nativeStore = combinedStore
-					queue, e := agent.NewMemoryRunInputs("summary-queue")
-					if e != nil {
-						t.Fatal(e)
-					}
-					inputs = &managedCountingInputs{MemoryRunInputs: queue}
-					options.Inputs = inputs
+			var combinedStore *summaryProcessCut
+			if combined {
+				event := "agent.model_invocation.pending"
+				switch name {
+				case "combined completed":
+					event = "agent.model_invocation.completed"
+				case "combined consumed":
+					event = agent.EventContextSummaryConsumed
 				}
-				options.Runtime, err = kernel.New(kernel.Dependencies{Store: nativeStore, ManagedRecoveryHost: store})
+				count := 1
+				if inputFrontier {
+					event = "agent.input_applied"
+				}
+				if businessFrontier {
+					count = 2
+				}
+				combinedStore = &summaryProcessCut{Store: runs, event: event, count: count, before: strings.HasSuffix(name, " before")}
+				queue, e := agent.NewMemoryRunInputs("summary-queue")
+				if e != nil {
+					t.Fatal(e)
+				}
+				inputs = &summaryInputLog{MemoryRunInputs: queue}
+				options.Inputs = inputs
+				options.Runtime, err = kernel.New(kernel.Dependencies{Store: combinedStore, Clock: clock})
 				if err != nil {
 					t.Fatal(err)
 				}
-				options.Context.ManagedRecovery = true
 			}
 			session, err := harness.OpenAgentSession(options)
 			if err != nil {
@@ -199,7 +241,14 @@ func TestAgentSessionSummaryProducesNativeStateAndVerifiesPriorOrigin(t *testing
 			}
 			var second harness.Snapshot
 			if combined {
-				crashManagedObligation(t, func() { _, _ = session.Prompt(t.Context(), "second", secondText) })
+				func() {
+					defer func() {
+						if _, ok := recover().(summaryProcessExit); !ok {
+							t.Fatal("original Run did not reach the expected commit boundary")
+						}
+					}()
+					_, _ = session.Prompt(t.Context(), "second", secondText)
+				}()
 				if !combinedStore.hit {
 					t.Fatal("missing combined summary point")
 				}
@@ -226,21 +275,29 @@ func TestAgentSessionSummaryProducesNativeStateAndVerifiesPriorOrigin(t *testing
 				if e != nil || len(before.ModelInvocations) != wantInv || before.InputCursor != wantCursor {
 					t.Fatalf("wrong summary source: %v inv=%d cursor=%d", e, len(before.ModelInvocations), before.InputCursor)
 				}
-				point, e := options.Runtime.LoadManagedRecovery(t.Context(), root.ExecutionRefID)
-				if e != nil || point.SafePoint.LifecycleVersion != kernel.ManagedLifecycleAgentObligations || !point.Valid() {
-					t.Fatalf("missing original combined point: %v %s %s", e, point.Selection.Mode, point.SafePoint.LifecycleVersion)
-				}
-				if interphase {
-					p, ok := point.SafePoint.AgentObligations()
-					if !ok || !kernel.ManagedSourceMatches(point.SafePoint, original) || before.ModelInvocations[0].Status != agent.ModelInvocationConsumed ||
-						(wantInv == 1 && (p.Phase != "prepare" || p.PreparationContext == nil || p.InvocationID != "")) {
-						t.Fatalf("missing exact summary-to-business frontier: %+v", p)
+				summary := before.ModelInvocations[0]
+				effect, e := runs.LoadEffect(t.Context(), summary.ID)
+				switch name {
+				case "combined pending":
+					if !errors.Is(e, kernel.ErrNotFound) || summary.DispatchAttempt != 0 || summary.Purpose != agent.ModelInvocationContextSummary {
+						t.Fatalf("logical summary intent was treated as dispatched: %+v %v", effect, e)
 					}
-				} else if _, e = inputs.Submit(t.Context(), original.Run, "later", "late summary steering"); e != nil {
-					t.Fatal(e)
+				case "combined completed":
+					if e != nil || effect.Phase != kernel.EffectRecorded || effect.Kind != "summary" || effect.RunID != original.Run.ID {
+						t.Fatalf("original summary receipt missing: %+v %v", effect, e)
+					}
+				default:
+					if e != nil || effect.Phase != kernel.EffectConsumed || effect.Kind != "summary" || effect.RunID != original.Run.ID {
+						t.Fatalf("summary was not consumed at its original frontier: %+v %v", effect, e)
+					}
+				}
+				if !interphase {
+					if _, e = inputs.Submit(t.Context(), original.Run, "later", "late summary steering"); e != nil {
+						t.Fatal(e)
+					}
 				}
 				reads := inputs.reads
-				options.Runtime, e = kernel.New(kernel.Dependencies{Store: runs, ManagedRecoveryHost: store})
+				options.Runtime, e = kernel.New(kernel.Dependencies{Store: runs, Clock: clock})
 				if e != nil {
 					t.Fatal(e)
 				}
@@ -268,13 +325,16 @@ func TestAgentSessionSummaryProducesNativeStateAndVerifiesPriorOrigin(t *testing
 				if wantInv == 2 && view.ModelInvocations[1].ID != before.ModelInvocations[1].ID {
 					t.Fatal("business intent replaced")
 				}
-				if len(client.requests) != 3 || strings.Contains(requestTextManaged(client.requests[1]), "late summary steering") || strings.Count(requestTextManaged(client.requests[2]), "late summary steering") != 1 {
+				if len(client.requests) != 3 || strings.Contains(summaryRequestText(client.requests[1]), "late summary steering") || strings.Count(summaryRequestText(client.requests[2]), "late summary steering") != 1 {
 					t.Fatal("late input changed frozen summary or disappeared before business")
 				}
 			} else {
 				second, err = session.Prompt(t.Context(), "second", secondText)
 			}
-			if fault {
+			if fault && !backing.fired {
+				t.Fatalf("summary receipt fault missed its Effect transition: %v", err)
+			}
+			if fault && !backing.after {
 				if !errors.Is(err, errSharedSummaryReceiptCut) || !backing.fired || summaryCalls != 1 || len(client.requests) != 2 {
 					t.Fatalf("summary fault missed original receipt boundary: %v calls=%d/%d", err, summaryCalls, len(client.requests))
 				}
@@ -287,38 +347,28 @@ func TestAgentSessionSummaryProducesNativeStateAndVerifiesPriorOrigin(t *testing
 				if loadErr != nil || viewErr != nil || len(view.ModelInvocations) != 1 || view.Budget.Usage.LLMCalls != 0 {
 					t.Fatalf("fault consumed original summary before recovery: load=%v view=%v usage=%+v", loadErr, viewErr, view.Budget.Usage)
 				}
-				expected := agent.ModelInvocationPending
-				if backing.after {
-					expected = agent.ModelInvocationCompleted
-				}
-				if view.ModelInvocations[0].Status != expected {
+				if view.ModelInvocations[0].Status != agent.ModelInvocationPending {
 					t.Fatalf("wrong persisted invocation status %s", view.ModelInvocations[0].Status)
 				}
 				ledger, ledgerErr := runs.LoadBudget(t.Context(), second.Turn.ID)
 				res := ledger.Reservations["model:"+view.ModelInvocations[0].ID]
 				if ledgerErr != nil || len(ledger.Reservations) != 1 || !res.Dispatched ||
-					(backing.after && (res.Status != budget.ReservationSettled || res.Usage.LLMCalls != 1)) ||
-					(!backing.after && (res.Status != budget.ReservationHeld || len(res.Receipt) != 0 || res.Usage.LLMCalls != 0)) {
+					res.Status != budget.ReservationHeld || len(res.Receipt) != 0 || res.Usage.LLMCalls != 0 {
 					t.Fatalf("split summary receipt and Run transaction: %v %+v", ledgerErr, res)
+				}
+				effect, loadErr := runs.LoadEffect(t.Context(), view.ModelInvocations[0].ID)
+				if loadErr != nil || effect.Phase != kernel.EffectPending || effect.ID != raw.Run.Frontier {
+					t.Fatalf("unknown summary lost original admission: %+v %v", effect, loadErr)
 				}
 				options.Session.Transcript = nil
 				session, err = harness.OpenAgentSession(options)
 				if err != nil {
 					t.Fatal(err)
 				}
-				second, err = session.Resume(t.Context(), "second")
-				if !backing.after {
-					// No original external verifier is configured by this fixture.
-					// An interrupted atomic receipt must never be reconstructed
-					// from the fact that the model was called.
-					if err == nil || len(client.requests) != 2 || summaryCalls != 1 {
-						t.Fatalf("unknown original summary replayed: %v calls=%d", err, len(client.requests))
-					}
-					return
+				if _, err = session.Resume(t.Context(), "second"); !errors.Is(err, agent.ErrModelOutcomeUnknown) || len(client.requests) != 2 || summaryCalls != 1 {
+					t.Fatalf("unknown original summary replayed: %v calls=%d", err, len(client.requests))
 				}
-				if err != nil || second.Turn.Status != harness.TurnCompleted {
-					t.Fatalf("settled original summary did not progress: %s %v", second.Turn.Status, err)
-				}
+				return
 			}
 			if err != nil {
 				t.Fatal(err)
@@ -352,6 +402,10 @@ func TestAgentSessionSummaryProducesNativeStateAndVerifiesPriorOrigin(t *testing
 			if err != nil || len(view.ModelInvocations) != 2 || view.ModelInvocations[0].Purpose != agent.ModelInvocationContextSummary || view.ModelInvocations[0].Status != agent.ModelInvocationConsumed || view.Budget.Usage.LLMCalls != 2 {
 				t.Fatalf("summary did not use and consume the native ledger exactly once: %+v err=%v", view, err)
 			}
+			summaryEffect, err := runs.LoadEffect(t.Context(), view.ModelInvocations[0].ID)
+			if err != nil || summaryEffect.Phase != kernel.EffectConsumed || summaryEffect.RunID != root.ExecutionRefID || summaryEffect.Kind != "summary" {
+				t.Fatalf("native Summary Effect not consumed: %+v %v", summaryEffect, err)
+			}
 			if shared {
 				ledger, err := runs.LoadBudget(t.Context(), second.Turn.ID)
 				if err != nil || ledger.View("").Usage.LLMCalls != 2 || len(ledger.Reservations) != 2 {
@@ -365,6 +419,7 @@ func TestAgentSessionSummaryProducesNativeStateAndVerifiesPriorOrigin(t *testing
 					}
 				}
 				options.Session.Transcript = nil
+				options.Session.Config.WorkingStateSummary = nil // Original policy, not a reopened handle, selects summary execution.
 				reopened, err := harness.OpenAgentSession(options)
 				if err != nil {
 					t.Fatal(err)
@@ -381,7 +436,7 @@ func TestAgentSessionSummaryProducesNativeStateAndVerifiesPriorOrigin(t *testing
 				return
 			}
 			state := runtimecontext.CloneWorkingState(checkpoint.Window.WorkingState)
-			if state == nil || state.Version != 1 || state.Derivation == nil || !agent.VerifyWorkingStateSummaryOrigin(runtimeSnapshot, state, second.Turn.SessionID, options.Session.Actor, options.Session.Thread) {
+			if state == nil || state.Version != 1 || state.Derivation == nil || !agent.VerifyWorkingStateSummaryOrigin(t.Context(), options.Runtime, runtimeSnapshot, state, second.Turn.SessionID, options.Session.Actor, options.Session.Thread) {
 				t.Fatalf("installed state has no matching native origin: %+v", state)
 			}
 			if shared {
@@ -423,38 +478,32 @@ func TestAgentSessionSummaryProducesNativeStateAndVerifiesPriorOrigin(t *testing
 			if err != nil {
 				t.Fatal(err)
 			}
-			options.Runtime, err = kernel.New(kernel.Dependencies{Store: runs, ManagedRecoveryHost: store})
+			options.Runtime, err = kernel.New(kernel.Dependencies{Store: runs})
 			if err != nil {
 				t.Fatal(err)
 			}
-			options.Context.ManagedRecovery = !nativeRecovery
 			retrospective, err := harness.OpenAgentSession(options)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err := retrospective.Resume(t.Context(), "second"); !errors.Is(err, harness.ErrInvalidRequest) || len(client.requests) != before {
-				t.Fatalf("new handle retroactively selected native summary recovery: %v", err)
+			if observed, err := retrospective.Resume(t.Context(), "second"); err != nil || observed.Turn.Status != harness.TurnCompleted || len(client.requests) != before {
+				t.Fatalf("terminal observation executed or required a recovery selector: %v", err)
 			}
 			retainedNative, err := options.Runtime.Load(t.Context(), root.ExecutionRefID)
 			if err != nil || retainedNative.Run.Revision != originalNative.Run.Revision {
-				t.Fatal("rejected recovery selector changed the original Run")
+				t.Fatal("terminal observation changed the original Run")
 			}
 		})
 	}
 }
 
 func TestAgentSessionSummaryRejectsUnsupportedComposition(t *testing.T) {
-	for _, mode := range []string{"missing managed host binding", "shared native budget", "zero input", "zero bytes"} {
+	for _, mode := range []string{"zero input", "zero bytes"} {
 		t.Run(mode, func(t *testing.T) {
 			client := &agentSessionModel{}
 			options := agentSessionOptions(t, memory.NewStore(), harness.NewMemoryStore(), client)
 			options.Session.Config.WorkingStateSummary = summaryTestPolicy()
 			switch mode {
-			case "missing managed host binding":
-				options.Context.ManagedRecovery = true
-			case "shared native budget":
-				options.Session.Config.SharedBudget = &budget.Limits{MaxLLMCalls: 3}
-				options.Context.ManagedRecovery = true
 			case "zero input":
 				options.Session.Config.WorkingStateSummary.MaxInputTokens = 0
 			case "zero bytes":
@@ -467,29 +516,9 @@ func TestAgentSessionSummaryRejectsUnsupportedComposition(t *testing.T) {
 	}
 }
 
-func TestAgentSessionManagedRecoveryRequiresExactHostStore(t *testing.T) {
-	store, runs := harness.NewMemoryStore(), memory.NewStore()
-	client := &summarySessionModel{}
-	options := agentSessionOptions(t, runs, store, client)
-	var err error
-	options.Runtime, err = kernel.New(kernel.Dependencies{Store: runs, ManagedRecoveryHost: store})
-	if err != nil {
-		t.Fatal(err)
-	}
-	options.Context.ManagedRecovery = true
-	options.Session.Config.WorkingStateSummary = summaryTestPolicy()
-	if _, err := harness.OpenAgentSession(options); err != nil {
-		t.Fatalf("matching explicit native summary recovery composition rejected: %v", err)
-	}
-	options.Store = harness.NewMemoryStore()
-	if _, err := harness.OpenAgentSession(options); !errors.Is(err, harness.ErrInvalidRequest) || len(client.requests) != 0 {
-		t.Fatalf("foreign Host Store borrowed native summary recovery: %v calls=%d", err, len(client.requests))
-	}
-}
-
 func TestNativeSummaryValidatesBothConcreteBridgesActualStore(t *testing.T) {
 	store, foreign := harness.NewMemoryStore(), harness.NewMemoryStore()
-	runtime, err := kernel.New(kernel.Dependencies{Store: memory.NewStore(), ManagedRecoveryHost: store})
+	runtime, err := kernel.New(kernel.Dependencies{Store: memory.NewStore()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -506,15 +535,11 @@ func TestNativeSummaryValidatesBothConcreteBridgesActualStore(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			summary, err := harness.NewContextSummaryAdapter(summaryStore, runtime, bounded, resolve)
+			summary, err := harness.NewContextSummaryAdapter(summaryStore, runtime, runtimecontext.NewManager(runtimecontext.Dependencies{}), resolve)
 			if err != nil {
 				t.Fatal(err)
 			}
-			dependencies := agent.Dependencies{Runtime: runtime, Model: &summarySessionModel{}, ContextSummary: summary, RunMiddleware: []plugin.RunMiddleware{bounded}}
-			if _, err := agent.NewRunner(dependencies); err != nil {
-				t.Fatalf("ordinary adapter construction was unnecessarily restricted: %v", err)
-			}
-			dependencies.ManagedRecovery = true
+			dependencies := agent.Dependencies{Runtime: runtime, Model: &summarySessionModel{}, ContextSummary: summary, BoundedContext: bounded}
 			if _, err := agent.NewRunner(dependencies); !errors.Is(err, agent.ErrInvalidRequest) {
 				t.Fatalf("native summary accepted a foreign actual bridge Store: %v", err)
 			}
@@ -543,34 +568,11 @@ func TestAgentSessionRejectsExplicitHostSummaryDerivationBeforeAdmission(t *test
 	assertWorkingStateTurnAbsent(t, store, options.Session.HostThread, "forged")
 }
 
-type rootSummaryDifferentStarter struct {
-	*agent.Runner
-	actual *agent.WorkingStateSummaryPolicy
-}
-
-func (s rootSummaryDifferentStarter) StartRun(ctx context.Context, request agent.StartRequest) (kernel.Snapshot, error) {
-	request.WorkingStateSummary = agent.CloneWorkingStateSummaryPolicy(s.actual)
-	return s.PrepareRun(ctx, request)
-}
-
 func TestRootSummaryPolicyMatchesOriginalConfigBeforeProjectionAndResume(t *testing.T) {
 	for _, mode := range []string{"dropped", "added", "widened"} {
 		t.Run(mode, func(t *testing.T) {
 			runs, store, client := memory.NewStore(), harness.NewMemoryStore(), &summarySessionModel{}
 			options := agentSessionOptions(t, runs, store, client)
-			manager := runtimecontext.NewManager(runtimecontext.Dependencies{})
-			bounded, err := harness.NewBoundedContextAdapter(store, manager, options.Context.ResolveWindow, nil)
-			if err != nil {
-				t.Fatal(err)
-			}
-			summary, err := harness.NewContextSummaryAdapter(store, options.Runtime, bounded, options.Context.ResolveWindow)
-			if err != nil {
-				t.Fatal(err)
-			}
-			loop, err := agent.NewRunner(agent.Dependencies{Runtime: options.Runtime, Model: client, ContextSummary: summary, RunMiddleware: []plugin.RunMiddleware{bounded}})
-			if err != nil {
-				t.Fatal(err)
-			}
 			original, actual := summaryTestPolicy(), summaryTestPolicy()
 			switch mode {
 			case "dropped":
@@ -580,7 +582,22 @@ func TestRootSummaryPolicyMatchesOriginalConfigBeforeProjectionAndResume(t *test
 			case "widened":
 				actual.MaxInputTokens++
 			}
-			host, err := harness.NewRunner(harness.Dependencies{Runtime: options.Runtime, Agent: rootSummaryDifferentStarter{Runner: loop, actual: actual}, Store: store, Context: manager})
+			cut := &rootPolicyCreateCutStore{Store: runs, policy: map[string]any{"workingStateSummary": actual}}
+			cutRuntime, err := kernel.New(kernel.Dependencies{Store: cut})
+			if err != nil {
+				t.Fatal(err)
+			}
+			options.Runtime = cutRuntime
+			manager := runtimecontext.NewManager(runtimecontext.Dependencies{})
+			summary, err := harness.NewContextSummaryAdapter(store, options.Runtime, manager, options.Context.ResolveWindow)
+			if err != nil {
+				t.Fatal(err)
+			}
+			loop, err := agent.NewRunner(agent.Dependencies{Runtime: options.Runtime, Model: client, ContextSummary: summary})
+			if err != nil {
+				t.Fatal(err)
+			}
+			host, err := harness.NewRunner(harness.Dependencies{Runtime: options.Runtime, Agent: loop, Store: store, Context: manager})
 			if err != nil {
 				t.Fatal(err)
 			}

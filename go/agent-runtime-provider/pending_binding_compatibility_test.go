@@ -146,7 +146,7 @@ func TestPendingNamedProviderBindingResumesOnlyItsOriginalCatalogSnapshot(t *tes
 					assertProviderUnknownNoReplay(t, base, now, agent.Dependencies{Model: newModel()}, first, physicalErr, func() int64 { return int64(physical) })
 					return
 				}
-				if active.DispatchAttempt != 0 || active.ProviderResponseID != "" || active.Usage != nil ||
+				if active.DispatchAttempt != 0 || active.ProviderResponseID != "" ||
 					!reflect.DeepEqual(active.Request, store.rejected.Request) || active.RequestHash != store.rejected.RequestHash ||
 					active.ID != store.rejected.ID || active.SourceRevision != store.rejected.SourceRevision ||
 					active.BindingFingerprint != store.rejected.BindingFingerprint || active.Provider != store.rejected.Provider ||
@@ -155,6 +155,9 @@ func TestPendingNamedProviderBindingResumesOnlyItsOriginalCatalogSnapshot(t *tes
 				}
 				if active.RetryAfter == nil {
 					t.Fatal("pending retry lost durable due time")
+				}
+				if effect, loadErr := runtime.LoadEffect(t.Context(), active.ID); !errors.Is(loadErr, kernel.ErrNotFound) {
+					t.Fatalf("undispatched retry gained an original Effect: %+v %v", effect, loadErr)
 				}
 				now.now = active.RetryAfter.Add(time.Second)
 				// External discovery adds an unrelated model after the first call.
@@ -190,12 +193,13 @@ func TestPendingNamedProviderBindingResumesOnlyItsOriginalCatalogSnapshot(t *tes
 					final.ModelInvocations[0].Provider != active.Provider || !final.ModelInvocations[0].CreatedAt.Equal(active.CreatedAt) ||
 					final.ModelInvocations[0].ExecutionAttempt != 2 || final.ModelInvocations[0].DispatchAttempt != 2 ||
 					final.ModelInvocations[0].ProviderResponseID != "historical-"+protocol ||
-					final.ModelInvocations[0].Response.ResponseID != "historical-"+protocol ||
-					final.ModelInvocations[0].Usage == nil || final.ModelInvocations[0].Usage.InputTokens != 2 || final.ModelInvocations[0].Usage.OutputTokens != 1 ||
-					!reflect.DeepEqual(final.ModelInvocations[0].Usage, final.ModelInvocations[0].Response.Usage) ||
-					final.ModelInvocations[0].Response.Content != "Done" || len(final.ModelInvocations[0].Response.ToolCalls) != 0 ||
 					final.Budget.Usage.LLMCalls != 1 || final.Budget.Usage.ToolCalls != 0 || final.Budget.Usage.InputTokens != 2 || final.Budget.Usage.OutputTokens != 1 {
 					t.Fatalf("same original logical ModelInvocation was not consumed: %+v err=%v", final, err)
+				}
+				response, receiptErr := agent.ReadModelResponse(t.Context(), runtime, final.ModelInvocations[0])
+				if receiptErr != nil || response.ResponseID != "historical-"+protocol || response.Content != "Done" ||
+					len(response.ToolCalls) != 0 || response.Usage == nil || response.Usage.InputTokens != 2 || response.Usage.OutputTokens != 1 {
+					t.Fatalf("original physical retry response changed: %+v %v", response, receiptErr)
 				}
 			})
 		}

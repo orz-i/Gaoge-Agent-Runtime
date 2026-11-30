@@ -12,12 +12,10 @@ import (
 
 	harness "github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-harness"
 	harnesspostgres "github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-harness-postgres"
+	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-harness/conformance"
 )
 
-// A settled physical Start receipt must never be mistaken for child terminal
-// completion. Exercise the same cross-connection CAS behavior through Memory,
-// SQLite and actual PostgreSQL stores, including accepted-but-dispatched
-// Handoff/native children whose projection was interrupted.
+// A child product projection is insufficient authority to rotate its live root.
 func TestPR82RetryRefusesUnresolvedNativeAndRemoteChildrenAcrossStores(t *testing.T) {
 	for name, create := range rootInvocationStores() {
 		t.Run(name, func(t *testing.T) {
@@ -45,18 +43,15 @@ func TestRealPostgresPR82RetryRefusesUnresolvedNativeAndRemoteChildren(t *testin
 func assertRetryChildExecutionFenceScenarios(t *testing.T, store harness.Store, prefix string) {
 	t.Helper()
 	scenarios := []struct {
-		name    string
-		status  harness.InvocationStatus
-		receipt string
+		name   string
+		status harness.InvocationStatus
+		remote bool
 	}{
-		{"native-running", harness.InvocationRunning, "physical_dispatch_returned"},
-		{"native-waiting", harness.InvocationWaitingInput, "physical_dispatch_returned"},
-		{"native-paused", harness.InvocationPausedBudget, "physical_dispatch_returned"},
-		{"accepted-native-start", harness.InvocationAccepted, "physical_dispatch_returned"},
-		{"accepted-remote-handoff", harness.InvocationAccepted, "handoff_start_returned"},
-		{"accepted-unknown-outcome", harness.InvocationAccepted, "none"},
-		{"accepted-never-dispatched", harness.InvocationAccepted, ""},
-		{"accepted-definitive-no-effect", harness.InvocationAccepted, "physical_dispatch_rejected"},
+		{"native-running", harness.InvocationRunning, false},
+		{"native-waiting", harness.InvocationWaitingInput, false},
+		{"native-paused", harness.InvocationPausedBudget, false},
+		{"accepted-native", harness.InvocationAccepted, false},
+		{"accepted-remote", harness.InvocationAccepted, true},
 	}
 	for _, scenario := range scenarios {
 		t.Run(scenario.name, func(t *testing.T) {
@@ -89,66 +84,32 @@ func assertRetryChildExecutionFenceScenarios(t *testing.T, store harness.Store, 
 				Status: scenario.status, Attempt: 1, Revision: 1,
 				OutputRefs: []harness.HostRef{}, CreatedAt: now, UpdatedAt: now,
 			}
-			if _, _, err := store.CreateInvocation(ctx, child); err != nil {
+			external := scenario.remote
+			if external {
+				conformance.ExternalHandoffInvocation(t, store, root, turnID)
+			} else if _, _, err := store.CreateInvocation(ctx, child); err != nil {
 				t.Fatal(err)
 			}
-			if scenario.receipt != "" {
-				grantID := "grant-" + turnID
-				phase := "start"
-				if scenario.receipt == "handoff_start_returned" {
-					// A remote Handoff grant has its own original physical
-					// phase; it cannot be closed by a generic Start receipt.
-					phase = "handoff-start"
-				}
-				grant := harness.Item{
-					ID: grantID, TurnID: turnID, InvocationID: child.ID, RunID: child.ExecutionRefID,
-					Kind: harness.ItemDiagnostic, Status: harness.ItemStarted,
-					ParentItemID: harness.ExecutionDispatchParentItemID,
-					Payload:      json.RawMessage(`{"phase":"` + phase + `","physicalRunID":"` + child.ExecutionRefID + `"}`),
-					CreatedAt:    now, UpdatedAt: now,
-				}
-				if _, _, err := store.AppendItem(ctx, grant); err != nil {
-					t.Fatal(err)
-				}
-				if scenario.receipt != "none" {
-					receipt, err := json.Marshal(map[string]string{"boundary": scenario.receipt})
-					if err != nil {
-						t.Fatal(err)
-					}
-					if _, _, err := store.AppendItem(ctx, harness.Item{
-						ID: sqlProofFactID("hdispatchdone", "grant-"+turnID), TurnID: turnID, InvocationID: child.ID, RunID: child.ExecutionRefID,
-						Kind: harness.ItemDiagnostic, Status: harness.ItemCompleted,
-						ParentItemID: grantID, Payload: receipt, CreatedAt: now, UpdatedAt: now,
-					}); err != nil {
-						t.Fatal(err)
-					}
-				}
-			}
-			// A root failure must be backed by its own original
-			// definite no-effect receipt; the child's returned Start
-			// does not grant terminal authority to the parent.
-			recordTestOriginalNoEffect(t, store, root, now)
 			root.Status = harness.InvocationFailed
-			failed, err := store.UpdateInvocation(ctx, root, root.Revision)
-			if err != nil {
-				t.Fatalf("root failed after exact original no-effect proof: %v", err)
+			if _, err := store.UpdateInvocation(ctx, root, root.Revision); !errors.Is(err, harness.ErrConflict) {
+				t.Fatalf("child dispatch fact granted parent terminal authority: %v", err)
 			}
 			turn.Status = harness.TurnFailed
 			// All cases here deliberately retain a nonterminal child:
 			// Running, WaitingInput, PausedBudget or Accepted. A root
-			// with a valid no-effect response cannot terminalize its Turn
+			// with a nonterminal child cannot terminalize its Turn
 			// until the child's own original lifecycle is finished.
 			if _, err := store.UpdateTurn(ctx, turn, turn.Revision); !errors.Is(err, harness.ErrConflict) {
-				t.Fatalf("live child was hidden by no-effect root: child=%s outcome=%s err=%v",
-					scenario.status, scenario.receipt, err)
+				t.Fatalf("live child was hidden by an unverified root projection: child=%s err=%v",
+					scenario.status, err)
 			}
-			_, err = store.RetryInvocation(ctx, root.ID, failed.Revision, "r2-"+turnID, now.Add(time.Second))
+			_, err := store.RetryInvocation(ctx, root.ID, root.Revision, "r2-"+turnID, now.Add(time.Second))
 			if !errors.Is(err, harness.ErrConflict) {
 				t.Fatalf("nonterminal native/remote child permitted Retry: %v", err)
 			}
 			unchanged, loadErr := store.GetInvocation(ctx, root.ID)
-			if loadErr != nil || unchanged.Attempt != failed.Attempt ||
-				unchanged.ExecutionRefID != failed.ExecutionRefID {
+			if loadErr != nil || unchanged.Attempt != root.Attempt ||
+				unchanged.ExecutionRefID != root.ExecutionRefID || unchanged.Status != harness.InvocationRunning {
 				t.Fatalf("rejected retry mutated original Attempt: %+v err=%v", unchanged, loadErr)
 			}
 		})

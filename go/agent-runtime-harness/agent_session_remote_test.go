@@ -27,7 +27,8 @@ func (r *fixtureRemote) StartRun(ctx context.Context, req agent.StartRequest) (k
 		return kernel.Snapshot{}, errors.New("native agent capability leaked into remote")
 	}
 	s, err := r.rt.Create(ctx, kernel.CreateRequest{ID: req.ID, Kind: handoff.RemoteAgentRunKind,
-		Actor: req.Actor, Thread: req.Thread, RequestID: req.RequestID, Goal: req.Goal, State: json.RawMessage(`{"transport":"acp"}`)})
+		LogicalParentRunID: req.LogicalParentRunID,
+		Actor:              req.Actor, Thread: req.Thread, RequestID: req.RequestID, Goal: req.Goal, State: json.RawMessage(`{"transport":"acp"}`)})
 	if err != nil {
 		return s, err
 	}

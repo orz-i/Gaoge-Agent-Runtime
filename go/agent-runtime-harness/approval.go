@@ -184,7 +184,7 @@ func approvalRequestFromSnapshot(snapshot kernel.Snapshot) (approvalRequestItemP
 
 // approvalDecisionFact is the canonical projection of an explicitly captured
 // Host decision, shared by normal return and original managed closure.
-func approvalDecisionFact(turnID, invocationID, runID string, subtask bool, a kernel.ManagedApprovalDecision, now time.Time) (Item, error) {
+func approvalDecisionFact(turnID, invocationID, runID string, subtask bool, a kernel.ApprovalDecision, now time.Time) (Item, error) {
 	if !a.Valid() {
 		return Item{}, ErrInvalidRequest
 	}

@@ -8,7 +8,6 @@ import (
 	"testing"
 	"time"
 
-	continuationadapter "github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/adapters/continuation"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/agent"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/continuation"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
@@ -46,7 +45,8 @@ type durableWaitFixture struct {
 
 func newDurableWaitFixture(t *testing.T) *durableWaitFixture {
 	t.Helper()
-	fixture := &durableWaitFixture{store: &durableWaitStore{Store: memory.NewStore()}, clock: &durableWaitClock{now: time.Date(2026, 10, 13, 0, 0, 0, 0, time.UTC)}, model: &durableWaitModel{}}
+	clock := &durableWaitClock{now: time.Date(2026, 10, 13, 0, 0, 0, 0, time.UTC)}
+	fixture := &durableWaitFixture{store: &durableWaitStore{Store: memory.NewStoreWithExecutionClock(clock)}, clock: clock, model: &durableWaitModel{}}
 	var err error
 	fixture.runtime, err = kernel.New(kernel.Dependencies{Store: fixture.store, Clock: fixture.clock})
 	if err != nil {
@@ -75,7 +75,7 @@ func newDurableWaitFixture(t *testing.T) *durableWaitFixture {
 				return tools.ExecutionResult{}, errors.New("provider has no authoritative terminal receipt")
 			}
 			return tools.ExecutionResult{Content: json.RawMessage(`42`),
-				Receipt: tools.Receipt{ExecutionID: request.Call.ID, Disposition: "committed"}}, nil
+				Receipt: tools.Receipt{ExecutionID: request.Call.ID, Disposition: "committed", OwnerReceiptDigest: kernel.Digest([2]string{request.Call.ID, "42"})}}, nil
 		}),
 	})
 	if err != nil {
@@ -87,7 +87,7 @@ func newDurableWaitFixture(t *testing.T) *durableWaitFixture {
 	}
 	fixture.relations = relations
 	fixture.queue = queuecore.NewMemory(queuecore.Dependencies{Clock: fixture.clock})
-	fixture.scheduler, err = continuation.NewScheduler(continuation.SchedulerDependencies{Outbox: fixture.store, Queue: fixture.queue, Relations: relations, Runs: fixture.runtime, Clock: fixture.clock}, continuationadapter.Triggers()...)
+	fixture.scheduler, err = continuation.NewScheduler(continuation.SchedulerDependencies{Outbox: fixture.store, Queue: fixture.queue, Relations: relations, Runs: fixture.runtime, Clock: fixture.clock})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -256,7 +256,7 @@ func TestNativeToolWaitDispatchRequiresVerifiedProviderReceipt(t *testing.T) {
 				return tools.ExecutionResult{}, errors.New("provider receipt is not available")
 			}
 			return tools.ExecutionResult{Content: json.RawMessage(`{"committed":true}`),
-				Receipt: tools.Receipt{ExecutionID: request.Call.ID, Disposition: "committed"}}, nil
+				Receipt: tools.Receipt{ExecutionID: request.Call.ID, Disposition: "committed", OwnerReceiptDigest: kernel.Digest([2]string{request.Call.ID, "committed"})}}, nil
 		}),
 	})
 	if err != nil {
@@ -286,7 +286,7 @@ func TestNativeToolWaitDispatchRequiresVerifiedProviderReceipt(t *testing.T) {
 	}
 	payload := continuation.Payload{SchemaVersion: continuation.SchemaVersion,
 		RunID: signaled.Run.ID, ExpectedRevision: signaled.Run.Revision,
-		Trigger:     continuation.TriggerToolResultReady,
+		Trigger:     continuation.TriggerToolWait,
 		SourceRunID: signaled.Run.ID, SourceRevision: signaled.Run.Revision,
 		WaitGeneration: wait.Generation}
 	dispatchErr := dispatcher.Dispatch(ctx, payload)
@@ -387,11 +387,13 @@ type durableWaitStore struct {
 	recoveryFaults    int
 }
 
-func (s *durableWaitStore) ApplyOwnedPhysicalRecovery(ctx context.Context, g kernel.ChildExecutionGrant, rev uint64, m kernel.StoreMutation, proof kernel.OwnedPhysicalRecovery) (kernel.Snapshot, error) {
-	if s.recoveryConflicts > 0 {
-		s.recoveryConflicts--
-		s.recoveryFaults++
-		return kernel.Snapshot{}, kernel.ErrConflict
+func (s *durableWaitStore) Commit(commitCtx context.Context, commitID string, commitRev uint64, commitMutation kernel.StoreMutation, commitAuth kernel.CommitAuthority) (kernel.Snapshot, bool, error) {
+	for _, change := range commitMutation.Effects {
+		if commitAuth.ReceiptOnly() && change.After.Kind == "tool" && change.After.Phase == kernel.EffectRecorded && s.recoveryConflicts > 0 {
+			s.recoveryConflicts--
+			s.recoveryFaults++
+			return kernel.Snapshot{}, false, kernel.ErrConflict
+		}
 	}
-	return s.Store.ApplyOwnedPhysicalRecovery(ctx, g, rev, m, proof)
+	return s.Store.Commit(commitCtx, commitID, commitRev, commitMutation, commitAuth)
 }

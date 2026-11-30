@@ -91,7 +91,7 @@ func TestNativeExternalSignalChild(t *testing.T) {
 				return tools.ExecutionResult{}, errors.New("provider has no committed receipt")
 			}
 			return tools.ExecutionResult{Content: json.RawMessage(`{"ok":true}`),
-				Receipt: tools.Receipt{ExecutionID: req.Call.ID, Disposition: "committed"}}, nil
+				Receipt: tools.Receipt{ExecutionID: req.Call.ID, Disposition: "committed", OwnerReceiptDigest: strings.Repeat("d", 64)}}, nil
 		})
 	}
 	runner, err = agent.NewRunner(agent.Dependencies{

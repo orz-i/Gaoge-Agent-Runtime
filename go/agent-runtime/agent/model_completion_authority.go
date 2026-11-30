@@ -1,13 +1,11 @@
 package agent
 
 import (
-	"context"
 	"errors"
 	"reflect"
 	"strings"
 	"sync"
 
-	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/internal/callbackscope"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/model"
 )
 
@@ -27,25 +25,6 @@ type modelCompletionAuthority struct {
 	billingHash   string
 	rejected      bool
 	rejectionCode string
-	settled       bool
-}
-
-// One invocation-scoped carrier keeps the plan, receipt authority and
-// no-send nonce together across every Model middleware boundary.
-type modelCallScope struct {
-	completion *modelCompletionAuthority
-	denial     *modelDenialScope
-}
-
-func modelCallFrom(ctx context.Context) *modelCallScope {
-	call, _ := callbackscope.ModelCall(ctx).(*modelCallScope)
-	return call
-}
-func (call *modelCallScope) samplingPlan() *SamplingPlan {
-	if call == nil || call.completion == nil {
-		return nil
-	}
-	return call.completion.plan
 }
 
 func hasModelCompletionReceipt(response model.Response, err error) bool {
@@ -113,21 +92,12 @@ func (authority *modelCompletionAuthority) settle(response model.Response, err e
 	defer authority.mu.Unlock()
 	response, err = authority.validateLocked(response, err, true)
 	if !authority.invalid && hasModelCompletionReceipt(response, err) {
-		authority.settled = true
 		if model.IsResponseRejectedError(err) {
 			authority.rejected = true
 			authority.rejectionCode = model.ClassifiedErrorCode(err)
 		}
 	}
 	return response, err
-}
-func (authority *modelCompletionAuthority) validateFinal(response model.Response, err error) (model.Response, error) {
-	authority.mu.Lock()
-	defer authority.mu.Unlock()
-	if authority.plan != nil && authority.plan.LedgerID != "" && !authority.settled && hasModelCompletionReceipt(response, err) {
-		return authority.reject()
-	}
-	return authority.validateLocked(response, err, false)
 }
 func (authority *modelCompletionAuthority) validateLocked(response model.Response, err error, settlement bool) (model.Response, error) {
 	if authority.invalid {

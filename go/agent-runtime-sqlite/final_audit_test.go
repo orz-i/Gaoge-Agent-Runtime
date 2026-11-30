@@ -16,11 +16,16 @@ import (
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
 )
 
+const expectedKernelSchemaVersion = 18
+
 func TestCancelledCreateDoesNotPublishAndCanRetry(t *testing.T) {
 	path := filepath.Join(privateDir(t), "fresh.sqlite")
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if _, err := sqlite.CreateNew(ctx, path); !errors.Is(err, context.Canceled) {
+	if opened, err := sqlite.CreateNew(ctx, path); !errors.Is(err, context.Canceled) {
+		if opened != nil {
+			_ = opened.Close()
+		}
 		t.Fatalf("cancelled initialization = %v", err)
 	}
 	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
@@ -46,8 +51,8 @@ func TestCancelledCreateDoesNotPublishAndCanRetry(t *testing.T) {
 	}
 	defer func() { _ = db.Close() }()
 	var version int
-	if err = db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 11 {
-		t.Fatalf("bounded relation progress schema should be v11: version=%d err=%v", version, err)
+	if err = db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != expectedKernelSchemaVersion {
+		t.Fatalf("retry schema version=%d, want %d: %v", version, expectedKernelSchemaVersion, err)
 	}
 	entries, err := os.ReadDir(filepath.Dir(path))
 	if err != nil {
@@ -120,10 +125,13 @@ func TestSameDevelopmentV1WithObsoleteLayoutIsRejected(t *testing.T) {
 		t.Fatal(err)
 	}
 	var version int
-	if err = db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 11 {
-		t.Fatalf("test expects current schema v11: %d %v", version, err)
+	if err = db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != expectedKernelSchemaVersion {
+		t.Fatalf("fixture schema version=%d, want %d: %v", version, expectedKernelSchemaVersion, err)
 	}
-	if _, err = sqlite.OpenExisting(t.Context(), path); !errors.Is(err, sqlite.ErrUnsupportedSchema) {
+	if opened, err := sqlite.OpenExisting(t.Context(), path); !errors.Is(err, sqlite.ErrUnsupportedSchema) {
+		if opened != nil {
+			_ = opened.Close()
+		}
 		t.Fatalf("old dev layout accepted despite missing integrity field: %v", err)
 	}
 }

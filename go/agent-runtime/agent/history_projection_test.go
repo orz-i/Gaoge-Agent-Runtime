@@ -13,9 +13,9 @@ import (
 )
 
 func referencePublicInvocations(values []ModelInvocation) []ModelInvocation {
-	result := cloneModelInvocations(values)
+	result := make([]ModelInvocation, len(values))
 	for i := range result {
-		result[i].Response.ProviderReplay = nil
+		result[i] = cloneModelInvocation(values[i])
 		result[i].Request.Messages = model.CloneMessages(result[i].Request.Messages)
 		for j := range result[i].Request.Messages {
 			result[i].Request.Messages[j].ProviderReplay = nil
@@ -28,10 +28,7 @@ func projectionHistory(count int) []ModelInvocation {
 	values := make([]ModelInvocation, count)
 	replay := &model.ProviderReplay{Provider: "fixture", Format: "opaque", Data: json.RawMessage(`"` + strings.Repeat("x", 65536) + `"`)}
 	for i := range values {
-		values[i] = ModelInvocation{ID: fmt.Sprint(i),
-			Status:   ModelInvocationConsumed,
-			Response: model.Response{Content: "answer", ProviderReplay: replay, Usage: &model.Usage{InputTokens: 1}},
-		}
+		values[i] = ModelInvocation{ID: fmt.Sprint(i), Status: ModelInvocationConsumed}
 		if i == count-1 {
 			// Only the active invocation retains its request. Consumed requests
 			// are already released by the existing Runtime.
@@ -52,14 +49,12 @@ func TestPublicHistoryProjectionIsEquivalentAndIsolated(t *testing.T) {
 	}
 	last := len(got) - 1
 	got[last].Request.Messages[0].ToolCalls[0].Arguments[0] = '['
-	got[0].Response.Usage.InputTokens = 99
-	if values[last].Request.Messages[0].ToolCalls[0].Arguments[0] != '{' || values[0].Response.Usage.InputTokens != 1 ||
-		values[last].Request.Messages[0].ProviderReplay == nil || values[0].Response.ProviderReplay == nil {
-		t.Fatal("projection mutated the authoritative receipt or transcript")
+	if values[last].Request.Messages[0].ToolCalls[0].Arguments[0] != '{' || values[last].Request.Messages[0].ProviderReplay == nil {
+		t.Fatal("projection mutated the authoritative request")
 	}
 }
 
-func TestConsumedInvocationReleasesRequestAndPreservesReceiptIsolation(t *testing.T) {
+func TestConsumedInvocationReleasesRequestAndPreservesMetadataIsolation(t *testing.T) {
 	now := time.Now().UTC()
 	invocation := projectionHistory(1)[0]
 	invocation.Status = ModelInvocationCompleted
@@ -69,10 +64,9 @@ func TestConsumedInvocationReleasesRequestAndPreservesReceiptIsolation(t *testin
 	if !ok || len(state.ModelInvocations[0].Request.Messages) != 0 || len(consumed.Request.Messages) != 1 {
 		t.Fatal("consumed request was retained or needed input was lost")
 	}
-	consumed.Response.ProviderReplay.Data[1] = 'y'
-	consumed.Response.Usage.InputTokens = 99
-	if state.ModelInvocations[0].Response.ProviderReplay.Data[1] != 'x' || state.ModelInvocations[0].Response.Usage.InputTokens != 1 {
-		t.Fatal("returned invocation aliases the original stored receipt")
+	*consumed.ConsumedAt = now.Add(time.Hour)
+	if !state.ModelInvocations[0].ConsumedAt.Equal(now) {
+		t.Fatal("returned invocation aliases the stored consumption metadata")
 	}
 }
 

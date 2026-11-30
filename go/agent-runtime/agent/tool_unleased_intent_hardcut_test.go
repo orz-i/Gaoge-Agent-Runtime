@@ -18,7 +18,7 @@ import (
 func TestUnleasedToolReceiptLossCannotDispatchExternalEffectAgain(t *testing.T) {
 	backing := memory.NewStore()
 	faults := &modelInvocationFaultStore{
-		Store: backing, eventType: "tool.completed", afterCommit: false,
+		Store: backing, eventType: "tool.receipt_recovered", afterCommit: false,
 	}
 	provider := &autonomousContinuationModel{}
 	effects := 0
@@ -59,7 +59,7 @@ func TestUnleasedToolReceiptLossCannotDispatchExternalEffectAgain(t *testing.T) 
 // execution occurs during recovery, even if the owner reopens after a crash.
 func TestUnleasedToolReceiptLossReconcilesExactVerifiedCommit(t *testing.T) {
 	backing := memory.NewStore()
-	faults := &modelInvocationFaultStore{Store: backing, eventType: "tool.completed"}
+	faults := &modelInvocationFaultStore{Store: backing, eventType: "tool.receipt_recovered"}
 	provider := &autonomousContinuationModel{}
 	effects, verifiedReads := 0, 0
 	registry := autonomousContinuationRegistry(t, &effects)

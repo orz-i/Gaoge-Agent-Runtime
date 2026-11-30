@@ -6,7 +6,6 @@ import (
 	"testing"
 
 	harness "github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-harness"
-	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/agent"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
 )
 
@@ -52,20 +51,12 @@ func (s *protectiveRootReadFaultStore) ListInvocations(ctx context.Context, turn
 	return items, nil
 }
 
-type protectiveRootPendingAgent struct {
-	unusedFeatureAgent
-	runtime *kernel.Runtime
-}
-
-func (a protectiveRootPendingAgent) StartRun(ctx context.Context, r agent.StartRequest) (kernel.Snapshot, error) {
-	return a.runtime.Create(ctx, kernel.CreateRequest{ID: r.ID, Kind: agent.RunKind, Actor: r.Actor, Thread: r.Thread, RequestID: r.RequestID, Goal: r.Goal, State: json.RawMessage(`{}`)})
-}
 func TestProtectiveRootStopUsesFrozenIdentityNotOutputMetadata(t *testing.T) {
 	for _, mutation := range []string{"output-ref-invalid", "output-ref-duplicate", "error-code-on-running"} {
 		t.Run(mutation, func(t *testing.T) {
 			runtime := newFeatureInvocationRuntime(t)
 			store := &protectiveRootReadFaultStore{Store: harness.NewMemoryStore(), mutation: mutation}
-			runner, err := harness.NewRunner(harness.Dependencies{Runtime: runtime, Agent: protectiveRootPendingAgent{runtime: runtime}, Store: store, Clock: featureInvocationClock{}})
+			runner, err := harness.NewRunner(harness.Dependencies{Runtime: runtime, Agent: newFeatureInvocationAgent(t, runtime), Store: store, Clock: featureInvocationClock{}})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -102,7 +93,7 @@ func TestProtectiveRootStopRejectsBrokenFrozenExecutionIdentity(t *testing.T) {
 		t.Run(mutation, func(t *testing.T) {
 			runtime := newFeatureInvocationRuntime(t)
 			store := &protectiveRootReadFaultStore{Store: harness.NewMemoryStore(), mutation: mutation}
-			runner, err := harness.NewRunner(harness.Dependencies{Runtime: runtime, Agent: protectiveRootPendingAgent{runtime: runtime}, Store: store, Clock: featureInvocationClock{}})
+			runner, err := harness.NewRunner(harness.Dependencies{Runtime: runtime, Agent: newFeatureInvocationAgent(t, runtime), Store: store, Clock: featureInvocationClock{}})
 			if err != nil {
 				t.Fatal(err)
 			}

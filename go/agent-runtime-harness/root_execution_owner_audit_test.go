@@ -1,6 +1,7 @@
 package harness
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"testing"
@@ -8,6 +9,7 @@ import (
 
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/agent"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
+	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/model"
 )
 
 // Regression: root cancellation provenance: a foreign Run with
@@ -15,7 +17,6 @@ import (
 // before the owner has been proved. Physical control requires the frozen root owner.
 func TestRootCancelMustNotControlForeignPhysicalRun(t *testing.T) {
 	runner, store, turn, root, actor, thread := rootOutputOwnedNativeFixture(t)
-	runner.cancellation = runner.runtime
 	foreign, err := runner.runtime.Create(t.Context(), kernel.CreateRequest{
 		ID: root.ExecutionRefID, Kind: agent.RunKind, Actor: actor, Thread: thread,
 		RequestID: "foreign-work", Goal: "foreign user's task instead of answer", State: json.RawMessage(`{}`),
@@ -45,20 +46,8 @@ func TestRootCancelMustNotControlForeignPhysicalRun(t *testing.T) {
 // already admitted original request may project a physical result.
 func TestRootRejectsWrongOriginalRequestID(t *testing.T) {
 	runner, store, turn, root, actor, thread := rootOutputOwnedNativeFixture(t)
-	unrelated, err := runner.runtime.Create(t.Context(), kernel.CreateRequest{
-		ID: root.ExecutionRefID, Kind: agent.RunKind, Actor: actor, Thread: thread,
-		RequestID: "unrelated-request-not-native-owned", Goal: "answer", State: json.RawMessage(`{}`),
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, err = runner.runtime.Apply(t.Context(), unrelated.Run.ID, unrelated.Run.Revision, kernel.Mutation{
-		Status: kernel.RunStatusCompleted, State: unrelated.State,
-		Result: &kernel.Result{ContentType: "text/plain", Content: json.RawMessage(`"UNRELATED-REQUEST-RESULT"`)},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	startRootFixtureResult(t, runner, agent.StartRequest{ID: root.ExecutionRefID, Actor: actor, Thread: thread,
+		RequestID: "unrelated-request-not-native-owned", Goal: "answer"}, "UNRELATED-REQUEST-RESULT")
 	result, refreshErr := runner.Refresh(t.Context(), turn.ID)
 	persisted, err := store.GetTurn(t.Context(), turn.ID)
 	if err != nil {
@@ -94,7 +83,13 @@ func TestRootRetryRequestIDUsesFrozenAttemptDerivation(t *testing.T) {
 				t.Fatal(err)
 			}
 			secondRef := invocationExecutionRefID(first.ID, first.Attempt+1)
-			second, err := store.RetryInvocation(t.Context(), first.ID, first.Revision, secondRef, time.Now().UTC())
+			// Pure Store contract: seed the exact native terminal witness,
+			// never a retired Host grant. Public Retry is covered by conformance.
+			retryCtx, err := withOriginalKernelRetryWitness(t.Context(), first, kernel.Snapshot{Run: kernel.Run{ID: first.ExecutionRefID, Status: kernel.RunStatusFailed}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			second, err := store.RetryInvocation(retryCtx, first.ID, first.Revision, secondRef, time.Now().UTC())
 			if err != nil || second.Attempt != 2 {
 				t.Fatalf("retry rotation failed: attempt=%d err=%v", second.Attempt, err)
 			}
@@ -102,19 +97,16 @@ func TestRootRetryRequestIDUsesFrozenAttemptDerivation(t *testing.T) {
 			if tc.wrong {
 				requestID = "foreign-retry-request"
 			}
-			physical, err := runner.runtime.Create(t.Context(), kernel.CreateRequest{
-				ID: second.ExecutionRefID, Kind: agent.RunKind, Actor: actor, Thread: thread,
-				RequestID: requestID, Goal: "answer", State: json.RawMessage(`{}`),
-			})
+			native, err := agent.NewRunner(agent.Dependencies{Runtime: runner.runtime, Model: rootAuditModelFunc(func(context.Context, model.Request) (model.Response, error) {
+				return model.Response{Content: "retried-answer"}, nil
+			})})
 			if err != nil {
 				t.Fatal(err)
 			}
-			_, err = runner.runtime.Apply(t.Context(), physical.Run.ID, physical.Run.Revision, kernel.Mutation{
-				Status: kernel.RunStatusCompleted, State: physical.State,
-				Result: &kernel.Result{ContentType: "text/plain", Content: json.RawMessage(`"retried-answer"`)},
-			})
-			if err != nil {
-				t.Fatal(err)
+			runner.agent = native
+			physical, err := native.StartRun(t.Context(), agent.StartRequest{ID: second.ExecutionRefID, Actor: actor, Thread: thread, RequestID: requestID, Goal: "answer"})
+			if err != nil || physical.Run.Status != kernel.RunStatusCompleted {
+				t.Fatalf("native fixture: %+v %v", physical.Run, err)
 			}
 			observed, refreshErr := runner.Refresh(t.Context(), turn.ID)
 			current, err := store.GetTurn(t.Context(), turn.ID)

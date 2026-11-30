@@ -1,28 +1,22 @@
 package postgres
 
 import (
-	"crypto/rand"
-	"encoding/hex"
 	"errors"
 
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-postgres/models"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/budget/sqlledger"
 	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
 )
 
 var ErrNilDatabase = errors.New("postgres kernel store database is nil")
+var ErrUnsupportedSchema = errors.New("unsupported PostgreSQL Kernel profile: stop the previous writer and initialize a fresh profile")
 
 // Models returns the GORM schema models managed by this adapter.
-// Hosts must initialize and upgrade databases through Migrate(db) rather than
-// calling AutoMigrate(Models()...) directly, which skips managed authority and
-// permanent Grant identity backfill.
+// Hosts use Migrate(db) to initialize or verify the current profile.
 func Models() []interface{} {
 	return []interface{}{
-		&models.KernelRunRecord{}, &models.KernelRunIdentityRecord{}, &models.KernelEventRecord{}, &models.KernelTransitionOutboxRecord{},
-		&models.KernelChildEffectGrantRecord{}, &models.KernelGrantIdentityRecord{},
-		&models.KernelOwnedRetirementRecord{},
-		&models.KernelManagedAuthorityRecord{}, &models.KernelManagedTransferRecord{}, &models.KernelManagedHistoryRecord{},
+		&models.KernelRunRecord{}, &models.KernelStateHistoryRecord{}, &models.KernelRunIdentityRecord{}, &models.KernelEventRecord{}, &models.KernelTransitionOutboxRecord{},
+		&models.KernelEffectRecord{},
 		&models.RunRelationRecord{}, &sqlledger.Record{},
 	}
 }
@@ -32,58 +26,40 @@ func Migrate(db *gorm.DB) error {
 		return ErrNilDatabase
 	}
 	return db.Transaction(func(tx *gorm.DB) error {
+		// Reject retired layouts before AutoMigrate can change any objects.
+		migrator := tx.Migrator()
+		for _, old := range []string{"agent_harness_budgets", "agent_kernel_child_effect_grants", "agent_kernel_grant_identities", "agent_kernel_owned_retirements", "agent_kernel_managed_transfers", "agent_kernel_managed_authority", "agent_kernel_managed_history", "agent_kernel_effect_owners"} {
+			if migrator.HasTable(old) {
+				return ErrUnsupportedSchema
+			}
+		}
+		runs := &models.KernelRunRecord{}
+		effects := &models.KernelEffectRecord{}
+		// The named constraint distinguishes this wire format even when an
+		// earlier draft has the same columns and contains no outstanding Effects.
+		if (migrator.HasTable(runs) || migrator.HasTable(effects)) &&
+			(!migrator.HasConstraint(effects, "agent_kernel_effects_v18_phase") || !migrator.HasColumn(effects, "InputJSON") ||
+				!migrator.HasColumn(runs, "Frontier") || !migrator.HasTable(&models.KernelStateHistoryRecord{})) {
+			return ErrUnsupportedSchema
+		}
 		if err := tx.AutoMigrate(Models()...); err != nil {
 			return err
-		}
-		var pending int64
-		if err := tx.Model(&models.KernelOwnedRetirementRecord{}).Where("phase <> ?", "ACKNOWLEDGED").Count(&pending).Error; err != nil {
-			return err
-		}
-		if pending != 0 {
-			return errors.New("postgres kernel migration requires draining unfinished original retirements with the previous writer")
-		}
-		managed := "jsonb_exists(payload::jsonb,'State') OR jsonb_exists(payload::jsonb->'Selection','ID')"
-		retirement := "jsonb_exists(payload::jsonb,'Phase') OR jsonb_exists(payload::jsonb,'ACKIdentity')"
-		if tx.Name() == "sqlite" {
-			managed = "json_type(payload,'$.State') IS NOT NULL OR json_type(payload,'$.Selection.ID') IS NOT NULL"
-			retirement = "json_type(payload,'$.Phase') IS NOT NULL OR json_type(payload,'$.ACKIdentity') IS NOT NULL"
-		}
-		if err := tx.Raw("SELECT count(*) FROM (SELECT payload FROM agent_kernel_managed_transfers UNION ALL SELECT payload FROM agent_kernel_managed_history) m WHERE " + managed).Scan(&pending).Error; err != nil {
-			return err
-		}
-		if pending != 0 {
-			return errors.New("postgres kernel migration rejects retired managed wire; use a fresh profile")
-		}
-		if err := tx.Raw("SELECT count(*) FROM agent_kernel_owned_retirements WHERE " + retirement).Scan(&pending).Error; err != nil {
-			return err
-		}
-		if pending != 0 {
-			return errors.New("postgres kernel migration rejects retired receipt wire; use a fresh profile")
 		}
 		if err := validateNativeBudgetBindings(tx); err != nil {
 			return err
 		}
-		if err := pgBackfillGrantIdentities(tx); err != nil {
-			return err
-		}
-		var namespace [32]byte
-		if _, err := rand.Read(namespace[:]); err != nil {
-			return err
-		}
-		row := models.KernelManagedAuthorityRecord{Key: "managed-recovery-authority/v1", Namespace: hex.EncodeToString(namespace[:]), Generation: 1, Version: 1}
-		return tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&row).Error
+
+		return nil
 	})
 }
 
-// During the stopped-writer upgrade, reject existing live Agents registered
-// in the shared table without a native Run binding. Terminal legacy history
-// and pre-Create registrations without a local Run are retained unchanged.
+// Validate matching native bindings on initialization and reinitialization.
 func validateNativeBudgetBindings(db *gorm.DB) error {
 	members := `SELECT b.id AS scope, x.key AS run_id, COALESCE(x.value->>'parentRunID','') AS parent
-		FROM agent_harness_budgets b CROSS JOIN LATERAL jsonb_each(COALESCE(NULLIF(b.payload_json::jsonb->'runs','null'::jsonb),'{}'::jsonb)) x`
+		FROM agent_runtime_budgets b CROSS JOIN LATERAL jsonb_each(COALESCE(NULLIF(b.payload_json::jsonb->'runs','null'::jsonb),'{}'::jsonb)) x`
 	if db.Name() == "sqlite" {
 		members = `SELECT b.id AS scope, x.key AS run_id, COALESCE(json_extract(x.value,'$.parentRunID'),'') AS parent
-			FROM agent_harness_budgets b, json_each(b.payload_json,'$.runs') x`
+			FROM agent_runtime_budgets b, json_each(b.payload_json,'$.runs') x`
 	}
 	var invalid int64
 	err := db.Raw(`WITH members AS (` + members + `)

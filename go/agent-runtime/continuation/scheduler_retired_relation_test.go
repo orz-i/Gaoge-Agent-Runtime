@@ -18,7 +18,7 @@ func TestRetiredCapabilityRelationCannotScheduleParent(t *testing.T) {
 		Kind: runrelation.Kind("capability"), OwnerNodeID: "legacy",
 	}
 	scheduler := &Scheduler{}
-	if err := scheduler.scheduleRelation(t.Context(), relation,
+	if err := scheduler.scheduleRelation(t.Context(), runrelation.ReconciliationCandidate{Relation: relation},
 		kernel.Snapshot{Run: kernel.Run{ID: "child"}}); !errors.Is(err, ErrInvalidInput) {
 		t.Fatalf("retired relation authorized transition projection: %v", err)
 	}

@@ -87,7 +87,7 @@ func TestSQLiteReconciliationScannedPagesAndDurableProgress(t *testing.T) {
 	if err = pager.MarkEnqueued(ctx, child.Run.ID, parent.Run.Revision, child.Run.Revision); err != nil {
 		t.Fatal(err)
 	}
-	if err = pager.MarkObserved(ctx, child.Run.ID, 1, 1); err != nil {
+	if err = pager.MarkEnqueued(ctx, child.Run.ID, 1, 1); err != nil {
 		t.Fatal(err)
 	}
 	if err = s.Close(); err != nil {

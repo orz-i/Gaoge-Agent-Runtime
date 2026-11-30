@@ -1,39 +1,28 @@
 # Reliability guarantees and evidence
 
-Recovery preserves durable logical identities and consumes a completed receipt
-once into execution state. External model, tool, and workflow calls can still
-execute more than once when a process disappears after dispatch but before the
-receipt commits. A stable identity only prevents repeated downstream effects
-when the downstream system actually deduplicates it or supports reconciliation.
-See [ADR 0001](adr/0001-runtime-durability-governance-v1.md).
+Recovery preserves the Run and original Effect identities. A committed
+admission fences an external send until Runtime has the original outcome or
+trusted evidence that the operation never happened. The computation lease can
+expire independently of that evidence. The same Store contract applies to
+Memory, SQLite and PostgreSQL. See [ADR 0020](adr/0020-agent-centric-runtime-hard-cut.md).
 
 ## Failure boundaries
 
 | Boundary | Required recovery behavior | Executable evidence |
 | --- | --- | --- |
-| Model intent committed, before dispatch | Restore the same invocation and dispatch once | `TestRealPostgresAgentRecoveryAcrossProcessCrash/pending_committed` |
-| Model execution lease committed, before dispatch | Recover after lease expiry without inventing a new invocation | `TestRealPostgresAgentRecoveryAcrossProcessCrash/claim_committed` |
-| Provider returned, receipt not committed | A physical retry may occur; preserve the invocation ID and consume only the recovered receipt | `TestRealPostgresAgentRecoveryAcrossProcessCrash/response_before_receipt` |
-| Receipt committed, before consumption | Reuse the receipt without another provider call; append one answer and account usage once | `TestRealPostgresAgentRecoveryAcrossProcessCrash/receipt_committed` |
-| Cancellation commits while a model response is in flight | The late response cannot advance the cancelled revision, append a receipt, or cause a later redispatch | `TestRealPostgresAgentCancellationFencesLateModelReceipt` |
-| Journal or outbox INSERT fails after the Run update | Roll back the aggregate, journal, and wakeup together; retry using the original revision | `TestRealPostgresRunJournalOutboxRollbackTogether` |
-| Queue worker disappears without acknowledgement | Preserve the job and payload; a replacement Claim reclaims expired leases without a dead-worker Ack or explicit Reap; reject stale Ack/Renew/Nack | `TestRedisQueueClaimRecoversAbandonedLease`, `TestRealRedisExpiredLeaseRecoveryFencesStaleWorker` |
-| A healthy continuation handler outlives queue visibility timeout | Keep its lease renewed and do not pre-lease jobs queued behind it; cancel cooperative dispatch and report lease renewal failure | `TestWorkerRenewsSlowDeliveryAndClaimsJustInTime`, `TestWorkerCancelsExecutionAndReportsRenewalFailure`, `TestRealRedisWorkerRenewsSlowDelivery` |
-| Child terminal fact enqueued, then worker crashes before recording recovery progress | Enqueue first, then advance monotonic durable relation watermark; retry the same queue identity without replaying an unchanged fact after restart | `TestSchedulerReconcileRetriesAfterEnqueueBeforeWatermarkFailure`, `TestRealPostgresSchedulerReconcileSurvivesRestartAndLateParentWait` |
-| Child finishes before parent commits its wait | A later parent revision makes the relation eligible for bounded reconciliation again; preserve the late-parent wakeup | `TestSchedulerReconcileReschedulesAfterParentWaitCommitButNotUnchanged`, `TestRealPostgresSchedulerReconcileSurvivesRestartAndLateParentWait` |
+| Admission failed before commit | No Effect, external send or reserved usage from that attempt. | `RunNativeEffectSuite/commit-boundaries/admit-before`, `RunEffectAdmissionCommitRollback` |
+| Admission committed, acknowledgement lost | Keep the pending operation and refuse a fresh send or inferred cancellation. | `RunNativeEffectSuite/commit-boundaries/admit-ack-lost` |
+| Provider or Tool result unavailable | Wait for the exact original verified result and keep any shared usage reservation. | `TestRealPostgresNativeEffectAcrossProcessExit` pending cases |
+| Original result committed before consumption | Consume it once and repair Host projection after restart. | `TestRealPostgresNativeEffectAcrossProcessExit` recorded cases |
+| Cancellation competes with a pending Model or child | Keep the pending Effect. A proved undispatched child can cancel in the native subtree transaction. | `RunNativeEffectSuite/cancellation-and-children`, `RunNativeEffectSuite/child-origin` |
+| Journal or outbox INSERT fails | Roll back the Run, journal and wakeup together. | `TestRealPostgresRunJournalOutboxRollbackTogether` |
+| Queue worker disappears before ACK | Reclaim expired delivery and reject stale worker operations. | `TestRedisQueueClaimRecoversAbandonedLease`, `TestRealRedisExpiredLeaseRecoveryFencesStaleWorker` |
+| Child finishes before the original parent wait commits | Reconcile the known result when a later parent revision opens the wait. | `TestRealPostgresSchedulerReconcileSurvivesRestartAndLateParentWait` |
 
-The PostgreSQL agent tests execute the test binary as a child process and use
-`os.Exit` at the selected commit boundary, bypassing runner cleanup and Go
-defers. The parent then creates a new Runtime backed by PostgreSQL. A local HTTP
-provider fixture survives the child and counts physical requests independently
-of the Run. The ambiguous-response case deliberately expects two physical calls
-with the same invocation ID, but one consumed receipt, one assistant answer,
-and one usage charge in the Run. This does not mean the provider charged once.
-
-The atomicity tests inject PostgreSQL CHECK-constraint failures into real INSERTs
-and inspect the outcome through another connection. The Redis test uses real
-Lua transactions and fresh clients, with an injected clock to cross the lease
-deadline deterministically. Closing a Redis client is not a Redis server restart.
+The process tests exit after an actual PostgreSQL commit before Go defers can
+run. The parent uses a new Runtime and tracks Model and Tool entries
+independently. The unknown cases retain exactly one original send. The recorded
+cases verify completion and accounting from that same receipt.
 
 ### Continuation queue lease recovery
 
@@ -61,58 +50,52 @@ policy remain separate scaling work.
 
 ### Bounded child-terminal reconciliation
 
-The optional `runrelation.ReconciliationPager` lets built-in Memory and PostgreSQL
-adapters scan at most 128 indexed ChildRunIDs per `Scheduler.Reconcile` tick.
-PostgreSQL joins only the scanned IDs to current Run statuses. `MarkEnqueued`
-advances monotonic revisions **after** queue acceptance; optional first-party
-consumption guards use `MarkObserved` only after verifying the parent has
-already consumed the child in durable feature state. The cursor is
-in-memory and disposable, while PostgreSQL handoff progress survives restart.
-A later parent Revision reopens the relation, preserving the early-child,
-late-parent wait race repair. Existing custom Stores without the optional pager
-retain the legacy full-scan fallback.
+The scheduler requires `runrelation.ReconciliationPager`. Memory, SQLite and
+PostgreSQL scan at most 128 indexed ChildRunIDs per tick. SQL joins the scanned
+IDs to current Run statuses; the same scheduler predicate handles outbox
+projection and recovery. `MarkEnqueued` advances monotonic delivery progress
+only after durable queue acceptance. A later parent revision reopens the
+relation to repair early-child/late-parent waits. The cursor is disposable;
+failed rows remain unmarked and are retried after the next wrap. There is no
+full-table fallback or independent in-process retry queue.
 
-**Host migration prerequisite:** add `last_parent_revision` and
-`last_child_revision` to `agent_run_relations` through `postgres.Migrate` before
-starting upgraded workers. For production set `RequireDurableQueue` and use a
-persistent Redis queue; set `ReconcileGuard` to the first-party adapter when
-appropriate. The new SQL query scans a bounded index page, but an entire
-historical relation cycle still takes multiple ticks. A durable dirty-relation
-feed, queue-epoch recovery, and strict production recovery-latency SLO remain
-separate scaling work. See
-[stage-two evidence](audits/2026-10-14-stage2-reconciliation.md).
+AC-07's v2 continuation profile uses one ordinary wakeup and one
+generation-bound Tool wait wakeup, plus the original child-terminal relation
+fact. A Worker invokes the same Runtime resumer as an embedded caller;
+concurrent delivery and direct calls compete on native execution admission.
+A queue ACK, progress watermark, or telemetry event grants no execution or
+effect settlement. Production hosts must configure a durable Redis queue.
+The existing protected terminal-delivery fence still requires trusted Runtime
+quarantine evidence; delivery exhaustion cannot itself close an unknown Run.
 
-Sources: [PostgreSQL agent recovery](../go/agent-runtime-postgres/agent_recovery_real_test.go),
+Sources: [PostgreSQL agent recovery](../integration/continuation-e2e/native_effect_process_real_test.go),
 [PostgreSQL atomicity](../go/agent-runtime-postgres/atomicity_real_test.go),
 [Redis lease recovery](../go/agent-runtime-redis/recovery_real_test.go).
 
 ### Single-Agent Session task recovery
 
-`TestRealPostgresManagedAgentSessionRecoveryAcrossProcessCrash` in the
-[combined integration suite](../integration/continuation-e2e/managed_agent_session_recovery_real_test.go)
-persists both Kernel execution and Harness/Context in PostgreSQL. A child process
-exits after a model intent commits and after the preceding Tool receipt is
-already durable. A new child reconstructs the composition, opens a Session with
-no TranscriptSource, retrieves an archived task fact through the registered
-artifact Tool, and completes the original Run and Turn. An independent append-only
-fixture ledger detects any repeat of the committed Tool effect.
+The PostgreSQL process test exits with a pending or recorded model or Tool
+Effect. A fresh Session reopens the same Run and Turn. Recorded outcomes resume
+with the original usage and an idempotent terminal projection. Pending outcomes
+keep their original dispatch and usage reservation until reconciliation. An
+append-only fixture records every provider or Tool entry to detect repeats.
+[Native Effect process matrix](../integration/continuation-e2e/native_effect_process_real_test.go)
 
-The test checks stable invocation identity and request hash, exact archive
-retention, root completion, and terminal Resume idempotency. It covers this
-specific known-receipt crash window; an external effect with a missing receipt
-still requires the existing reconciliation contract. The offline
-[task-agent example](../go/agent-runtime-harness/examples/task-agent/README.md)
-separately makes task output and recovery observable without a live model.
+The working-state summary process tests verify original invocation identity and
+request hash, archived task facts, exact usage, and terminal Resume idempotency
+after summary and Context commit interruptions. The invoice fixture uses a
+scripted model and validates the final amount from the archived evidence.
+[Working-state recovery tests](../integration/continuation-e2e/auto_working_state_recovery_real_test.go)
 
 ## Runtime-owned execution policy
 
-Execution safety is owned by Runtime composition rather than product Role or
+Execution safety is owned by Runtime composition rather than product member configuration or
 Environment resources. Agent constructor limits are deployment hard ceilings;
-per-Run and frozen Role limits can only tighten them. The zero-config direct
+per-Run and frozen member limits can only tighten them. The zero-config direct
 Agent defaults remain 8 model calls and 16 local Tool calls.
 
 Harness resolves a deployment-owned execution policy for every new Turn. When a
-Budget middleware is composed, the zero-config shared ledger uses broad topology
+shared budget is composed, the zero-config shared ledger uses broad topology
 fuses of 32 descendant Runs and 8 concurrently active execution slots. Shared
 model/Tool/token ceilings remain unset by default, so the ledger observes those
 dimensions without recreating a product-facing fixed budget. New Turns also
@@ -142,17 +125,14 @@ each model/Tool call is additionally bounded by the remaining Run lifetime.
 Model/Tool/selector panics are contained at the external-call boundary and
 converted to structural Runtime errors rather than crashing the process.
 
-Model retries preserve the already durable invocation ID. Retryable failures,
-including the runner's own model-call timeout, release the execution lease and
-schedule a durable wakeup with backoff. The default maximum is three attempts;
-exhaustion fails the Run instead of retrying forever. The execution lease is
-always longer than the configured model-call timeout. Caller cancellation is
-not converted into a model failure and does not terminally mutate the Run.
+A permitted Model retry keeps the original logical invocation and frozen
+request. Runtime retries only after known no-send or retryable no-effect
+evidence. A timeout or ambiguous error after admission keeps the pending
+Effect. Lease expiry alone cannot trigger another provider call.
 
 Tool retries are deliberately stricter. The default maximum is two attempts, but
 the second attempt occurs only when an executor returns
-`tools.NewRetryableExecutionError`, explicitly asserting that replaying the same
-stable Tool call ID is safe. A Tool timeout is ambiguous with respect to an
+a valid `tools.RetryableNoEffectResult` for the exact original call ID. A Tool timeout is ambiguous with respect to an
 external side effect and is therefore not retried automatically. Hosts should
 prefer downstream idempotency keys or reconciliation before opting a Tool into
 retries. Provider-hosted Tool resolution is read-only, so its timeout is safely
@@ -167,31 +147,6 @@ unknown side effects to continue after the Run moved on.
 Unit evidence is in `agent/execution_policy_test.go`; real-provider rate limits,
 provider-side idempotency and distributed fairness remain host/adapter concerns.
 
-Group Chat selector calls use the same bounded-external-call principles:
-per-call timeout, three durable attempts by default, exponential backoff with
-jitter, execution leases longer than the call timeout, panic containment, and a
-per-Runner concurrency semaphore. Selector timeout is retryable; retry
-exhaustion fails the Group Chat Run instead of scheduling wakeups forever.
-
-A Selector may also implement `groupchat.SelectorRequestPreparer`. The Runner
-assigns the stable invocation ID, then calls `PrepareSelectorRequest` before
-committing the pending intent. Preparation may only add private JSON to
-`SelectorRequest.PreparedInput`; it cannot change the logical request, model,
-candidates, history or completion authority, and must not dispatch effects.
-The normalized JSON is deep-copied into the invocation and covered by its
-request hash. Recovery calls `Select` with that same input and never prepares
-it again, even if route defaults, attachments or replay sources have changed.
-Selectors without the optional interface retain their existing behavior.
-
-Preparation observes the selector timeout, cancellation and panic boundaries.
-A preparation failure creates no invocation and spends no model attempt;
-explicitly retryable failures and preparation timeouts leave the Run resumable,
-while permanent failures terminate it. Public `ViewState` and HTTP diagnostic
-projections remove `PreparedInput`, including from nested business payloads.
-Hosts adding preparation to an existing selector must drain or reconcile older
-pending invocations that lack their required prepared payload; do not reprepare
-an already committed invocation or rewrite its budget hash during upgrade.
-
 ## Existing complementary coverage
 
 | Guarantee | Tests and evidence level |
@@ -199,9 +154,7 @@ an already committed invocation or rewrite its budget hash during upgrade.
 | Outbox projection recovers a committed wakeup; enqueue-before-ack replay creates one logical job | `TestProjectorRecoversCommittedSelfTriggersAfterCrashBeforeEnqueue` and `TestProjectorRetryAfterEnqueueBeforeOutboxAckDoesNotDuplicateJob` in [continuation fault tests](../go/agent-runtime/continuation/fault_test.go); in-memory stores |
 | Duplicate continuation does not advance a Run twice | `TestDispatcherConsumesDuplicateLogicalContinuationOnce` in the same suite; in-memory stores |
 | Concurrent resumes obtain one model execution lease | `TestModelInvocationDuplicateExecutionConsumesOneLogicalReceipt` in the [Agent model invocation fault suite](../go/agent-runtime/agent/model_invocation_fault_test.go); in-memory stores |
-| Tool intent/receipt recovery and Workflow effect identity | [Agent tool fault tests](../go/agent-runtime/agent/autonomous_continuation_fault_test.go), [Workflow fault tests](../go/agent-runtime/workflow/autonomous_continuation_fault_test.go), and `TestConcurrentResumeUsesOneStableEffectIdentity` in [Workflow execution tests](../go/agent-runtime/workflow/execution_test.go); deterministic executors and in-memory stores |
-| Child ownership can be reconstructed after topology commit | [Team fault tests](../go/agent-runtime/team/autonomous_continuation_fault_test.go) and continuation relation reconciliation tests; in-memory stores |
-| Replayed approval cannot consume a later nested wait; cancellation reaches both parallel children | `TestNestedWorkflowWaitsResumeIndependentlyAndReplayCannotConsumeNextWait` in [Harness nested interaction tests](../go/agent-runtime-harness/workflow_nested_interaction_test.go); in-memory stores |
+| Exact Tool receipts, source-bound approval, external input and descendant control | [Native Effect conformance](../go/agent-runtime/conformance/native_effect.go) against Memory, SQLite and PostgreSQL |
 | Kernel CAS, outbox contract, and aggregate reconstruction | `TestRealPostgresKernelStoreConformanceAndRestart` in [PostgreSQL integration tests](../go/agent-runtime-postgres/real_postgres_test.go); real PostgreSQL and independent connections |
 | Harness Turn CAS, context checkpoint reconstruction, and shared budget settlement | `TestRealPostgresHarnessContextCASAndRestart` and `TestRealPostgresSharedBudgetRaceAndRestart` in [Harness PostgreSQL tests](../go/agent-runtime-harness-postgres/real_postgres_test.go) and [budget tests](../go/agent-runtime-harness-postgres/budget_real_test.go); real PostgreSQL and independent connections |
 | Reapplying the current migration preserves populated Kernel aggregate/journal/outbox and Harness Context ownership | The same Kernel and Harness restart tests re-run `Migrate` before final reconstruction; current-version reapplication only, not a historical upgrade matrix. See the [integration contract](integration-contract.md). |
@@ -245,8 +198,6 @@ map, not a claim that any particular candidate passed.
 - Outbox projection and duplicate enqueue are tested with in-memory adapters;
   the whole PostgreSQL-to-Redis continuation chain is not yet crash-tested as
   one distributed deployment.
-- Planner, tool, workflow, and nested Harness fault paths retain the evidence
-  levels listed above. The Agent subprocess tests do not upgrade those paths
-  to real-process coverage by implication.
+- Agent subprocess fixtures cover the Model and Tools they dispatch. Each external adapter has separate protocol tests.
 - These are correctness checks, not throughput, recovery-time, retention, or
   long-running capacity guarantees.

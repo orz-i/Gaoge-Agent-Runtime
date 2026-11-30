@@ -3,8 +3,6 @@ package acp
 import (
 	"context"
 	"errors"
-	"os/exec"
-	"path/filepath"
 	"sync"
 	"testing"
 	"time"
@@ -17,11 +15,7 @@ import (
 // Neither stream delivery nor a pending Host permission decision may own the
 // cancellation mutex or make process teardown depend on a Host callback.
 func TestACPStdioHostCallbacksCannotBlockCancelOrTeardown(t *testing.T) {
-	binary := filepath.Join(t.TempDir(), "callback-agent")
-	build := exec.CommandContext(t.Context(), "go", "build", "-o", binary, "./testdata/sdkagent")
-	if output, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build ACP SDK agent: %v %s", err, output)
-	}
+	binary := buildACPTestPeer(t, "./testdata/sdkagent")
 	t.Run("blocked-stream", func(t *testing.T) {
 		cwd := t.TempDir()
 		client, err := NewStdioClient(StdioConfig{Cwd: cwd, Command: stdio.Command{Executable: binary}})

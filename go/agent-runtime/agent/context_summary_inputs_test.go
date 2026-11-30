@@ -1,16 +1,13 @@
 package agent
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"reflect"
 	"testing"
 
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/model"
-	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/plugin"
 )
 
 type summaryInputsModel struct {
@@ -79,7 +76,7 @@ func TestContextSummaryHostInputsApplyOnlyBeforeNextBusinessIntent(t *testing.T)
 		t.Fatal(err)
 	}
 	runner, err := NewRunner(Dependencies{Runtime: runtime, Model: client, Clock: clock, Inputs: inputs,
-		RunMiddleware: []plugin.RunMiddleware{bounded}, ContextSummary: summary})
+		ContextSummary: summary})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -102,39 +99,5 @@ func TestContextSummaryHostInputsApplyOnlyBeforeNextBusinessIntent(t *testing.T)
 		if model.TextValue(message.Content) == summaryCoreDocument {
 			t.Fatal("summary became an assistant answer while applying Host input")
 		}
-	}
-}
-
-func TestContextSummaryNativeInputStateRejectedBeforePark(t *testing.T) {
-	for _, mode := range []string{"binding", "binding and cursor", "cursor"} {
-		t.Run(mode, func(t *testing.T) {
-			runner, trap := summaryNativePointFixture(t, true)
-			state, err := decodeState(trap.current.State)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if mode != "cursor" {
-				state.InputBinding = "summary-inputs"
-			}
-			if mode != "binding" {
-				state.InputCursor = 1
-			}
-			// A new profile can freeze a legitimate input binding; the old
-			// summary proof cannot be reinterpreted as that profile even
-			// when the altered state has its own valid aggregate seal.
-			raw, err := encodeState(state)
-			if err != nil {
-				t.Fatal(err)
-			}
-			trap.current.State, trap.transfer.SafePoint.Source.State = raw, append(json.RawMessage(nil), raw...)
-			_, err = decodeState(raw)
-			if mode == "cursor" && !errors.Is(err, ErrInvalidRequest) {
-				t.Fatalf("cursor without binding was decoded: %v", err)
-			}
-			_, _, err = runner.RecoverManagedContinuation(t.Context(), trap.transfer)
-			if !errors.Is(err, ErrInvalidRequest) || trap.admissions != 0 || !bytes.Equal(trap.current.State, raw) {
-				t.Fatalf("invalid mixed frame reached PARK: err=%v admissions=%d", err, trap.admissions)
-			}
-		})
 	}
 }

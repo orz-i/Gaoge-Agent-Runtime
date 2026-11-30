@@ -1,14 +1,12 @@
 package conformance
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"reflect"
 	"testing"
 	"time"
 
-	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/agent"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/budget"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
 )
@@ -32,6 +30,9 @@ func runNativeBudgetBinding(t *testing.T, factory func(*testing.T) ExecutionBudg
 				return l
 			}
 			req := newRequest("root", "scope", "")
+			if mode == "foreign" || mode == "complete" {
+				req.Kind = "generic" // This case exercises the bare Store ledger contract.
+			}
 			if mode == "expire" || mode == "unknown-expire" {
 				// Expiry can be exercised immediately, without wall-clock sleeps,
 				// using an already-due persisted deadline from an older writer.
@@ -66,8 +67,9 @@ func runNativeBudgetBinding(t *testing.T, factory func(*testing.T) ExecutionBudg
 				}
 				before = load("scope")
 				retry := newRequest("retry", "scope", "")
+				retry.RetryOf = "root"
 				retry.Budget.Retry = budget.RootRetryGrant{InvocationID: "inv", OriginalRunID: "root", Attempt: 2, Active: true}
-				cancel := kernel.RunCreationDecision{RunID: retry.ID, Status: kernel.RunStatusCancelled, Reason: "original reason", Budget: *retry.Budget}
+				cancel := kernel.RunCreationDecision{RunID: retry.ID, RetryOf: retry.RetryOf, Status: kernel.RunStatusCancelled, Reason: "original reason", Budget: *retry.Budget}
 				if got, err := rt.DecideBeforeCreate(ctx, cancel); err != nil || got != cancel {
 					t.Fatalf("cancel-before-create: %+v %v", got, err)
 				}
@@ -96,12 +98,13 @@ func runNativeBudgetBinding(t *testing.T, factory func(*testing.T) ExecutionBudg
 				}
 				before = closed
 				retry.ID = "retry-next"
+				retry.RetryOf = "retry"
 				retry.Budget.Retry.OriginalRunID = "retry"
 				retry.Budget.Retry.Attempt = 3
 				if _, e = rt.Create(ctx, retry); e != nil {
 					t.Fatal(e)
 				}
-				cancel.RunID, cancel.Budget = retry.ID, *retry.Budget
+				cancel.RunID, cancel.RetryOf, cancel.Budget = retry.ID, retry.RetryOf, *retry.Budget
 				if _, e = peer.DecideBeforeCreate(ctx, cancel); !errors.Is(e, kernel.ErrAlreadyExists) {
 					t.Fatalf("created identity admitted missing-Run cancellation: %v", e)
 				}
@@ -139,6 +142,7 @@ func runNativeBudgetBinding(t *testing.T, factory func(*testing.T) ExecutionBudg
 						t.Fatalf("late Create won negative: %v", err)
 					}
 					next := newRequest(first.ID+"-retry", first.Budget.ScopeID, "")
+					next.RetryOf = first.ID
 					next.Budget.Retry = budget.RootRetryGrant{InvocationID: "inv-" + string(status), OriginalRunID: first.ID, Attempt: 2, Active: true}
 					if _, err := peer.Create(ctx, next); err != nil {
 						t.Fatalf("uncreated first Retry: %v", err)
@@ -150,6 +154,7 @@ func runNativeBudgetBinding(t *testing.T, factory func(*testing.T) ExecutionBudg
 				}
 				// A budget-only marker cannot authorize a nonexistent native predecessor.
 				phantom := newRequest("forged-next", "forged-scope", "")
+				phantom.RetryOf = "missing-predecessor"
 				phantom.Budget.Retry = budget.RootRetryGrant{InvocationID: "forged-inv", OriginalRunID: "missing-predecessor", Attempt: 2, Active: true}
 				l, err := c.Ensure(ctx, phantom.Budget.ScopeID, limits)
 				if err != nil {
@@ -235,32 +240,32 @@ func runNativeBudgetBinding(t *testing.T, factory func(*testing.T) ExecutionBudg
 				if e != nil {
 					t.Fatal(e)
 				}
-				lease, e := f.Store.(kernel.ExecutionStore).AcquireExecution(ctx, kernel.ExecutionAcquireRequest{RunID: "root", OwnerID: "owner", LeaseDuration: time.Minute})
+				lease, e := f.Store.AcquireExecution(ctx, kernel.ExecutionAcquireRequest{RunID: "root", OwnerID: "owner", LeaseDuration: time.Minute})
 				if e != nil {
 					t.Fatal(e)
 				}
 				run := root.Run
 				run.Revision++
 				run.UpdatedAt = time.Now().UTC()
-				if _, e = f.Store.(kernel.ExecutionStore).ApplyExecution(ctx, lease, root.Run.Revision, kernel.StoreMutation{Record: kernel.Record{Run: run, State: root.State}, Ledger: plan}); !errors.Is(e, budget.ErrLedgerConflict) {
+				if _, _, e = f.Store.Commit(ctx, (lease).RunID, root.Run.Revision, kernel.StoreMutation{Record: kernel.Record{Run: run, State: root.State}, Ledger: plan}, kernel.LeaseCommit(lease)); !errors.Is(e, budget.ErrLedgerConflict) {
 					t.Fatalf("foreign ledger accepted: %v", e)
 				}
 				run.BudgetScopeID = "other"
-				if _, e = f.Store.(kernel.ExecutionStore).ApplyExecution(ctx, lease, root.Run.Revision, kernel.StoreMutation{Record: kernel.Record{Run: run, State: root.State}}); e == nil {
+				if _, _, e = f.Store.Commit(ctx, (lease).RunID, root.Run.Revision, kernel.StoreMutation{Record: kernel.Record{Run: run, State: root.State}}, kernel.LeaseCommit(lease)); e == nil {
 					t.Fatal("mutable scope")
 				}
 				if !reflect.DeepEqual(other, load("other")) {
 					t.Fatal("foreign ledger changed")
 				}
 			default:
-				res := budget.Reservation{ID: "tool:root:call", RunID: "root", RequestHash: "x", Requested: budget.Usage{ToolCalls: 1}}
+				res := budget.Reservation{ID: budget.ToolReservationID("root", "call"), RunID: "root", RequestHash: "x", Requested: budget.Usage{ToolCalls: 1}}
 				if mode != "complete" {
 					if _, e = c.Reserve(ctx, "scope", res, true); e != nil {
 						t.Fatal(e)
 					}
 				}
 				if mode == "unknown-expire" {
-					if _, e = c.DispatchTool(ctx, "scope", res); e != nil {
+					if e = DispatchToolFixture(ctx, c, "scope", res); e != nil {
 						t.Fatal(e)
 					}
 				}
@@ -286,7 +291,7 @@ func runNativeBudgetBinding(t *testing.T, factory func(*testing.T) ExecutionBudg
 						t.Fatal(e)
 					}
 				default:
-					lease, e := f.Store.(kernel.ExecutionStore).AcquireExecution(ctx, kernel.ExecutionAcquireRequest{RunID: "root", OwnerID: "owner", LeaseDuration: time.Minute})
+					lease, e := f.Store.AcquireExecution(ctx, kernel.ExecutionAcquireRequest{RunID: "root", OwnerID: "owner", LeaseDuration: time.Minute})
 					if e != nil {
 						t.Fatal(e)
 					}
@@ -295,7 +300,7 @@ func runNativeBudgetBinding(t *testing.T, factory func(*testing.T) ExecutionBudg
 					run.Status = kernel.RunStatusCompleted
 					run.UpdatedAt = time.Now().UTC()
 					run.EndedAt = &run.UpdatedAt
-					if _, e = f.Store.(kernel.ExecutionStore).ApplyExecution(ctx, lease, root.Run.Revision, kernel.StoreMutation{Record: kernel.Record{Run: run, State: root.State}}); e != nil {
+					if _, _, e = f.Store.Commit(ctx, (lease).RunID, root.Run.Revision, kernel.StoreMutation{Record: kernel.Record{Run: run, State: root.State}}, kernel.LeaseCommit(lease)); e != nil {
 						t.Fatal(e)
 					}
 				}
@@ -305,76 +310,6 @@ func runNativeBudgetBinding(t *testing.T, factory func(*testing.T) ExecutionBudg
 				}
 				if mode != "complete" && (!after.RunCancelled("root") || after.Reservations[res.ID].Status != budget.ReservationReleased) {
 					t.Fatalf("control accounting: %+v", after)
-				}
-			}
-		})
-	}
-}
-
-// The same actual Create, owned admission and entry transactions must fence
-// logical local children even when no SharedBudget is configured.
-func runNativeLogicalOwner(t *testing.T, factory func(*testing.T) ExecutionBudgetStore) {
-	for _, cut := range []string{"success", "foreign", "missing", "terminal", "admission", "entry"} {
-		t.Run(cut, func(t *testing.T) {
-			ctx := t.Context()
-			f := factory(t)
-			rt := ea1StartRuntime(t, f.Store)
-			req := ea1AdmissionRequest()
-			parent, err := rt.Create(ctx, kernel.CreateRequest{ID: "parent", Kind: "agent", Actor: req.Actor, Thread: req.Thread, Goal: "parent", State: json.RawMessage("{}")})
-			if err != nil {
-				t.Fatal(err)
-			}
-			req.LogicalParentRunID = parent.Run.ID
-			req.OriginFingerprint = agent.FrozenOriginFingerprint([]byte("frozen-child"))
-			stop := func() error {
-				_, e := rt.Cancel(ctx, parent.Run.ID, parent.Run.Revision, "original parent stopped")
-				return e
-			}
-			w := ea1AgentAdmissionWrap(t, f.Store)
-			switch cut {
-			case "foreign":
-				req.Actor.ActorID = "foreign"
-			case "missing":
-				req.LogicalParentRunID = "missing"
-			case "terminal":
-				if err := stop(); err != nil {
-					t.Fatal(err)
-				}
-			case "admission":
-				w.afterCreate = func(context.Context, kernel.Snapshot) error { return stop() }
-			case "entry":
-				w.afterOwned = func(context.Context, kernel.ChildExecutionGrant) error { return stop() }
-			}
-			m, host := &ea1AdmissionModel{}, &ea1AdmissionMiddleware{}
-			runner := ea1AdmissionConfiguredRunner(t, ea1StartRuntime(t, w), m, host, false)
-			out, err := runner.StartRun(ctx, req)
-			if cut == "success" {
-				if err != nil || out.Run.Status != kernel.RunStatusCompleted || out.Run.ParentRunID != "" ||
-					out.Run.LogicalParentRunID != parent.Run.ID || out.Run.BudgetScopeID != "" ||
-					!agent.MatchesFrozenOrigin(out, []byte("frozen-child")) ||
-					m.calls.Load() != 1 || host.calls.Load() != 1 {
-					t.Fatalf("native logical owner not retained: %+v %v", out.Run, err)
-				}
-				return
-			}
-			if err == nil || m.calls.Load() != 0 || host.calls.Load() != 0 {
-				t.Fatalf("rejected owner entered a callback: %v", err)
-			}
-			if cut == "foreign" || cut == "missing" || cut == "terminal" {
-				ea1StartAbsent(t, rt, req.ID)
-				return
-			}
-			s, err := rt.Load(ctx, req.ID)
-			if err != nil || s.Run.LogicalParentRunID != parent.Run.ID || s.Run.Revision != 1 {
-				t.Fatalf("original child changed on denial: %+v %v", s.Run, err)
-			}
-			if _, err = rt.LookupChildExecution(ctx, req.ID); !errors.Is(err, kernel.ErrNotFound) {
-				t.Fatalf("denied entry retained grant: %v", err)
-			}
-			if cut == "entry" {
-				receipt, err := rt.LookupOwnedRetirementForRun(ctx, req.ID)
-				if err != nil || !receipt.Valid() || !receipt.Evidence.Completion.NotEntered() {
-					t.Fatalf("exact no-entry retirement not retained: %+v %v", receipt, err)
 				}
 			}
 		})

@@ -8,7 +8,6 @@ import (
 	"sync/atomic"
 	"testing"
 
-	continuationadapter "github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/adapters/continuation"
 	interactionadapter "github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/adapters/interaction"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/agent"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/continuation"
@@ -53,7 +52,7 @@ func newIntegrationRuntime(
 			return runtime.Load(ctx, runID)
 		}),
 		ProjectorID: "integration-projector",
-	}, continuationadapter.Triggers()...)
+	})
 	if err != nil {
 		t.Fatal(err)
 	}

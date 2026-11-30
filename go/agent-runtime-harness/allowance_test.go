@@ -70,7 +70,7 @@ func TestHarnessProjectsBudgetPauseAndGrantsOwnerBoundDirectRun(t *testing.T) {
 		t.Fatalf("granted Turn=%#v Invocations=%#v err=%v", granted.Turn, granted.Invocations, err)
 	}
 	for _, item := range granted.Items {
-		if phase, ok := harness.VerifiedExecutionDispatchGrant(item); ok && phase == "grant-call-allowance" {
+		if harness.IsRetiredAuthorityItem(item) {
 			t.Fatal("successful native allowance elected Host dispatch")
 		}
 	}

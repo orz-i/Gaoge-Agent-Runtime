@@ -1,10 +1,11 @@
 package sqlite_test
 
 import (
+	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -42,18 +43,6 @@ func (m fixtureModel) Generate(_ context.Context, request model.Request) (model.
 	return model.Response{Content: "done", Usage: &model.Usage{InputTokens: 3, OutputTokens: 2}}, nil
 }
 
-func appendMarker(path, value string) error {
-	file, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600)
-	if err != nil {
-		return err
-	}
-	if _, err = fmt.Fprintln(file, value); err != nil {
-		_ = file.Close()
-		return err
-	}
-	return file.Close()
-}
-
 type failAfterCommitStore struct {
 	*sqlite.Store
 	point string
@@ -67,46 +56,29 @@ func (s failAfterCommitStore) Create(ctx context.Context, record kernel.Record, 
 	return snap, err
 }
 
-func (s failAfterCommitStore) Apply(ctx context.Context, id string, rev uint64, m kernel.StoreMutation) (kernel.Snapshot, error) {
-	snap, err := s.Store.Apply(ctx, id, rev, m)
-	if err != nil {
-		return snap, err
-	}
-	return s.afterApply(snap, m), nil
-}
-
-func (s failAfterCommitStore) ApplyExecution(ctx context.Context, lease kernel.ExecutionLease, rev uint64, m kernel.StoreMutation) (kernel.Snapshot, error) {
-	snap, err := s.Store.ApplyExecution(ctx, lease, rev, m)
-	if err != nil {
-		return snap, err
-	}
-	return s.afterApply(snap, m), nil
-}
-
-func (s failAfterCommitStore) afterApply(snap kernel.Snapshot, m kernel.StoreMutation) kernel.Snapshot {
-	for _, event := range m.Events {
-		if s.point == "model_receipt" && event.Type == "agent.model_invocation.completed" {
-			os.Exit(76) // Crash after durable model receipt, before consumption.
+func (s failAfterCommitStore) Commit(commitCtx context.Context, commitID string, commitRev uint64, commitMutation kernel.StoreMutation, commitAuth kernel.CommitAuthority) (kernel.Snapshot, bool, error) {
+	exit := 0
+	for _, change := range commitMutation.Effects {
+		if change.After.Phase != kernel.EffectRecorded {
+			continue
 		}
-		if s.point == "tool_receipt" && event.Type == "tool.completed" {
-			os.Exit(77) // Crash after Tool receipt commit, before next step.
+		switch {
+		case s.point == "model_sent" && change.After.Kind == "model":
+			os.Exit(76) // The provider returned, but the outcome was not committed.
+		case s.point == "model_receipt" && change.After.Kind == "model":
+			exit = 77
+		case s.point == "tool_receipt" && change.After.Kind == "tool":
+			exit = 78
 		}
 	}
-	return snap
-}
-
-func (s failAfterCommitStore) MarkChildExecutionSettled(ctx context.Context, g kernel.ChildExecutionGrant, p kernel.ChildExecutionSettlement) error {
-	if s.point == "callback_return" {
-		return errors.New("injected pre-Mark failure")
+	if s.point == "completed" && commitMutation.Record.Run.Status == kernel.RunStatusCompleted {
+		exit = 79
 	}
-	return s.Store.MarkChildExecutionSettled(ctx, g, p)
-}
-func (s failAfterCommitStore) RecordOwnedPhysicalCallbackReturn(ctx context.Context, g kernel.ChildExecutionGrant, rev uint64, o kernel.OwnedPhysicalCallbackOutcome, p kernel.OwnedPhysicalCallbackReturn) error {
-	err := s.Store.RecordOwnedPhysicalCallbackReturn(ctx, g, rev, o, p)
-	if err == nil && s.point == "callback_return" {
-		os.Exit(78)
+	snap, committed, err := s.Store.Commit(commitCtx, commitID, commitRev, commitMutation, commitAuth)
+	if err == nil && exit != 0 {
+		os.Exit(exit)
 	}
-	return err
+	return snap, committed, err
 }
 
 // TestAgentCrashSubprocess runs in an isolated OS process. os.Exit simulates
@@ -120,19 +92,20 @@ func TestAgentCrashSubprocess(t *testing.T) {
 	path := os.Getenv("GAOGE_SQLITE_SUBPROCESS_DB")
 	marker := os.Getenv("GAOGE_SQLITE_SUBPROCESS_MARKER")
 	withTool := os.Getenv("GAOGE_SQLITE_SUBPROCESS_TOOL") == "1"
+	reopening := strings.HasPrefix(phase, "resume")
 	var store *sqlite.Store
 	var err error
-	if phase == "resume" || phase == "resume_unknown" || phase == "recover_return" {
-		store, err = sqlite.Open(context.Background(), path)
+	if reopening {
+		store, err = sqlite.OpenExisting(ctx, path)
 	} else {
-		store, err = sqlite.CreateNew(context.Background(), path)
+		store, err = sqlite.CreateNew(ctx, path)
 	}
 	if err != nil {
 		t.Fatal(err)
 	}
 	// No defer: crash phases must exit without running cleanup.
 	var runtimeStore kernel.Store = store
-	if phase != "resume" && phase != "resume_unknown" && phase != "recover_return" {
+	if !reopening {
 		runtimeStore = failAfterCommitStore{Store: store, point: phase}
 	}
 	runtime, err := kernel.New(kernel.Dependencies{Store: runtimeStore})
@@ -166,61 +139,60 @@ func TestAgentCrashSubprocess(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if phase == "resume" || phase == "resume_unknown" || phase == "recover_return" {
-		current, err := runtime.Load(context.Background(), "crash-agent")
+	if reopening {
+		defer func() { _ = store.Close() }()
+		current, err := runtime.Load(ctx, "crash-agent")
 		if err != nil {
 			t.Fatal(err)
 		}
-		if phase == "recover_return" {
-			grant, e := runtime.LookupChildExecution(ctx, current.Run.ID)
-			if e != nil {
-				t.Fatal(e)
-			}
-			completion, e := runtime.LookupOwnedPhysicalCallbackReturn(ctx, grant)
-			if e != nil || !completion.HostCompleted {
-				t.Fatalf("callback return absent: %+v %v", completion, e)
-			}
-			if e = runner.ReconcileRootPhysicalExecution(ctx, current.Run.ID); e != nil {
-				t.Fatal(e)
-			}
-			after, e := runtime.Load(ctx, current.Run.ID)
-			if e != nil || !reflect.DeepEqual(after, current) {
-				t.Fatal("callback recovery changed Run")
-			}
-			return
-		}
-		var originalGrant kernel.ChildExecutionGrant
-		if phase == "resume_unknown" {
-			originalGrant, err = runtime.LookupChildExecution(ctx, current.Run.ID)
+		var original kernel.Effect
+		if current.Run.Frontier != "" {
+			original, err = runtime.LoadEffect(ctx, current.Run.Frontier)
 			if err != nil {
 				t.Fatal(err)
 			}
 		}
-		completed, err := runner.Resume(context.Background(), current.Run.ID, current.Run.Revision)
-		if phase == "resume_unknown" {
-			if !errors.Is(err, agent.ErrRootOutcomeUnknown) && !errors.Is(err, agent.ErrModelOutcomeUnknown) {
-				t.Fatalf("unknown callback resumed: %v", err)
+		if phase == "resume_unknown" || phase == "resume_terminal" {
+			want := agent.ErrRunTerminal
+			if phase == "resume_unknown" {
+				want = agent.ErrModelOutcomeUnknown
+				if original.Phase != kernel.EffectPending || len(original.Outcome) != 0 {
+					t.Fatalf("unknown operation has no original pending fact: %+v", original)
+				}
 			}
-			after, e := runtime.Load(ctx, current.Run.ID)
-			if e != nil || !reflect.DeepEqual(after, current) {
-				t.Fatal("unknown crash mutated state")
+			_, err := runner.Resume(ctx, current.Run.ID, current.Run.Revision)
+			if !errors.Is(err, want) {
+				t.Fatalf("resume = %v, want %v", err, want)
 			}
-			grant, e := runtime.LookupChildExecution(ctx, current.Run.ID)
-			if e != nil {
-				t.Fatal(e)
+			after, err := runtime.Load(ctx, current.Run.ID)
+			if err != nil || !reflect.DeepEqual(after, current) {
+				t.Fatalf("blocked resume changed original Run: %v", err)
 			}
-			if grant != originalGrant {
-				t.Fatal("crash retry replaced original grant")
-			}
-			if _, e = runtime.LookupOwnedPhysicalCallbackReturn(ctx, grant); !errors.Is(e, kernel.ErrNotFound) {
-				t.Fatalf("missing return invented: %v", e)
+			if original.ID != "" {
+				still, err := runtime.LoadEffect(ctx, original.ID)
+				if err != nil || !reflect.DeepEqual(still, original) {
+					t.Fatalf("blocked resume changed original operation: %+v %v", still, err)
+				}
 			}
 			return
 		}
-		if err != nil || completed.Run.Status != kernel.RunStatusCompleted {
-			t.Fatalf("resume=%+v err=%v", completed.Run, err)
+		for current.Run.Status == kernel.RunStatusRunning {
+			next, err := runner.Resume(ctx, current.Run.ID, current.Run.Revision)
+			if err != nil || next.Run.Revision <= current.Run.Revision {
+				t.Fatalf("resume without progress: %+v %v", next.Run, err)
+			}
+			current = next
 		}
-		_ = store.Close()
+		if current.Run.Status != kernel.RunStatusCompleted {
+			t.Fatalf("resume failed to complete: %+v", current.Run)
+		}
+		if original.ID != "" {
+			consumed, err := runtime.LoadEffect(ctx, original.ID)
+			if err != nil || original.Phase != kernel.EffectRecorded || consumed.Phase != kernel.EffectConsumed ||
+				!bytes.Equal(original.Input, consumed.Input) || !bytes.Equal(original.Outcome, consumed.Outcome) {
+				t.Fatalf("resume changed original operation: %+v %v", consumed, err)
+			}
+		}
 		return
 	}
 	request := agent.StartRequest{
@@ -273,21 +245,32 @@ func TestAgentCrashAndResumeInNewProcess(t *testing.T) {
 		models, tools int
 	}{
 		{name: "after-create", crash: "create", exitCode: 75, models: 1},
-		{name: "after-model-receipt", crash: "model_receipt", exitCode: 76, models: 1},
-		{name: "after-tool-receipt", crash: "tool_receipt", exitCode: 77, withTool: true, models: 1, tools: 1},
-		{name: "after-callback-return", crash: "callback_return", exitCode: 78, models: 1},
+		{name: "after-model-send", crash: "model_sent", exitCode: 76, models: 1},
+		{name: "after-model-receipt", crash: "model_receipt", exitCode: 77, models: 1},
+		{name: "after-tool-receipt", crash: "tool_receipt", exitCode: 78, withTool: true, models: 2, tools: 1},
+		{name: "after-terminal-consumption", crash: "completed", exitCode: 79, models: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			path := filepath.Join(privateDir(t), "runtime.sqlite")
 			marker := filepath.Join(privateDir(t), "calls.log")
 			subprocess(t, path, marker, tc.crash, tc.withTool, tc.exitCode)
+			// Set the same persisted expiry the SQLite clock would observe after
+			// TTL. The process really exited, so it cannot release its lease.
+			raw, err := sql.Open("sqlite", "file:"+filepath.ToSlash(path))
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, expiryErr := raw.Exec(`UPDATE runtime_runs SET execution_expiry_ms=1 WHERE execution_expiry_ms>0`)
+			if err := errors.Join(expiryErr, raw.Close()); err != nil {
+				t.Fatal(err)
+			}
 			// A different OS process (new Store, Kernel and Runner) resumes.
 			phase := "resume"
-			if tc.crash == "model_receipt" || tc.crash == "tool_receipt" {
+			if tc.crash == "model_sent" {
 				phase = "resume_unknown"
 			}
-			if tc.crash == "callback_return" {
-				phase = "recover_return"
+			if tc.crash == "completed" {
+				phase = "resume_terminal"
 			}
 			subprocess(t, path, marker, phase, tc.withTool, 0)
 			data, err := os.ReadFile(marker)

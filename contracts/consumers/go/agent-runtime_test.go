@@ -14,14 +14,22 @@ import (
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/tools"
 )
 
-// Keep host-implemented ports explicit: embedding the SDK interface would hide
-// new required methods and would not protect external implementations.
+// Keep the full Kernel Store contract explicit so SDK additions cannot hide
+// new mandatory transaction methods from external implementations.
 type storeContract interface {
 	Create(context.Context, kernel.Record, []kernel.EventDraft) (kernel.Snapshot, error)
 	DecideBeforeCreate(context.Context, kernel.RunCreationDecision) (kernel.RunCreationDecision, error)
 	LoadCreationDecision(context.Context, string) (kernel.RunCreationDecision, error)
 	Load(context.Context, string) (kernel.Snapshot, error)
-	Apply(context.Context, string, uint64, kernel.StoreMutation) (kernel.Snapshot, error)
+	Commit(context.Context, string, uint64, kernel.StoreMutation, kernel.CommitAuthority) (kernel.Snapshot, bool, error)
+	AcquireExecution(context.Context, kernel.ExecutionAcquireRequest) (kernel.ExecutionLease, error)
+	RenewExecution(context.Context, kernel.ExecutionRenewRequest) (kernel.ExecutionLease, error)
+	ReleaseExecution(context.Context, kernel.ExecutionLease) error
+	CheckExecution(context.Context, string, *kernel.ExecutionLease) error
+	LoadEffect(context.Context, string) (kernel.Effect, error)
+	ListChildren(context.Context, string) ([]kernel.Snapshot, error)
+	QuarantineExecution(context.Context, kernel.ExecutionQuarantine) error
+	RepairExecutionQuarantine(context.Context, kernel.ExecutionQuarantine) error
 	ListEvents(context.Context, string, int64, int) ([]kernel.Event, error)
 	ClaimTransitions(context.Context, kernel.TransitionClaimRequest) ([]kernel.TransitionClaim, error)
 	AckTransition(context.Context, kernel.TransitionLeaseRequest) error
@@ -85,46 +93,23 @@ var (
 	_ func(*agent.WorkingStateSummaryPolicy) *agent.WorkingStateSummaryPolicy                             = agent.CloneWorkingStateSummaryPolicy
 	_ func(*agent.BoundedContextAdapter, agent.ContextSummaryPorts) (*agent.ContextSummaryAdapter, error) = agent.NewContextSummaryAdapter
 	_                                                                                                     = agent.ModelInvocationContextSummary
-	_                                                                                                     = agent.Dependencies{ManagedRecovery: true}
-	_ func(*agent.Runner) bool                                                                            = (*agent.Runner).SupportsManagedRecovery
 )
 
-// A separately linked Host implements only the narrow, immutable first-party
-// AgentTask ownership proof. Missing methods must fail the external SDK build.
-// External clients can see a pending original child Grant but cannot create
-// the Agent's internal settlement proof. Store backends must check the opaque
-// marker inside their own authoritative commit transaction.
-type childPhysicalStoreContract interface {
-	BeginChildExecution(context.Context, kernel.ChildExecutionGrant) error
-	LookupChildExecution(context.Context, string) (kernel.ChildExecutionGrant, error)
-	MarkChildExecutionSettled(context.Context, kernel.ChildExecutionGrant, kernel.ChildExecutionSettlement) error
-	FinishChildExecution(context.Context, kernel.ChildExecutionGrant, kernel.ChildExecutionSettlement) error
-}
-
 var (
-	_ kernel.ChildExecutionStore                                                                 = (childPhysicalStoreContract)(nil)
-	_ childPhysicalStoreContract                                                                 = (kernel.ChildExecutionStore)(nil)
-	_ childPhysicalStoreContract                                                                 = (*memory.Store)(nil)
-	_ func(*kernel.Runtime, context.Context, string, uint64) (kernel.ChildExecutionGrant, error) = (*kernel.Runtime).BeginChildExecution
-	_ func(*kernel.Runtime, context.Context, string) (kernel.ChildExecutionGrant, error)         = (*kernel.Runtime).LookupChildExecution
-	_ func(*agent.Runner, context.Context, string) error                                         = (*agent.Runner).ReconcileChildPhysicalGrant
-	_ func(*kernel.Runtime) *kernel.Runtime                                                      = (*kernel.Runtime).WithoutPhysicalGrant
-	_ func([]byte) string                                                                        = agent.FrozenOriginFingerprint
-	_ func(kernel.Snapshot, []byte) bool                                                         = agent.MatchesFrozenOrigin
-	_                                                                                            = agent.Dependencies{
-		ApprovalControlPreflight: func(context.Context, kernel.Snapshot) error { return nil },
-		StartControlPreflight:    func(context.Context, agent.StartRequest) error { return nil },
-	}
+	_ func(*kernel.Runtime, context.Context, string) (kernel.Effect, error)                 = (*kernel.Runtime).LoadEffect
+	_ func(*agent.Runner, context.Context, string, uint64, string) (kernel.Snapshot, error) = (*agent.Runner).ReconcileToolOutcome
+	_ func(*agent.Runner, context.Context, string, uint64) (kernel.Snapshot, error)         = (*agent.Runner).ReconcileModelOutcome
+	_ func(context.Context, *kernel.Runtime, agent.ModelInvocation) (model.Response, error) = agent.ReadModelResponse
+	_ func([]byte) string                                                                   = agent.FrozenOriginFingerprint
+	_ func(kernel.Snapshot, []byte) bool                                                    = agent.MatchesFrozenOrigin
+	_                                                                                       = agent.StartRequest{RetryOf: "terminal-origin"}
 )
 
 // SubAgent uses the same original Agent loop, not a composite executor.
 var (
 	_ handoff.ChildRunner                                           = (*agent.Runner)(nil)
-	_ func(handoff.ChildRunner) (*handoff.Coordinator, error)       = handoff.New
-	_ func(*agent.Runner) (*handoff.Coordinator, error)             = handoff.NewDeferredAgent
+	_ func(handoff.Config) (*handoff.Coordinator, error)            = handoff.New
 	_ func(*agent.Runner, kernel.Snapshot, agent.StartRequest) bool = (*agent.Runner).VerifyFrozenStartRequest
-	_ func(kernel.Snapshot) bool                                    = agent.TerminalPhysicalEffectsSettled
-	_ func(*agent.Runner, *kernel.Runtime, kernel.Snapshot) bool    = (*agent.Runner).QuiescentApprovalCancellation
 )
 
 type externalWaitContract interface {
@@ -173,5 +158,13 @@ func TestHostRunsAgentWithoutGaoge(t *testing.T) {
 	loaded, err := runtime.Load(ctx, snapshot.Run.ID)
 	if err != nil || loaded.Run.Revision != snapshot.Run.Revision || loaded.EventHead == 0 {
 		t.Fatalf("load durable result: %#v, %v", loaded, err)
+	}
+	view, err := agent.ViewState(loaded)
+	if err != nil || len(view.ModelInvocations) != 1 {
+		t.Fatalf("load original model invocation: %#v %v", view, err)
+	}
+	receipt, err := agent.ReadModelResponse(ctx, runtime, view.ModelInvocations[0])
+	if err != nil || receipt.Content != "hello from the host" {
+		t.Fatalf("load original model response: %#v %v", receipt, err)
 	}
 }

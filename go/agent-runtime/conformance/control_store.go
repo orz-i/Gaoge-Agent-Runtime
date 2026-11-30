@@ -18,6 +18,7 @@ func (c controlFastClock) Now() time.Time { return c.at }
 // without introducing a separate command queue or progress schema.
 func RunKernelControlSuite(t *testing.T, factory ExecutionStoreFactory) {
 	t.Helper()
+	t.Run("generic-unleased-resume", func(t *testing.T) { runGenericKernelResume(t, factory) })
 	create := func(t *testing.T, goal string, deadlineAfterSetup func() *time.Time) (*kernel.Runtime, kernel.Snapshot) {
 		t.Helper()
 		runtime, err := kernel.New(kernel.Dependencies{Store: factory(t)})
@@ -29,7 +30,7 @@ func RunKernelControlSuite(t *testing.T, factory ExecutionStoreFactory) {
 			deadline = deadlineAfterSetup()
 		}
 		created, err := runtime.Create(t.Context(), kernel.CreateRequest{ExecutionRequired: true,
-			ID: "gate-run", Kind: "agent", Actor: kernel.ActorRef{TenantID: "p", ActorID: "actor"},
+			ID: "gate-run", Kind: "test.feature", Actor: kernel.ActorRef{TenantID: "p", ActorID: "actor"},
 			Thread: kernel.ThreadRef{Kind: "conversation", ID: "t"}, Goal: goal, State: json.RawMessage(`{"step":0}`),
 			DeadlineAt: deadline,
 		})
@@ -340,7 +341,7 @@ func RunKernelControlSuite(t *testing.T, factory ExecutionStoreFactory) {
 		}
 		deadline := time.Now().UTC().Add(3 * time.Hour)
 		created, err := rt.Create(t.Context(), kernel.CreateRequest{ExecutionRequired: true,
-			ID: "future-deadline", Kind: "agent", Actor: kernel.ActorRef{TenantID: "p", ActorID: "actor"},
+			ID: "future-deadline", Kind: "test.feature", Actor: kernel.ActorRef{TenantID: "p", ActorID: "actor"},
 			Thread: kernel.ThreadRef{Kind: "conversation", ID: "t"}, Goal: "clock skew", State: json.RawMessage(`{}`),
 			DeadlineAt: &deadline,
 		})
@@ -369,7 +370,7 @@ func RunKernelControlSuite(t *testing.T, factory ExecutionStoreFactory) {
 			t.Fatal(err)
 		}
 		created, err := runtime.Create(ctx, kernel.CreateRequest{ExecutionRequired: true,
-			ID: "direct-proof", Kind: "agent", Actor: kernel.ActorRef{TenantID: "p", ActorID: "a"},
+			ID: "direct-proof", Kind: "test.feature", Actor: kernel.ActorRef{TenantID: "p", ActorID: "a"},
 			Thread: kernel.ThreadRef{Kind: "conversation", ID: "t"}, Goal: "guard", State: json.RawMessage(`{"approved":false}`),
 		})
 		if err != nil {
@@ -402,13 +403,9 @@ func RunKernelControlSuite(t *testing.T, factory ExecutionStoreFactory) {
 		record.Run.Revision++
 		record.Run.Status = kernel.RunStatusRunning
 		record.Run.UpdatedAt = now
-		direct, ok := store.(kernel.ControlStore)
-		if !ok {
-			t.Fatal("Store is not ControlStore")
-		}
-		_, revoked, err := direct.ApplyControl(ctx, pending.Run.ID, pending.Run.Revision,
-			kernel.ControlGuard{Kind: kernel.ControlApproval, CheckpointID: cp.ID},
-			kernel.StoreMutation{Record: record})
+
+		direct := store
+		_, revoked, err := direct.Commit(ctx, pending.Run.ID, pending.Run.Revision, kernel.StoreMutation{Record: record}, kernel.ControlCommit(kernel.ControlGuard{Kind: kernel.ControlApproval, CheckpointID: cp.ID}))
 		if !errors.Is(err, kernel.ErrInvalidInput) || revoked {
 			t.Fatalf("unsealed direct Store call bypassed approval: revoked=%v err=%v", revoked, err)
 		}

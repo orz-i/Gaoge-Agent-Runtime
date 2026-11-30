@@ -72,67 +72,39 @@ func (childFailureCompletion) ValidateCompletion(context.Context, kernel.Run, mo
 	return CompletionCorrection{}, errChildFailureFixture
 }
 
-type childFailureMiddleware struct{}
-
-func (childFailureMiddleware) Name() string { return "child-failure-middleware" }
-func (childFailureMiddleware) Run(ctx context.Context, _ plugin.RunInvocation, next plugin.RunNext) (kernel.Snapshot, error) {
-	result, err := next(ctx)
-	return result, errors.Join(err, errChildFailureFixture)
-}
-
 type childFailureStore struct {
 	*memory.Store
-	fault           string
-	marks, finishes int
+	fault string
 }
 
-func (s *childFailureStore) Apply(ctx context.Context, id string, rev uint64, mutation kernel.StoreMutation) (kernel.Snapshot, error) {
-	if mutation.Record.Run.Status == kernel.RunStatusFailed && s.fault == "failure-cas" {
-		return kernel.Snapshot{}, errChildFailureFixture
+func (s *childFailureStore) Commit(commitCtx context.Context, commitID string, commitRev uint64, commitMutation kernel.StoreMutation, commitAuth kernel.CommitAuthority) (kernel.Snapshot, bool, error) {
+	if commitAuth.Lease != nil {
+		if commitMutation.Record.Run.Status == kernel.RunStatusFailed && s.fault == "failure-cas" {
+			return kernel.Snapshot{}, false, errChildFailureFixture
+		}
+		return s.Store.Commit(commitCtx, commitID, commitRev, commitMutation, commitAuth)
 	}
-	return s.Store.Apply(ctx, id, rev, mutation)
-}
-func (s *childFailureStore) MarkChildExecutionSettled(ctx context.Context, g kernel.ChildExecutionGrant, p kernel.ChildExecutionSettlement) error {
-	s.marks++
-	if s.fault == "mark" {
-		return errChildFailureFixture
-	}
-	err := s.Store.MarkChildExecutionSettled(ctx, g, p)
-	if err == nil && s.fault == "mark-ack" {
-		return errChildFailureFixture
-	}
-	return err
-}
-func (s *childFailureStore) FinishChildExecution(ctx context.Context, g kernel.ChildExecutionGrant, p kernel.ChildExecutionSettlement) error {
-	s.finishes++
-	if s.fault == "finish" {
-		return errChildFailureFixture
-	}
-	return s.Store.FinishChildExecution(ctx, g, p)
+	return s.Store.Commit(commitCtx, commitID, commitRev, commitMutation, commitAuth)
 }
 
 func TestChildPhysicalFailureSettlement(t *testing.T) {
 	for _, tc := range []struct {
 		name, operation, fault, code string
-		wantSettled                  bool
+		wantUnknown                  bool
 		wantCalls, wantTools         int
 	}{
-		{"start known context denial", "start", "", "context.input_budget_exceeded", true, 0, 0},
-		{"resume known context denial", "resume", "", "context.input_budget_exceeded", true, 0, 0},
-		{"approval rejected then context denial", "reject", "", "context.input_budget_exceeded", true, 1, 0},
-		{"approval accepted then context denial", "approve", "", "context.input_budget_exceeded", true, 1, 1},
+		{"start known context denial", "start", "", "context.input_budget_exceeded", false, 0, 0},
+		{"resume known context denial", "resume", "", "context.input_budget_exceeded", false, 0, 0},
+		{"approval rejected then context denial", "reject", "", "context.input_budget_exceeded", false, 1, 0},
+		{"approval accepted then context denial", "approve", "", "context.input_budget_exceeded", false, 1, 1},
 		{"start forged classification", "start", "forged", "context.input_budget_exceeded", false, 0, 0},
 		{"resume forged classification", "resume", "forged", "context.input_budget_exceeded", false, 0, 0},
 		{"approval forged classification", "reject", "forged", "context.input_budget_exceeded", false, 1, 0},
-		{"unknown model effect", "start", "model", "agent.model_failed", false, 1, 0},
-		{"unknown tool effect after approval", "approve", "tool", "", false, 1, 1},
+		{"unknown model effect", "start", "model", "agent.model_failed", true, 1, 0},
+		{"unknown tool effect after approval", "approve", "tool", "", true, 1, 1},
 		{"unknown approval policy", "start", "approval-policy", "agent.approval_policy_failed", false, 1, 0},
 		{"unknown completion policy", "start", "completion", "agent.completion_validation_failed", false, 1, 0},
-		{"opaque middleware adds error", "start", "middleware", "context.input_budget_exceeded", false, 0, 0},
 		{"terminal CAS fails", "start", "failure-cas", "", false, 0, 0},
-		{"settlement marker fails", "start", "mark", "context.input_budget_exceeded", false, 0, 0},
-		{"settlement marker ACK lost", "start", "mark-ack", "context.input_budget_exceeded", false, 0, 0},
-		{"retirement fails", "start", "finish", "context.input_budget_exceeded", false, 0, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			store := &childFailureStore{Store: memory.NewStore()}
@@ -153,17 +125,12 @@ func TestChildPhysicalFailureSettlement(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			deps := Dependencies{Runtime: rt, Model: m, BoundedContext: adapter, RunMiddleware: []plugin.RunMiddleware{adapter},
-				StartControlPreflight:    func(context.Context, StartRequest) error { return nil },
-				ApprovalControlPreflight: func(context.Context, kernel.Snapshot) error { return nil }}
+			deps := Dependencies{Runtime: rt, Model: m, BoundedContext: adapter}
 			if tc.fault == "completion" {
 				deps.CompletionPolicies = []CompletionPolicy{childFailureCompletion{}}
 			}
-			if tc.fault == "middleware" {
-				deps.RunMiddleware = append(deps.RunMiddleware, childFailureMiddleware{})
-			}
 			toolCalls := 0
-			request := StartRequest{ID: "child", RequestID: "request", ParentRunID: parent.Run.ID, OriginFingerprint: FrozenOriginFingerprint([]byte("{}")), Actor: actor, Thread: thread, Goal: strings.Repeat("B", 512), Model: "model"}
+			request := StartRequest{ID: "child", RequestID: "request", LogicalParentRunID: parent.Run.ID, OriginFingerprint: FrozenOriginFingerprint([]byte("{}")), Actor: actor, Thread: thread, Goal: strings.Repeat("B", 512), Model: "model"}
 			if approval {
 				registry, e := tools.NewRegistry([]tools.Registration{{
 					Definition: tools.Definition{Key: "effect", Name: "effect", InputSchema: json.RawMessage(`{"type":"object"}`)},
@@ -204,8 +171,6 @@ func TestChildPhysicalFailureSettlement(t *testing.T) {
 					t.Fatalf("approval setup: %s %v", result.Run.Status, err)
 				}
 			}
-			// The preceding Prepare/wait is a separate successfully retired grant.
-			store.marks, store.finishes = 0, 0
 			store.fault = tc.fault
 			ports.deny = tc.fault != "model" && tc.fault != "completion" && tc.fault != "approval-policy" && tc.fault != "tool"
 			ports.forge = tc.fault == "forged"
@@ -231,37 +196,24 @@ func TestChildPhysicalFailureSettlement(t *testing.T) {
 			if tc.code != "" && tc.fault != "model" && latest.Run.Status != kernel.RunStatusFailed {
 				t.Fatalf("expected persisted failure: %+v", latest.Run)
 			}
-			_, lookup := rt.LookupChildExecution(t.Context(), request.ID)
+			if tc.wantUnknown {
+				effect, loadErr := rt.LoadEffect(t.Context(), latest.Run.Frontier)
+				if loadErr != nil || effect.RunID != latest.Run.ID || effect.Phase != kernel.EffectPending || len(effect.Outcome) != 0 {
+					t.Fatalf("unknown failure lost its native effect: %+v %v", effect, loadErr)
+				}
+			} else if latest.Run.Frontier != "" {
+				t.Fatalf("failure before dispatch retained a frontier: %+v", latest.Run)
+			}
 			p, loadErr := rt.Load(t.Context(), parent.Run.ID)
 			if loadErr != nil {
 				t.Fatal(loadErr)
 			}
 			_, cancelErr := rt.Cancel(t.Context(), p.Run.ID, p.Run.Revision, "test original parent control")
-			if tc.wantSettled {
-				if !errors.Is(err, runtimecontext.ErrBudgetExceeded) || errors.Is(err, kernel.ErrChildExecutionBusy) || !errors.Is(lookup, kernel.ErrNotFound) || cancelErr != nil || store.marks != 1 || store.finishes != 1 {
-					t.Fatalf("committed failure not settled: err=%v grant=%v cancel=%v mark=%d finish=%d", err, lookup, cancelErr, store.marks, store.finishes)
-				}
-			} else {
-				if !errors.Is(err, kernel.ErrChildExecutionBusy) || lookup != nil || !errors.Is(cancelErr, kernel.ErrChildExecutionBusy) {
-					t.Fatalf("unknown failure lost fence: err=%v grant=%v cancel=%v", err, lookup, cancelErr)
-				}
-				if tc.fault != "mark" && tc.fault != "mark-ack" && tc.fault != "finish" && (store.marks != 0 || store.finishes != 0) {
-					t.Fatal("uncertain callback minted settlement")
-				}
-				if tc.fault == "mark" || tc.fault == "mark-ack" || tc.fault == "finish" {
-					if !errors.Is(err, runtimecontext.ErrBudgetExceeded) || !errors.Is(err, errChildFailureFixture) {
-						t.Fatalf("settlement error lost original cause: %v", err)
-					}
-					store.fault = ""
-					recovery := runner.ReconcileChildPhysicalGrant(t.Context(), request.ID)
-					if tc.fault == "mark" {
-						if !errors.Is(recovery, kernel.ErrChildExecutionBusy) {
-							t.Fatalf("missing marker invented on recovery: %v", recovery)
-						}
-					} else if recovery != nil {
-						t.Fatalf("committed marker not recoverable: %v", recovery)
-					}
-				}
+			if tc.wantUnknown && !errors.Is(cancelErr, kernel.ErrEffectPending) {
+				t.Fatalf("parent control crossed an unknown native effect: %v", cancelErr)
+			}
+			if !tc.wantUnknown && cancelErr != nil {
+				t.Fatalf("parent cancellation blocked without physical uncertainty: %v", cancelErr)
 			}
 		})
 	}

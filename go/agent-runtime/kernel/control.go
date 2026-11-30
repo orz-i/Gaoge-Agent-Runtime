@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"reflect"
 	"strings"
 	"time"
@@ -40,16 +39,6 @@ type ControlGuard struct {
 	verified *featurecontrol.Proof
 }
 
-// ControlStore is one optional, guarded-CAS Store capability. It does not
-// authorize arbitrary execution: the source gate and target must match.
-// The returned bool is true only if the committed control revoked a prior
-// execution epoch. The Feature must not automatically dispatch a Model/Tool
-// after such a control until an executor has acquired new Store authority.
-// Unfenced legacy Stores still use their existing Store.Apply semantics.
-type ControlStore interface {
-	ApplyControl(context.Context, string, uint64, ControlGuard, StoreMutation) (Snapshot, bool, error)
-}
-
 // ValidateControl is pure, Feature-neutral gate validation. Store adapters
 // MUST perform it on an authoritative snapshot under the SAME write
 // transaction / row lock as their revision CAS and owner revocation.
@@ -60,6 +49,7 @@ func ValidateControl(current Snapshot, guard ControlGuard, mutation StoreMutatio
 	}
 	// Control may not rewrite immutable Run identity or change its deadline.
 	if next.Run.Kind != current.Run.Kind || next.Run.Actor != current.Run.Actor ||
+		next.Run.Frontier != current.Run.Frontier ||
 		next.Run.Thread != current.Run.Thread || next.Run.Goal != current.Run.Goal ||
 		next.Run.RequestID != current.Run.RequestID ||
 		next.Run.ParentRunID != current.Run.ParentRunID || next.Run.BudgetScopeID != current.Run.BudgetScopeID || next.Run.LogicalParentRunID != current.Run.LogicalParentRunID ||
@@ -158,6 +148,9 @@ func ValidateControl(current Snapshot, guard ControlGuard, mutation StoreMutatio
 			return ErrInvalidInput
 		}
 	case ControlCancel:
+		if current.Run.Kind == "agent.remote" {
+			return ErrEffectPending
+		}
 		if guard.WaitID != "" || guard.WaitDeadlineAt != nil {
 			return ErrInvalidInput
 		}
@@ -166,6 +159,9 @@ func ValidateControl(current Snapshot, guard ControlGuard, mutation StoreMutatio
 			return ErrInvalidInput
 		}
 	case ControlDeadline:
+		if current.Run.Kind == "agent.remote" {
+			return ErrEffectPending
+		}
 		if guard.WaitID != "" || guard.WaitDeadlineAt != nil {
 			return ErrInvalidInput
 		}
@@ -188,67 +184,29 @@ func ValidateControl(current Snapshot, guard ControlGuard, mutation StoreMutatio
 func (runtime *Runtime) ApplyControl(ctx context.Context, runID string, expectedRevision uint64,
 	guard ControlGuard, mutation Mutation, permit *featurecontrol.Proof) (Snapshot, bool, error) {
 	if runtime == nil || mutation.Ledger != nil || hasReservedApplyEvidence(mutation.Events) {
-		return Snapshot{}, false, controlNoEffectBeforeStore(ErrInvalidInput)
-	}
-	if runtime.execution != nil && (guard.Kind != ControlApproval || runtime.physicalGrant == nil || !runtime.physicalGrant.IsOwned() || !runtime.physicalGrant.MatchesExecution(*runtime.execution)) {
-		return Snapshot{}, false, controlNoEffectBeforeStore(ErrInvalidInput)
+		return Snapshot{}, false, ErrInvalidInput
 	}
 	current, err := runtime.Load(ctx, runID)
 	if err != nil {
-		return Snapshot{}, false, controlNoEffectBeforeStore(err)
+		return Snapshot{}, false, err
 	}
 	if current.Run.Revision != expectedRevision {
-		return Snapshot{}, false, controlNoEffectBeforeStore(ErrConflict)
+		return Snapshot{}, false, ErrConflict
 	}
 	if err = validateMutation(current, mutation); err != nil {
-		return Snapshot{}, false, controlNoEffectBeforeStore(err)
+		return Snapshot{}, false, err
 	}
 	next := runtime.makeStoreMutation(current, mutation)
-	if runtime.physicalGrant != nil {
-		if current.Run.ID != runtime.physicalGrant.ChildRunID {
-			return Snapshot{}, false, controlNoEffectBeforeStore(ErrExecutionConflict)
-		}
-		next.PhysicalPermit = PhysicalApplyPermit{
-			grant:     *runtime.physicalGrant,
-			execution: runtime.execution,
-			proof: featurecontrol.Seal(current.Run.ID, current.Run.Revision,
-				physicalFeatureProofDomain(current.Run.Kind, "apply"),
-				runtime.physicalGrant.ID, current.State, current.Checkpoint),
-		}
-	}
 	// The Store sees the exact same unforgeable, mutation-bound proof and
 	// checks it again under the authoritative transaction/row lock.
 	guard.verified = permit
 	if err = ValidateControl(current, guard, next, runtime.Now()); err != nil {
-		return Snapshot{}, false, controlNoEffectBeforeStore(err)
+		return Snapshot{}, false, err
 	}
 	if guard.Kind == ControlApproval {
 		if err := runtime.stampApprovalDispatch(current, &next); err != nil {
-			return Snapshot{}, false, controlNoEffectBeforeStore(err)
+			return Snapshot{}, false, err
 		}
 	}
-	// Write-capable Store code begins here. Never certify a Store-returned
-	// error as no-effect: even a failed CAS response can be outcome-unknown.
-	if store, ok := runtime.store.(ControlStore); ok {
-		snapshot, revoked, writeErr := store.ApplyControl(ctx, runID, expectedRevision, guard, next)
-		if guard.Kind == ControlCancel && errors.Is(writeErr, ErrChildExecutionBusy) {
-			if _, authorized := runtime.store.(ChildExecutionStore); authorized {
-				// Every ChildExecutionStore MUST attest this busy outcome was
-				// rejected BEFORE any CAS mutation; unlike a generic Store
-				// ErrConflict it is a source-specific no-effect proof.
-				return Snapshot{}, false, &controlChildBusyNoEffect{cause: writeErr}
-			}
-		}
-		return snapshot, revoked, controlStoreOutcome(writeErr)
-	}
-	// Older custom stores implement no execution epochs and retain the existing
-	// six-state single-executor behavior; never fall back on a fenced Store.
-	if current.Run.BudgetScopeID != "" {
-		return Snapshot{}, false, controlNoEffectBeforeStore(ErrExecutionRequired)
-	}
-	if _, fenced := runtime.store.(ExecutionStore); fenced {
-		return Snapshot{}, false, controlNoEffectBeforeStore(ErrExecutionRequired)
-	}
-	result, writeErr := runtime.store.Apply(ctx, runID, expectedRevision, next)
-	return result, false, controlStoreOutcome(writeErr)
+	return runtime.store.Commit(ctx, runID, expectedRevision, next, ControlCommit(guard))
 }

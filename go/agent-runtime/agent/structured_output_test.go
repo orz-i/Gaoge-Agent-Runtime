@@ -160,7 +160,7 @@ func TestStructuredOutputInvalidSchemaRejectedBeforeRunCreate(t *testing.T) {
 }
 func TestStructuredOutputFrozenDuringPendingIntentRecovery(t *testing.T) {
 	base := memory.NewStore()
-	faults := &modelInvocationFaultStore{Store: base, eventType: "agent.model_invocation.pending", afterCommit: true}
+	faults := &modelInvocationFaultStore{Store: base, eventType: "agent.model_invocation.pending", afterCommit: true, blockReadback: true}
 	m := &structuredFixtureModel{supports: true, responses: []model.Response{{Content: `{"answer":"resumed"}`}}}
 	first, err := agent.NewRunner(agent.Dependencies{Runtime: newModelInvocationRuntime(t, faults), Model: m})
 	if err != nil {

@@ -7,7 +7,10 @@ import (
 	"testing"
 
 	harness "github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-harness"
+	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/agent"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
+	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/memory"
+	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/model"
 )
 
 func TestResolveInteractionValidatesBeforeDurableResolution(t *testing.T) {
@@ -41,20 +44,60 @@ func TestResolveInteractionHandlesApplicationResponseBeforeResumingOwner(t *test
 	assertHandledInteractionReplayIsSideEffectFree(t, fixture, interaction, response)
 }
 
+func TestInteractionRetryUsesNewRunAndPreservesHistoricalResponse(t *testing.T) {
+	fixture := newInteractionResumeFixture(t)
+	fixture.handler.failures = 0
+	first := requestHandledInteraction(t, fixture)
+	response := json.RawMessage(`{"candidateID":"original"}`)
+	resolved := resolveHandledInteraction(t, fixture, first, response)
+	original, ok := harness.TopLevelInvocation(resolved)
+	if !ok {
+		t.Fatal("original Invocation missing")
+	}
+	stopped, err := fixture.runner.Cancel(t.Context(), fixture.turnID, "retry the task")
+	if err != nil || stopped.Turn.Status != harness.TurnCancelled {
+		t.Fatalf("original Run did not stop: %+v %v", stopped.Turn, err)
+	}
+	retried, err := fixture.runner.RetryInvocation(t.Context(), original.ID)
+	owner, ok := harness.TopLevelInvocation(retried)
+	if err != nil || !ok || owner.ExecutionRefID == original.ExecutionRefID || fixture.model.calls != 3 || fixture.handler.calls != 1 {
+		t.Fatalf("historical response blocked or dispatched on new Run: %+v %v", owner, err)
+	}
+	if _, err = fixture.runner.ResolveInteraction(t.Context(), fixture.turnID, first.ID, harness.ResolveInteractionRequest{Response: response}); !errors.Is(err, harness.ErrConflict) || fixture.handler.calls != 1 {
+		t.Fatalf("stale response entered the replacement Run: %v", err)
+	}
+	next := requestHandledInteraction(t, fixture)
+	if next.ID == first.ID {
+		t.Fatal("new Run adopted the previous Interaction identity")
+	}
+	resolved = resolveHandledInteraction(t, fixture, next, json.RawMessage(`{"candidateID":"replacement"}`))
+	if len(resolved.Interactions) != 2 || fixture.handler.calls != 2 || fixture.model.calls != 4 {
+		t.Fatalf("new response failed to converge: interactions=%+v handler=%d model=%d", resolved.Interactions, fixture.handler.calls, fixture.model.calls)
+	}
+}
+
 func assertWaitingInteraction(t *testing.T, snapshot harness.Snapshot) harness.Interaction {
 	t.Helper()
-	if snapshot.Turn.Status != harness.TurnWaitingInput || len(snapshot.Interactions) != 1 {
+	if snapshot.Turn.Status != harness.TurnWaitingInput {
 		t.Fatalf("waiting interaction snapshot = %#v", snapshot)
 	}
-	interaction := snapshot.Interactions[0]
-	if interaction.Status != harness.InteractionWaiting || interaction.InvocationID != featureParentInvocationID(snapshot.Turn.ID) || len(interaction.Response) != 0 {
+	var interaction harness.Interaction
+	for _, candidate := range snapshot.Interactions {
+		if candidate.Status == harness.InteractionWaiting {
+			if interaction.ID != "" {
+				t.Fatal("more than one waiting Interaction")
+			}
+			interaction = candidate
+		}
+	}
+	invocation, ok := harness.TopLevelInvocation(snapshot)
+	if !ok || interaction.ID == "" || interaction.InvocationID != invocation.ID || len(interaction.Response) != 0 {
 		t.Fatalf("waiting interaction = %#v", interaction)
 	}
-	invocation := invocationByID(t, snapshot, featureParentInvocationID(snapshot.Turn.ID))
 	if invocation.Status != harness.InvocationWaitingInput {
 		t.Fatalf("waiting invocation = %#v", invocation)
 	}
-	if countInteractionItems(snapshot.Items, harness.ItemWaiting) != 1 {
+	if countInteractionItems(snapshot.Items, harness.ItemWaiting) != len(snapshot.Interactions) {
 		t.Fatalf("waiting interaction items = %#v", snapshot.Items)
 	}
 	return interaction
@@ -68,8 +111,8 @@ func assertResolvedInteraction(t *testing.T, snapshot harness.Snapshot, response
 	if interaction.Status != harness.InteractionResolved || string(interaction.Response) != string(response) {
 		t.Fatalf("resolved interaction = %#v", interaction)
 	}
-	invocation := invocationByID(t, snapshot, featureParentInvocationID(snapshot.Turn.ID))
-	if invocation.Status != harness.InvocationRunning {
+	invocation, ok := harness.TopLevelInvocation(snapshot)
+	if !ok || invocation.Status != harness.InvocationRunning {
 		t.Fatalf("resolved invocation = %#v", invocation)
 	}
 	if countInteractionItems(snapshot.Items, harness.ItemCompleted) != 1 {
@@ -117,41 +160,38 @@ type recordingInteractionResponseHandler struct {
 type interactionResumeFixture struct {
 	runner  *harness.Runner
 	turnID  string
-	parent  string
+	rootID  string
 	handler *recordingInteractionResponseHandler
-	agent   *recordingInteractionAgent
+	model   *recordingInteractionModel
 }
 
 func newInteractionResumeFixture(t *testing.T) interactionResumeFixture {
 	t.Helper()
-	runtime := newFeatureInvocationRuntime(t)
+	runtime, err := kernel.New(kernel.Dependencies{Store: memory.NewStore()})
+	if err != nil {
+		t.Fatal(err)
+	}
 	store := harness.NewMemoryStore()
 	handler := &recordingInteractionResponseHandler{failures: 1}
-	agentFeature := &recordingInteractionAgent{loadingFeatureAgent: loadingFeatureAgent{runtime: runtime}}
-	runner, err := harness.NewRunner(harness.Dependencies{Runtime: runtime, Agent: agentFeature, Store: store, Clock: featureInvocationClock{}, Interactions: handler})
+	agentModel := &recordingInteractionModel{}
+	loop, err := agent.NewRunner(agent.Dependencies{Runtime: runtime, Model: agentModel})
 	if err != nil {
 		t.Fatal(err)
 	}
-	now := featureInvocationClock{}.Now()
-	hostThread := harness.HostRef{Kind: testThreadKind, ID: "interaction-resume-thread"}
-	hostTurn := harness.HostRef{Kind: testContextHostKind, ID: "interaction-resume-turn"}
-	sessionID, err := harness.SessionID(hostThread)
+	runner, err := harness.NewRunner(harness.Dependencies{Runtime: runtime, Agent: loop, Store: store, Interactions: handler})
 	if err != nil {
 		t.Fatal(err)
 	}
-	turnID, err := harness.TurnID(sessionID, hostTurn)
-	if err != nil {
-		t.Fatal(err)
+	started, err := runner.StartAgentTurn(t.Context(), testStartRequest())
+	root, ok := harness.TopLevelInvocation(started)
+	if err != nil || !ok || started.Turn.Status != harness.TurnRunning || agentModel.calls != 1 {
+		t.Fatalf("first native activation did not yield: %+v %v", started.Turn, err)
 	}
-	actor := kernel.ActorRef{TenantID: testTenant, ActorID: testActor}
-	thread := kernel.ThreadRef{Kind: testThreadKind, ID: hostThread.ID}
-	seedFeatureInvocationEnvelope(t, store, sessionID, turnID, hostThread, hostTurn, actor, now)
-	_, parentItemID := seedFeatureInvocationParent(t, runtime, store, turnID, actor, thread, now)
-	return interactionResumeFixture{runner: runner, turnID: turnID, parent: parentItemID, handler: handler, agent: agentFeature}
+	return interactionResumeFixture{runner: runner, turnID: started.Turn.ID, rootID: root.ID, handler: handler, model: agentModel}
 }
 func requestHandledInteraction(t *testing.T, fixture interactionResumeFixture) harness.Interaction {
 	t.Helper()
-	waiting, err := fixture.runner.RequestInteraction(t.Context(), fixture.turnID, harness.RequestInteraction{InvocationID: featureParentInvocationID(fixture.turnID), ParentItemID: fixture.parent, ApplicationRef: &harness.HostRef{Kind: "story", ID: "story_1"}, ArtifactRefs: []harness.HostRef{{Kind: "story_candidate_portfolio", ID: "portfolio_1"}}, Key: "handled-choice", Kind: harness.InteractionChoice, Schema: json.RawMessage(`{"type":"object"}`)})
+	waiting, err := fixture.runner.RequestInteraction(t.Context(), fixture.turnID, harness.RequestInteraction{InvocationID: fixture.rootID, ApplicationRef: &harness.HostRef{Kind: "story", ID: "story_1"}, ArtifactRefs: []harness.HostRef{{Kind: "story_candidate_portfolio", ID: "portfolio_1"}}, Key: "handled-choice", Kind: harness.InteractionChoice, Schema: json.RawMessage(`{"type":"object"}`)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -164,8 +204,8 @@ func assertHandlerFailureKeepsOwnerWaiting(t *testing.T, fixture interactionResu
 		t.Fatalf("first application handler error = %v", err)
 	}
 	paused, err := fixture.runner.Load(t.Context(), fixture.turnID)
-	if err != nil || paused.Turn.Status != harness.TurnWaitingInput || invocationByID(t, paused, featureParentInvocationID(fixture.turnID)).Status != harness.InvocationWaitingInput || interactionByKey(t, paused, "handled-choice").Status != harness.InteractionResolved || fixture.agent.resumeCalls != 0 {
-		t.Fatalf("proven no-effect failure failed to release claim safely: turn=%s invocation=%s calls=%d err=%v", paused.Turn.Status, invocationByID(t, paused, featureParentInvocationID(fixture.turnID)).Status, fixture.agent.resumeCalls, err)
+	if err != nil || paused.Turn.Status != harness.TurnWaitingInput || invocationByID(t, paused, fixture.rootID).Status != harness.InvocationWaitingInput || interactionByKey(t, paused, "handled-choice").Status != harness.InteractionResolved || fixture.model.calls != 1 {
+		t.Fatalf("proven no-effect failure advanced the Run: turn=%s calls=%d err=%v", paused.Turn.Status, fixture.model.calls, err)
 	}
 }
 func resolveHandledInteraction(t *testing.T, fixture interactionResumeFixture, interaction harness.Interaction, response json.RawMessage) harness.Snapshot {
@@ -178,8 +218,8 @@ func resolveHandledInteraction(t *testing.T, fixture interactionResumeFixture, i
 }
 func assertInteractionContinuationCalls(t *testing.T, fixture interactionResumeFixture, interaction harness.Interaction) {
 	t.Helper()
-	if fixture.handler.calls != 2 || fixture.agent.resumeCalls != 1 || fixture.handler.interactionID != interaction.ID {
-		t.Fatalf("interaction continuation calls: handler=%d resume=%d interaction=%q", fixture.handler.calls, fixture.agent.resumeCalls, fixture.handler.interactionID)
+	if fixture.handler.calls != 2 || fixture.model.calls != 2 || fixture.handler.interactionID != interaction.ID {
+		t.Fatalf("interaction continuation calls: handler=%d model=%d interaction=%q", fixture.handler.calls, fixture.model.calls, fixture.handler.interactionID)
 	}
 }
 func assertHandledInteractionReplayIsSideEffectFree(t *testing.T, fixture interactionResumeFixture, interaction harness.Interaction, response json.RawMessage) {
@@ -187,8 +227,8 @@ func assertHandledInteractionReplayIsSideEffectFree(t *testing.T, fixture intera
 	if _, err := fixture.runner.ResolveInteraction(t.Context(), fixture.turnID, interaction.ID, harness.ResolveInteractionRequest{Response: response}); err != nil {
 		t.Fatalf("replay handled interaction: %v", err)
 	}
-	if fixture.handler.calls != 2 || fixture.agent.resumeCalls != 1 {
-		t.Fatalf("resolved replay repeated side effects: handler=%d resume=%d", fixture.handler.calls, fixture.agent.resumeCalls)
+	if fixture.handler.calls != 2 || fixture.model.calls != 2 {
+		t.Fatalf("resolved replay repeated side effects: handler=%d model=%d", fixture.handler.calls, fixture.model.calls)
 	}
 }
 
@@ -217,12 +257,11 @@ func (handler *recordingInteractionResponseHandler) HandleInteractionResponse(_ 
 	return harness.InteractionResponseResult{}, nil
 }
 
-type recordingInteractionAgent struct {
-	loadingFeatureAgent
-	resumeCalls int
+type recordingInteractionModel struct {
+	calls int
 }
 
-func (feature *recordingInteractionAgent) Resume(ctx context.Context, runID string, expectedRevision uint64) (kernel.Snapshot, error) {
-	feature.resumeCalls++
-	return feature.loadingFeatureAgent.Resume(ctx, runID, expectedRevision)
+func (client *recordingInteractionModel) Generate(context.Context, model.Request) (model.Response, error) {
+	client.calls++
+	return model.Response{Content: "continue", Continue: true}, nil
 }

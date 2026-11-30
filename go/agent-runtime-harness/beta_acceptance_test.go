@@ -88,13 +88,8 @@ func TestContextV2BetaAcceptanceSurvivesApprovalCompactionAndRestart(t *testing.
 	}
 
 	manager := runtimecontext.NewManager(runtimecontext.Dependencies{})
-	compacted, err := manager.CompactToolResults(
-		initialCheckpoint.ScopeID,
-		initialCheckpoint.Generation,
-		secondModel.requests[0].Messages,
-		256,
-	)
-	if err != nil || len(compacted.Artifacts) != 1 || len(compacted.Messages) != len(secondModel.requests[0].Messages) {
+	compacted, err := manager.CompactToolPressure(initialCheckpoint, "beta-runtime-tail", secondModel.requests[0].Messages)
+	if err != nil || len(compacted.Artifacts) != 1 || len(runtimecontext.Materialize(compacted.Window)) != len(secondModel.requests[0].Messages) {
 		t.Fatalf("compact accepted Tool result = %#v, err=%v", compacted, err)
 	}
 	for _, artifact := range compacted.Artifacts {
@@ -102,12 +97,11 @@ func TestContextV2BetaAcceptanceSurvivesApprovalCompactionAndRestart(t *testing.
 			t.Fatalf("persist compacted Tool artifact fresh=%v err=%v", fresh, putErr)
 		}
 	}
-	advanced, err := manager.Capture(t.Context(), runtimecontext.CaptureRequest{
-		Previous: initialCheckpoint, StaticFingerprint: initialCheckpoint.StaticFingerprint,
-		RunID: "beta-runtime-tail", Messages: compacted.Messages, Artifacts: compacted.Artifacts,
+	advanced, err := manager.Rollover(t.Context(), runtimecontext.RolloverRequest{
+		Previous: initialCheckpoint, Window: compacted.Window, Artifacts: compacted.Artifacts, Reason: "tool_pressure",
 	})
-	if err != nil || advanced.ParentCheckpointID != initialCheckpoint.ID || advanced.Revision != initialCheckpoint.Revision+1 {
-		t.Fatalf("capture compacted runtime tail = %#v, err=%v previous=%#v messages=%#v", advanced, err, runtimecontext.Materialize(initialCheckpoint.Window), compacted.Messages)
+	if err != nil || advanced.ParentCheckpointID != initialCheckpoint.ID || advanced.Generation != initialCheckpoint.Generation+1 || advanced.Revision != 1 {
+		t.Fatalf("capture compacted runtime tail = %#v, err=%v previous=%#v messages=%#v", advanced, err, runtimecontext.Materialize(initialCheckpoint.Window), runtimecontext.Materialize(compacted.Window))
 	}
 	updatedTurn, err := harnessStore.CommitContextCheckpoint(t.Context(), harness.ContextCheckpointCommit{
 		TurnID: completed.Turn.ID, ExpectedTurnRevision: completed.Turn.Revision,

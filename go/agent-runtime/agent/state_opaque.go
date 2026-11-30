@@ -5,11 +5,12 @@ import (
 	"errors"
 
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/jsoncontract"
+	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel/statehistory"
 )
 
-// The v2 seal also preserves missing RawMessage values at required JSON
+// The current seal preserves missing RawMessage values at required JSON
 // positions. Model identity and receipts share the same lossless codec.
-const originalStateEvidenceVersion = "agent-state-opaque-v2"
+const originalStateEvidenceVersion = statehistory.AgentEvidenceVersion
 
 type originalStateEvidence = jsoncontract.OpaqueEvidence
 type originalStateRawField = jsoncontract.OpaqueField

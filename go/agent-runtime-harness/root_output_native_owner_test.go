@@ -11,6 +11,7 @@ import (
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/agent"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/memory"
+	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/model"
 )
 
 func rootOutputOwnedNativeFixture(t *testing.T) (*Runner, *MemoryStore, Turn, Invocation, kernel.ActorRef, kernel.ThreadRef) {
@@ -39,7 +40,7 @@ func rootOutputOwnedNativeFixture(t *testing.T) (*Runner, *MemoryStore, Turn, In
 	if _, _, err = store.CreateTurn(t.Context(), turn); err != nil {
 		t.Fatal(err)
 	}
-	root, err := newAgentInvocation(turnID, "native-owned", "answer", actor, thread, nil, nil, nil, nil, now)
+	root, err := newAgentInvocation(turnID, "native-owned", "answer", actor, thread, nil, nil, nil, now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -48,20 +49,28 @@ func rootOutputOwnedNativeFixture(t *testing.T) (*Runner, *MemoryStore, Turn, In
 	}
 	return &Runner{runtime: runtime, store: store, clock: systemClock{}}, store, turn, root, actor, thread
 }
+func startRootFixtureResult(t *testing.T, runner *Runner, req agent.StartRequest, content string) {
+	t.Helper()
+	native, err := agent.NewRunner(agent.Dependencies{Runtime: runner.runtime, Model: rootAuditModelFunc(func(context.Context, model.Request) (model.Response, error) {
+		return model.Response{Content: content}, nil
+	})})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := native.StartRun(t.Context(), req)
+	if err != nil || out.Run.Status != kernel.RunStatusCompleted || out.Result == nil {
+		t.Fatalf("seed foreign result: %v %+v", err, out.Run)
+	}
+}
+
 func TestRootOutputMissingFrozenIdentityFailsClosed(t *testing.T) {
 	runner := newAcceptedStartupGapRunner(t)
 	root, err := runner.store.GetInvocation(t.Context(), "hiv_startup_gap")
 	if err != nil {
 		t.Fatal(err)
 	}
-	run, err := runner.runtime.Create(t.Context(), kernel.CreateRequest{ID: root.ExecutionRefID, Kind: agent.RunKind, Actor: kernel.ActorRef{TenantID: "tenant", ActorID: "actor"}, Thread: kernel.ThreadRef{Kind: "conversation", ID: "thread_startup_gap"}, RequestID: "unverified-legacy", Goal: "unowned Run", State: json.RawMessage(`{}`)})
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, err = runner.runtime.Apply(t.Context(), run.Run.ID, run.Run.Revision, kernel.Mutation{Status: kernel.RunStatusCompleted, State: run.State, Result: &kernel.Result{ContentType: "text/plain", Content: json.RawMessage(`"unverified-result"`)}})
-	if err != nil {
-		t.Fatal(err)
-	}
+	startRootFixtureResult(t, runner, agent.StartRequest{ID: root.ExecutionRefID, Actor: kernel.ActorRef{TenantID: "tenant", ActorID: "actor"},
+		Thread: kernel.ThreadRef{Kind: "conversation", ID: "thread_startup_gap"}, RequestID: "unverified-legacy", Goal: "unowned Run"}, "unverified result")
 	if got, err := runner.Load(context.Background(), root.TurnID); !errors.Is(err, ErrConflict) || got.Output != nil {
 		t.Fatalf("missing original frozen root authority accepted physical result: %+v err=%v", got.Output, err)
 	}
@@ -69,14 +78,8 @@ func TestRootOutputMissingFrozenIdentityFailsClosed(t *testing.T) {
 
 func TestRootMatchingKindActorThreadButDifferentGoalFailsClosed(t *testing.T) {
 	runner, store, turn, root, actor, thread := rootOutputOwnedNativeFixture(t)
-	physical, err := runner.runtime.Create(t.Context(), kernel.CreateRequest{ID: root.ExecutionRefID, Kind: agent.RunKind, Actor: actor, Thread: thread, RequestID: "native-owned", Goal: "different task from frozen answer", State: json.RawMessage(`{}`)})
-	if err != nil {
-		t.Fatal(err)
-	}
-	done, err := runner.runtime.Apply(t.Context(), physical.Run.ID, physical.Run.Revision, kernel.Mutation{Status: kernel.RunStatusCompleted, State: physical.State, Result: &kernel.Result{ContentType: "text/plain", Content: json.RawMessage(`"OTHER-TASK-RESULT"`)}})
-	if err != nil || done.Result == nil {
-		t.Fatalf("setup=%+v err=%v", done, err)
-	}
+	startRootFixtureResult(t, runner, agent.StartRequest{ID: root.ExecutionRefID, Actor: actor, Thread: thread,
+		RequestID: "native-owned", Goal: "different task from frozen answer"}, "OTHER-TASK-RESULT")
 	refreshed, refreshErr := runner.Refresh(t.Context(), turn.ID)
 	afterTurn, readErr := store.GetTurn(t.Context(), turn.ID)
 	if readErr != nil {
@@ -89,13 +92,16 @@ func TestRootMatchingKindActorThreadButDifferentGoalFailsClosed(t *testing.T) {
 
 func TestRootOwnedResultFreeFailureStillProjectsAndFinalizes(t *testing.T) {
 	runner, store, turn, root, actor, thread := rootOutputOwnedNativeFixture(t)
-	physical, err := runner.runtime.Create(t.Context(), kernel.CreateRequest{ID: root.ExecutionRefID, Kind: agent.RunKind, Actor: actor, Thread: thread, RequestID: "native-owned", Goal: "answer", State: json.RawMessage(`{}`)})
+	native, err := agent.NewRunner(agent.Dependencies{Runtime: runner.runtime, Model: rootAuditModelFunc(func(context.Context, model.Request) (model.Response, error) {
+		return model.Response{Content: "over budget", Usage: &model.Usage{InputTokens: 7, OutputTokens: 4}}, nil
+	})})
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = runner.runtime.Apply(t.Context(), physical.Run.ID, physical.Run.Revision, kernel.Mutation{Status: kernel.RunStatusFailed, State: physical.State, ErrorCode: "owned.failure", ErrorDetail: "original execution failed"})
-	if err != nil {
-		t.Fatal(err)
+	runner.agent = native
+	physical, runErr := native.StartRun(t.Context(), agent.StartRequest{ID: root.ExecutionRefID, Actor: actor, Thread: thread, RequestID: "native-owned", Goal: "answer", Limits: agent.Limits{MaxTotalTokens: 10}})
+	if physical.Run.Status != kernel.RunStatusFailed || physical.Result != nil {
+		t.Fatalf("expected real result-free failure: %+v err=%v", physical.Run, runErr)
 	}
 	_, _, err = store.AppendItem(t.Context(), Item{ID: "original-host-output-start", TurnID: turn.ID, Kind: ItemAgentMessage, Status: ItemStarted, HostRef: &HostRef{Kind: "message", ID: "original-owner-message"}, Payload: json.RawMessage(`{"role":"assistant"}`), CreatedAt: turn.CreatedAt, UpdatedAt: turn.UpdatedAt})
 	if err != nil {
@@ -106,7 +112,7 @@ func TestRootOwnedResultFreeFailureStillProjectsAndFinalizes(t *testing.T) {
 		t.Fatalf("real result-free failure could not project: state=%s output=%+v err=%v", observed.Turn.Status, observed.Output, err)
 	}
 	persisted, err := store.GetInvocation(t.Context(), root.ID)
-	if err != nil || persisted.Status != InvocationFailed || persisted.ErrorCode != "owned.failure" {
+	if err != nil || persisted.Status != InvocationFailed || persisted.ErrorCode != physical.Run.ErrorCode {
 		t.Fatalf("real failure lost Invocation evidence: %+v err=%v", persisted, err)
 	}
 	for range // Regression: if all four identity fields match but the original
@@ -150,8 +156,15 @@ func TestResumeTurnRejectsWrongFrozenThreadOrGoalBeforeAgentDispatch(t *testing.
 	}{{name: "wrong_thread", wrongThread: true}, {name: "wrong_goal", wrongGoal: true}} {
 		t.Run(tc.name, func(t *testing.T) {
 			runner, store, turn, root, actor, thread := rootOutputOwnedNativeFixture(t)
-			agentFeature := &pr82UnexpectedNativeAgent{runtime: runner.runtime}
-			runner.agent = agentFeature
+			var physical int
+			native, err := agent.NewRunner(agent.Dependencies{Runtime: runner.runtime, Model: rootAuditModelFunc(func(context.Context, model.Request) (model.Response, error) {
+				physical++
+				return model.Response{Content: "should not dispatch"}, nil
+			})})
+			if err != nil {
+				t.Fatal(err)
+			}
+			runner.agent = native
 			if tc.wrongThread {
 				thread.ID = "other-thread"
 			}
@@ -159,13 +172,13 @@ func TestResumeTurnRejectsWrongFrozenThreadOrGoalBeforeAgentDispatch(t *testing.
 			if tc.wrongGoal {
 				goal = "different-physical-task"
 			}
-			_, err := runner.runtime.Create(t.Context(), kernel.CreateRequest{ID: root.ExecutionRefID, Kind: agent.RunKind, Actor: actor, Thread: thread, RequestID: "native-owned", Goal: goal, State: json.RawMessage(`{}`)})
+			_, err = runner.runtime.Create(t.Context(), kernel.CreateRequest{ID: root.ExecutionRefID, Kind: agent.RunKind, Actor: actor, Thread: thread, RequestID: "native-owned", Goal: goal, State: json.RawMessage(`{}`)})
 			if err != nil {
 				t.Fatal(err)
 			}
 			_, resumeErr := runner.ResumeTurn(t.Context(), turn.ID)
-			if !errors.Is(resumeErr, ErrConflict) || agentFeature.resumes != 0 {
-				t.Fatalf("foreign root reached Agent.Resume: calls=%d err=%v", agentFeature.resumes, resumeErr)
+			if !errors.Is(resumeErr, ErrConflict) || physical != 0 {
+				t.Fatalf("foreign root reached Agent.Resume: calls=%d err=%v", physical, resumeErr)
 			}
 			current, err := store.GetInvocation(t.Context(), root.ID)
 			if err != nil || current.Revision != root.Revision || current.Status != root.Status {
@@ -173,4 +186,10 @@ func TestResumeTurnRejectsWrongFrozenThreadOrGoalBeforeAgentDispatch(t *testing.
 			}
 		})
 	}
+}
+
+type rootAuditModelFunc func(context.Context, model.Request) (model.Response, error)
+
+func (f rootAuditModelFunc) Generate(ctx context.Context, req model.Request) (model.Response, error) {
+	return f(ctx, req)
 }

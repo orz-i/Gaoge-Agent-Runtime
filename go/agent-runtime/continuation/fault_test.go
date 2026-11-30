@@ -7,8 +7,6 @@ import (
 	"testing"
 	"time"
 
-	continuationadapter "github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/adapters/continuation"
-	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/agent"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/continuation"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/memory"
@@ -26,7 +24,7 @@ func TestProjectorRetryAfterEnqueueBeforeOutboxAckDoesNotDuplicateJob(t *testing
 	if err != nil {
 		t.Fatal(err)
 	}
-	run := createRun(t, runtime, "ack-crash", agent.RunKind)
+	run := createRun(t, runtime, "ack-crash", "fixture")
 	committed, err := runtime.Apply(t.Context(), run.Run.ID, run.Run.Revision, kernel.Mutation{
 		Status: kernel.RunStatusRunning, State: json.RawMessage(`{}`),
 		Events: []kernel.EventDraft{{Type: "agent.model_continued", Message: "activation_budget", Wakeup: true}},
@@ -43,7 +41,7 @@ func TestProjectorRetryAfterEnqueueBeforeOutboxAckDoesNotDuplicateJob(t *testing
 	scheduler, err := continuation.NewScheduler(continuation.SchedulerDependencies{
 		Outbox: outbox, Queue: delivery, Relations: relations, Runs: runtime,
 		Clock: clock, ProjectorID: "ack-crash-projector",
-	}, continuationadapter.Triggers()...)
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -72,7 +70,7 @@ func TestQueueClaimCrashBeforeAckRedeliversAfterLeaseExpiry(t *testing.T) {
 	t.Parallel()
 	clock := &mutableContinuationClock{value: time.Date(2026, 8, 8, 0, 0, 0, 0, time.UTC)}
 	delivery := queuecore.NewMemory(queuecore.Dependencies{Clock: clock})
-	payload := continuation.Payload{SchemaVersion: continuation.SchemaVersion, RunID: "lease-crash", ExpectedRevision: 2, Trigger: continuation.TriggerWaitResolved, SourceRunID: "lease-crash", SourceRevision: 2}
+	payload := continuation.Payload{SchemaVersion: continuation.SchemaVersion, RunID: "lease-crash", ExpectedRevision: 2, Trigger: continuation.TriggerRunReady, SourceRunID: "lease-crash", SourceRevision: 2}
 	encoded, err := json.Marshal(payload)
 	if err != nil {
 		t.Fatal(err)
@@ -122,7 +120,7 @@ func TestDispatcherDoesNotReplayDuplicateLogicalContinuationWithoutConsumptionPr
 	if err != nil {
 		t.Fatal(err)
 	}
-	payload := continuation.Payload{SchemaVersion: continuation.SchemaVersion, RunID: snapshot.Run.ID, ExpectedRevision: snapshot.Run.Revision, Trigger: continuation.TriggerSegmentYielded, SourceRunID: snapshot.Run.ID, SourceRevision: snapshot.Run.Revision}
+	payload := continuation.Payload{SchemaVersion: continuation.SchemaVersion, RunID: snapshot.Run.ID, ExpectedRevision: snapshot.Run.Revision, Trigger: continuation.TriggerRunReady, SourceRunID: snapshot.Run.ID, SourceRevision: snapshot.Run.Revision}
 	if err = dispatcher.Dispatch(t.Context(), payload); err != nil {
 		t.Fatal(err)
 	}

@@ -230,13 +230,12 @@ func TestMergeContextRuntimeMessagesAfterRolloverDoesNotDuplicateToolTranscript(
 		model.Message{Role: model.RoleAssistant, ToolCalls: []tools.Call{call}},
 		model.Message{Role: model.RoleTool, ToolCallID: call.ID, Content: model.TextParts(fullToolResult)},
 	)
-	compacted, err := manager.CompactToolResults(first.ScopeID, first.Generation, modelVisible, 256)
+	compacted, err := manager.CompactToolPressure(first, "run-tool", modelVisible)
 	if err != nil {
 		t.Fatal(err)
 	}
-	checkpoint, err := manager.Capture(t.Context(), runtimecontext.CaptureRequest{
-		Previous: first, StaticFingerprint: first.StaticFingerprint, RunID: "run-tool",
-		Messages: compacted.Messages, Artifacts: compacted.Artifacts,
+	checkpoint, err := manager.Rollover(t.Context(), runtimecontext.RolloverRequest{
+		Previous: first, Window: compacted.Window, Artifacts: compacted.Artifacts, Reason: "tool_pressure",
 	})
 	if err != nil {
 		t.Fatal(err)

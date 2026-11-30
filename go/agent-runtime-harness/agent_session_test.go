@@ -122,7 +122,7 @@ func TestAgentSessionMatchesExplicitCompositionAndAuthorizesOnlySelectedTools(t 
 					t.Fatal(e)
 				}
 				loop, e := agent.NewRunner(agent.Dependencies{Runtime: options.Runtime, Model: client, Catalog: registry, Executor: registry,
-					PrepareModelRequest: bounded.Prepare, RunMiddleware: []plugin.RunMiddleware{bounded}, ApprovalPolicies: []plugin.ApprovalPolicy{approval}})
+					BoundedContext: bounded, ApprovalPolicies: []plugin.ApprovalPolicy{approval}})
 				if e != nil {
 					t.Fatal(e)
 				}
@@ -184,13 +184,7 @@ func TestAgentSessionPairedSelectionRejectsConflictingToolAuthority(t *testing.T
 		t.Run(tc.name, func(t *testing.T) {
 			calls := 0
 			client := &agentSessionModel{}
-			store := harness.NewMemoryStore()
-			options := agentSessionOptions(t, memory.NewStore(), store, client)
-			bound, err := kernel.New(kernel.Dependencies{Store: memory.NewStore(), ManagedRecoveryHost: store})
-			if err != nil {
-				t.Fatal(err)
-			}
-			options.Runtime = bound
+			options := agentSessionOptions(t, memory.NewStore(), harness.NewMemoryStore(), client)
 			options.Inputs = struct{ agent.RunInputSource }{} // Any BindingID/queue access would panic.
 			options.LocalTools = []harness.SessionTool{{Registration: agentSessionTool("lookup", &calls), Policy: harness.ToolPolicySnapshot{
 				DefinitionVersion: "v1", ApprovalMode: "never", SideEffectLevel: "read",
@@ -231,11 +225,8 @@ func TestAgentSessionRejectsUncomposedOrUnselectedConfiguration(t *testing.T) {
 		{"unknown execution mode", func(o *harness.AgentSessionOptions) { o.LocalTools[0].Policy.ExecutionMode = "unknown" }},
 		{"foreign policy", func(o *harness.AgentSessionOptions) { o.LocalTools[0].Policy.Key = "foreign" }},
 		{"skills", func(o *harness.AgentSessionOptions) { o.Session.Config.Skills = []harness.SkillSnapshot{{ID: "skill"}} }},
-		{"shared budget and managed recovery", func(o *harness.AgentSessionOptions) {
-			o.Session.Config.SharedBudget = &budget.Limits{MaxLLMCalls: 1}
-			o.Context.ManagedRecovery = true
-		}},
-		{"delegation", func(o *harness.AgentSessionOptions) { o.Session.Config.DelegationPolicy.MaxDepth = 1 }},
+
+		{"invalid delegation depth", func(o *harness.AgentSessionOptions) { o.Session.Config.DelegationPolicy.MaxDepth = -1 }},
 		{"override reader", func(o *harness.AgentSessionOptions) {
 			o.LocalTools[0].Registration.Definition.Key = harness.ContextArtifactToolKey
 		}},
@@ -361,28 +352,41 @@ func TestAgentSessionArchiveReaderCompactsAndReadsExactEvidence(t *testing.T) {
 	}
 }
 
-func TestAgentSessionManagedRecoveryRequiresExplicitMatchingStores(t *testing.T) {
-	store := harness.NewMemoryStore()
-	options := agentSessionOptions(t, memory.NewStore(), store, &agentSessionModel{})
-	options.Context.ManagedRecovery = true
-	if _, err := harness.OpenAgentSession(options); !errors.Is(err, harness.ErrInvalidRequest) {
-		t.Fatalf("unbound managed Host accepted: %v", err)
-	}
-	runtime, err := kernel.New(kernel.Dependencies{Store: memory.NewStore(), ManagedRecoveryHost: store})
+func TestAgentSessionReopensNativeExecutionFromIndependentProductStore(t *testing.T) {
+	store, runs := harness.NewMemoryStore(), memory.NewStore()
+	client := &agentSessionModel{}
+	options := agentSessionOptions(t, runs, store, client)
+	session, err := harness.OpenAgentSession(options)
 	if err != nil {
 		t.Fatal(err)
 	}
-	options.Runtime = runtime
-	session, err := harness.OpenAgentSession(options)
+	done, err := session.Prompt(t.Context(), "first", "question")
+	if err != nil || done.Turn.Status != harness.TurnCompleted {
+		t.Fatalf("session execution failed: %v", err)
+	}
+	root, ok := harness.TopLevelInvocation(done)
+	if !ok {
+		t.Fatal("root missing")
+	}
+	native, err := runs.Load(t.Context(), root.ExecutionRefID)
 	if err != nil {
-		t.Fatalf("matched managed stores rejected: %v", err)
+		t.Fatal(err)
 	}
-	if done, startErr := session.Prompt(t.Context(), "managed-first", "question"); startErr != nil || done.Turn.Status != harness.TurnCompleted {
-		t.Fatalf("explicit managed composition failed: status=%s err=%v", done.Turn.Status, startErr)
+	view, err := agent.ViewState(native)
+	if err != nil || native.Run.Status != kernel.RunStatusCompleted || len(view.ModelInvocations) != 1 {
+		t.Fatalf("original execution missing: %+v %v", native.Run, err)
 	}
-	options.Store = harness.NewMemoryStore()
-	if _, err = harness.OpenAgentSession(options); !errors.Is(err, harness.ErrInvalidRequest) {
-		t.Fatalf("foreign managed Host accepted: %v", err)
+	effect, err := runs.LoadEffect(t.Context(), view.ModelInvocations[0].ID)
+	if err != nil || effect.RunID != native.Run.ID || effect.Phase != kernel.EffectConsumed {
+		t.Fatalf("original model receipt missing: %+v %v", effect, err)
+	}
+	options = agentSessionOptions(t, runs, store, client)
+	reopened, err := harness.OpenAgentSession(options)
+	if err != nil {
+		t.Fatalf("reopen failed: %v", err)
+	}
+	if terminal, err := reopened.Resume(t.Context(), "first"); err != nil || terminal.Turn.Status != harness.TurnCompleted || len(client.requests) != 1 {
+		t.Fatalf("terminal observation dispatched work: %v models=%d", err, len(client.requests))
 	}
 }
 
@@ -566,14 +570,14 @@ func TestAgentSessionResumeRejectsOriginalUnsupportedCompositionBeforeGeneration
 				if err != nil {
 					t.Fatal(err)
 				}
-				shared, err := harness.NewBudgetAuthority(harness.BudgetAuthorityDependencies{Store: store, Clock: clock})
+				shared, err := harness.NewBudgetAuthority(harness.BudgetAuthorityDependencies{Runtime: rt, Store: store, Clock: clock})
 				if err != nil {
 					t.Fatal(err)
 				}
 				loop, err := agent.NewRunner(agent.Dependencies{
 					Runtime: rt, Model: originalModel, Clock: clock, PrepareModelRequest: harness.MaterializeContextWindowRequest,
 					Catalog: registry, Executor: registry,
-					RunMiddleware: []plugin.RunMiddleware{mustBudgetAdapter(t, shared)}, ModelMiddleware: []plugin.ModelMiddleware{mustBudgetAdapter(t, shared)}, ToolMiddleware: []plugin.ToolMiddleware{mustBudgetAdapter(t, shared)},
+					BoundedBudget: mustBudgetAdapter(t, shared),
 				})
 				if err != nil {
 					t.Fatal(err)

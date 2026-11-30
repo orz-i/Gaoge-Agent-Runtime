@@ -3,8 +3,6 @@ package acp
 import (
 	"context"
 	"errors"
-	"os/exec"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -35,7 +33,7 @@ func TestPR151CancelBeforeOriginalCreateAck(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	runner, err := NewShadowRunner(ShadowDependencies{Runtime: rt, AttestationKey: []byte(strings.Repeat("K", 32)), Binding: Binding{TargetID: "remote", Revision: "r1", Cwd: "/workspace", Client: f}})
+	runner, err := NewShadowRunner(ShadowDependencies{Runtime: rt, AttestationKey: []byte(strings.Repeat("K", 32)), Binding: Binding{TargetID: "remote", Revision: "r1", Cwd: t.TempDir(), Client: f}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -49,7 +47,7 @@ func TestPR151CancelBeforeOriginalCreateAck(t *testing.T) {
 		done <- outcome{snap, e}
 	}()
 	original := <-store.created
-	before, err := runner.CancelRun(t.Context(), original.Run.ID, original.Run.Revision)
+	before, err := runner.CancelRemote(t.Context(), original.Run.ID, original.Run.Revision)
 	if !errors.Is(err, ErrOutcomeUnknown) {
 		t.Fatalf("expected cancellation pending before Session ID; got %+v %v", before.Run, err)
 	}
@@ -78,7 +76,7 @@ func TestPR151CallerCancelledBeforeCreateAck(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(t.Context())
-	runner, err := NewShadowRunner(ShadowDependencies{Runtime: rt, AttestationKey: []byte(strings.Repeat("K", 32)), Binding: Binding{TargetID: "remote", Revision: "r1", Cwd: "/workspace", Client: f}})
+	runner, err := NewShadowRunner(ShadowDependencies{Runtime: rt, AttestationKey: []byte(strings.Repeat("K", 32)), Binding: Binding{TargetID: "remote", Revision: "r1", Cwd: t.TempDir(), Client: f}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -124,11 +122,7 @@ func (c *independentRealACPClient) CancelSession(ctx context.Context, runID, ses
 }
 func (c *independentRealACPClient) AbandonRun(id string) { c.inner.AbandonRun(id) }
 func TestPR151RealStdioACPFirstSessionAfterCancel(t *testing.T) {
-	binary := filepath.Join(t.TempDir(), "sdkagent")
-	out, err := exec.CommandContext(t.Context(), "go", "build", "-o", binary, "./testdata/sdkagent").CombinedOutput()
-	if err != nil {
-		t.Fatalf("build peer: %v %s", err, out)
-	}
+	binary := buildACPTestPeer(t, "./testdata/sdkagent")
 	cwd := t.TempDir()
 	std, err := NewStdioClient(StdioConfig{Cwd: cwd, Command: stdio.Command{Executable: binary}})
 	if err != nil {
@@ -154,7 +148,7 @@ func TestPR151RealStdioACPFirstSessionAfterCancel(t *testing.T) {
 		done <- outcome{snap, e}
 	}()
 	original := <-store.created
-	before, err := runner.CancelRun(t.Context(), original.Run.ID, original.Run.Revision)
+	before, err := runner.CancelRemote(t.Context(), original.Run.ID, original.Run.Revision)
 	if !errors.Is(err, ErrOutcomeUnknown) {
 		t.Fatalf("no durable cancellation: %+v %v", before.Run, err)
 	}
@@ -175,13 +169,16 @@ type independentOpenAdmissionACKFence struct {
 	release   chan struct{}
 }
 
-func (s *independentOpenAdmissionACKFence) Apply(ctx context.Context, id string, rev uint64, m kernel.StoreMutation) (kernel.Snapshot, error) {
-	snap, err := s.Store.Apply(ctx, id, rev, m)
-	if err == nil && rev == 1 && len(m.Events) != 0 && m.Events[0].Type == "acp.remote_open_dispatch_admitted" {
-		s.committed <- snap
-		<-s.release
+func (s *independentOpenAdmissionACKFence) Commit(commitCtx context.Context, commitID string, commitRev uint64, commitMutation kernel.StoreMutation, commitAuth kernel.CommitAuthority) (kernel.Snapshot, bool, error) {
+	if commitAuth.Lease == nil && commitAuth.Control == nil {
+		snap, _, err := s.Store.Commit(commitCtx, commitID, commitRev, commitMutation, commitAuth)
+		if err == nil && commitRev == 1 && len(commitMutation.Events) != 0 && commitMutation.Events[0].Type == "acp.remote_open_dispatch_admitted" {
+			s.committed <- snap
+			<-s.release
+		}
+		return snap, false, err
 	}
-	return snap, err
+	return s.Store.Commit(commitCtx, commitID, commitRev, commitMutation, commitAuth)
 }
 
 func TestPR151ACPDelayedFirstDispatchClaimCannotOutliveCancel(t *testing.T) {
@@ -193,7 +190,7 @@ func TestPR151ACPDelayedFirstDispatchClaimCannotOutliveCancel(t *testing.T) {
 	}
 	runner, err := NewShadowRunner(ShadowDependencies{
 		Runtime: rt, AttestationKey: []byte(strings.Repeat("K", 32)),
-		Binding: Binding{TargetID: "remote", Revision: "r1", Cwd: "/workspace", Client: f},
+		Binding: Binding{TargetID: "remote", Revision: "r1", Cwd: t.TempDir(), Client: f},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -208,7 +205,7 @@ func TestPR151ACPDelayedFirstDispatchClaimCannotOutliveCancel(t *testing.T) {
 		done <- outcome{snap, startErr}
 	}()
 	admitted := <-store.committed
-	cancelled, cancelErr := runner.CancelRun(t.Context(), admitted.Run.ID, admitted.Run.Revision)
+	cancelled, cancelErr := runner.CancelRemote(t.Context(), admitted.Run.ID, admitted.Run.Revision)
 	if !errors.Is(cancelErr, ErrOutcomeUnknown) || cancelled.Run.Revision != admitted.Run.Revision+1 {
 		close(store.release)
 		t.Fatalf("original cancellation was not serialized after first-dispatch claim: %+v %v", cancelled.Run, cancelErr)

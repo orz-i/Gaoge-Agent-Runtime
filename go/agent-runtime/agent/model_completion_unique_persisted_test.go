@@ -23,11 +23,10 @@ func TestPersistedModelCompletionIdentitiesAreUnique(t *testing.T) {
 			t.Run(tc.name+map[bool]string{false: "_consumed", true: "_completed"}[completed], func(t *testing.T) {
 				now := time.Now().UTC()
 				first := ModelInvocation{ID: "first", RunID: "run", SourceRevision: 1, RequestHash: strings.Repeat("c", 64), CreatedAt: now, CompletedAt: &now, ConsumedAt: &now, Status: ModelInvocationConsumed,
-					Provider: "audit", BindingFingerprint: strings.Repeat("a", 64), ProviderResponseID: "physical", Response: model.Response{ResponseID: "physical", Content: "done"}}
+					Provider: "audit", BindingFingerprint: strings.Repeat("a", 64), ProviderResponseID: "physical"}
 				second := first
 				second.ID = "second"
 				second.Provider, second.BindingFingerprint, second.ProviderResponseID = tc.provider, tc.binding, tc.id
-				second.Response.ResponseID = tc.id
 				if completed {
 					second.Status = ModelInvocationCompleted
 					second.ConsumedAt = nil

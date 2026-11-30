@@ -2,6 +2,7 @@ package context
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/model"
@@ -97,8 +98,12 @@ func TestCheckpointRuntimeEntryIDsPreserveNumbers(t *testing.T) {
 		t.Helper()
 		messages := append(Materialize(base.Window), model.Message{Role: model.RoleAssistant, ToolCalls: []tools.Call{{
 			ID: "call", ToolKey: "lookup", Arguments: json.RawMessage(`{"n":` + number + `}`),
-		}}}, model.Message{Role: model.RoleTool, ToolCallID: "call", Content: model.TextParts("answer")})
-		next, err := manager.Capture(t.Context(), CaptureRequest{Previous: base, StaticFingerprint: base.StaticFingerprint, RunID: "run", Messages: messages})
+		}}}, model.Message{Role: model.RoleTool, ToolCallID: "call", Content: model.TextParts(strings.Repeat("answer", 200))})
+		candidate, err := manager.CompactToolPressure(base, "run", messages)
+		if err != nil {
+			t.Fatal(err)
+		}
+		next, err := manager.Rollover(t.Context(), RolloverRequest{Previous: base, Window: candidate.Window, Artifacts: candidate.Artifacts, Reason: "pressure"})
 		if err != nil || !ValidCheckpoint(next) {
 			t.Fatalf("capture failed for %s: %v", number, err)
 		}
@@ -170,12 +175,16 @@ func TestCheckpointLosslessEncodingRejectsAmbiguousRawJSON(t *testing.T) {
 	}
 }
 
-func TestLosslessArtifactEncodingIsReservedForLegacyIncompatibleJSON(t *testing.T) {
+func TestLosslessArtifactEncodingIsRequiredForAllStructuredJSON(t *testing.T) {
 	value := Artifact{
 		Kind: ArtifactCompaction, ScopeID: "scope", Generation: 1,
 		ContentJSON: json.RawMessage(`{"n":1}`), Encoding: ArtifactEncodingLosslessJSON,
 	}
+	if err := normalizeArtifactJSON(&value, false); err != nil {
+		t.Fatal("rejected canonical structured JSON", err)
+	}
+	value.Encoding = ""
 	if err := normalizeArtifactJSON(&value, false); err == nil {
-		t.Fatal("accepted a second encoding identity for legacy-compatible JSON")
+		t.Fatal("accepted retired structured encoding")
 	}
 }

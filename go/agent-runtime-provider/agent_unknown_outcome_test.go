@@ -20,8 +20,8 @@ func newProviderUnknownStore() (*memory.Store, *providerRetryClock) {
 }
 
 // Both the Store authority clock and the fresh owner's clock advance. Expiry is
-// not a receipt: the exact original intent, whole snapshot/budget, and physical
-// grant must survive without another HTTP request or Tool invocation.
+// not a receipt: the exact original intent, whole snapshot/budget, and pending
+// Effect must survive without another HTTP request or Tool invocation.
 func assertProviderUnknownNoReplay(t *testing.T, store *memory.Store, clock *providerRetryClock, deps agent.Dependencies, returned kernel.Snapshot, callErr error, effects func() int64) {
 	t.Helper()
 	if !errors.Is(callErr, agent.ErrModelOutcomeUnknown) || returned.Run.Status != kernel.RunStatusRunning {
@@ -36,16 +36,13 @@ func assertProviderUnknownNoReplay(t *testing.T, store *memory.Store, clock *pro
 		t.Fatalf("missing original intent: %v", err)
 	}
 	pending := view.ModelInvocations[len(view.ModelInvocations)-1]
-	// ViewState clones Response: empty ToolCalls, HostedToolCalls and Artifacts
-	// are allocated zero-length slices. Compare the complete canonical zero
-	// response, not a literal with nil slices; no response field is ignored.
-	if pending.Status != agent.ModelInvocationPending || pending.DispatchAttempt == 0 || pending.ID == "" || pending.RequestHash == "" || pending.BindingFingerprint == "" || pending.ProviderResponseID != "" || pending.Usage != nil || pending.RetryAfter != nil || !reflect.DeepEqual(pending.Response, model.CloneResponse(model.Response{})) {
+	if pending.Status != agent.ModelInvocationPending || pending.DispatchAttempt == 0 || pending.ID == "" || pending.RequestHash == "" || pending.BindingFingerprint == "" || pending.ProviderResponseID != "" || pending.RetryAfter != nil {
 		t.Fatalf("unknown has false receipt/retry/source: %+v", pending)
 	}
 	assertProviderPendingSource(t, before.Run.ID, pending)
-	grant, err := store.LookupChildExecution(t.Context(), before.Run.ID)
-	if err != nil {
-		t.Fatal(err)
+	effect, err := store.LoadEffect(t.Context(), pending.ID)
+	if err != nil || effect.RunID != before.Run.ID || effect.Phase != kernel.EffectPending || len(effect.Outcome) != 0 {
+		t.Fatalf("unknown has false original Effect outcome: %+v %v", effect, err)
 	}
 	count := effects()
 	clock.now = clock.now.Add(24 * time.Hour)
@@ -66,12 +63,12 @@ func assertProviderUnknownNoReplay(t *testing.T, store *memory.Store, clock *pro
 	if err != nil {
 		t.Fatal(err)
 	}
-	afterGrant, err := store.LookupChildExecution(t.Context(), before.Run.ID)
+	afterEffect, err := store.LoadEffect(t.Context(), pending.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(before, after) || !reflect.DeepEqual(grant, afterGrant) || effects() != count {
-		t.Fatalf("unknown recovery changed original source/budget/grant or replayed: before=%+v after=%+v grant=%+v afterGrant=%+v effects=%d/%d", before, after, grant, afterGrant, count, effects())
+	if !reflect.DeepEqual(before, after) || !reflect.DeepEqual(effect, afterEffect) || effects() != count {
+		t.Fatalf("unknown recovery changed original source/budget/Effect or replayed: before=%+v after=%+v effect=%+v afterEffect=%+v effects=%d/%d", before, after, effect, afterEffect, count, effects())
 	}
 }
 
@@ -85,27 +82,30 @@ type providerUnsentStore struct {
 	rejected agent.ModelInvocation
 }
 
-func (s *providerUnsentStore) ApplyExecution(ctx context.Context, l kernel.ExecutionLease, rev uint64, m kernel.StoreMutation) (kernel.Snapshot, error) {
-	for _, e := range m.Events {
-		if s.hits == 0 && m.Record.Run.ID == s.runID && e.Type == "agent.model_invocation.dispatch_intent" {
-			original, err := s.Load(ctx, s.runID)
-			if err != nil {
-				return kernel.Snapshot{}, err
+func (s *providerUnsentStore) Commit(commitCtx context.Context, commitID string, commitRev uint64, commitMutation kernel.StoreMutation, commitAuth kernel.CommitAuthority) (kernel.Snapshot, bool, error) {
+	if commitAuth.Lease != nil {
+		for _, e := range commitMutation.Events {
+			if s.hits == 0 && commitMutation.Record.Run.ID == s.runID && e.Type == "agent.model_invocation.dispatch_intent" {
+				original, err := s.Load(commitCtx, s.runID)
+				if err != nil {
+					return kernel.Snapshot{}, false, err
+				}
+				view, err := agent.ViewState(original)
+				if err != nil || len(view.ModelInvocations) != 1 {
+					return kernel.Snapshot{}, false, kernel.ErrInvalidInput
+				}
+				intent := view.ModelInvocations[0]
+				if original.Run.Revision != commitRev || intent.ID != e.Message || intent.RunID != s.runID || intent.Status != agent.ModelInvocationPending || intent.DispatchAttempt != 0 || intent.ExecutionAttempt != 0 {
+					return kernel.Snapshot{}, false, kernel.ErrInvalidInput
+				}
+				s.rejected = intent
+				s.hits++
+				return kernel.Snapshot{}, false, model.NewRetryableError(errors.New("fixture rejected dispatch CAS before commit"))
 			}
-			view, err := agent.ViewState(original)
-			if err != nil || len(view.ModelInvocations) != 1 {
-				return kernel.Snapshot{}, kernel.ErrInvalidInput
-			}
-			intent := view.ModelInvocations[0]
-			if original.Run.Revision != rev || intent.ID != e.Message || intent.RunID != s.runID || intent.Status != agent.ModelInvocationPending || intent.DispatchAttempt != 0 || intent.ExecutionAttempt != 1 {
-				return kernel.Snapshot{}, kernel.ErrInvalidInput
-			}
-			s.rejected = intent
-			s.hits++
-			return kernel.Snapshot{}, model.NewRetryableError(errors.New("fixture rejected dispatch CAS before commit"))
 		}
+		return s.Store.Commit(commitCtx, commitID, commitRev, commitMutation, commitAuth)
 	}
-	return s.Store.ApplyExecution(ctx, l, rev, m)
+	return s.Store.Commit(commitCtx, commitID, commitRev, commitMutation, commitAuth)
 }
 
 func assertProviderPendingSource(t *testing.T, runID string, pending agent.ModelInvocation) {

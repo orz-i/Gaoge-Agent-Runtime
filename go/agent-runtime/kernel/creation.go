@@ -22,6 +22,7 @@ var (
 // native identity key as Create. Status describes the decision, not a Run.
 type RunCreationDecision struct {
 	RunID              string
+	RetryOf            string `json:",omitempty"`
 	LogicalParentRunID string
 	OriginFingerprint  string
 	Status             RunStatus
@@ -40,13 +41,15 @@ func (c RunCreationDecision) Valid() bool {
 		return false
 	}
 	return c.RunID != "" && strings.TrimSpace(c.RunID) == c.RunID && utf8.ValidString(c.RunID) &&
+		validCreationRetry(c.RunID, c.RetryOf, c.LogicalParentRunID == "", &c.Budget) &&
 		(c.Status == RunStatusCancelled || c.Status == RunStatusFailed && c.Reason != "") &&
 		strings.TrimSpace(c.Reason) == c.Reason && utf8.ValidString(c.Reason) &&
 		(c.Budget == (budget.RunEnrollment{}) || (c.Budget.Valid(c.RunID) && c.Budget.Binding.ParentRunID == c.LogicalParentRunID))
 }
 
 func (c RunCreationDecision) MatchesSelection(q RunCreationDecision) bool {
-	return c.Valid() && q.Valid() && c.RunID == q.RunID && c.LogicalParentRunID == q.LogicalParentRunID && c.OriginFingerprint == q.OriginFingerprint && c.Budget == q.Budget
+	return c.Valid() && q.Valid() && c.RunID == q.RunID && c.RetryOf == q.RetryOf &&
+		c.LogicalParentRunID == q.LogicalParentRunID && c.OriginFingerprint == q.OriginFingerprint && c.Budget == q.Budget
 }
 
 func (c RunCreationDecision) Rejection() error {
@@ -70,7 +73,7 @@ func DecodeCreationDecision(runID, payload string) (RunCreationDecision, error) 
 }
 
 func (r *Runtime) DecideBeforeCreate(ctx context.Context, c RunCreationDecision) (RunCreationDecision, error) {
-	if r == nil || ctx == nil || r.execution != nil || r.physicalGrant != nil || !c.Valid() {
+	if r == nil || ctx == nil || r.execution != nil || !c.Valid() {
 		return RunCreationDecision{}, ErrInvalidInput
 	}
 	return r.store.DecideBeforeCreate(ctx, c)
@@ -83,35 +86,50 @@ func (r *Runtime) LoadCreationDecision(ctx context.Context, id string) (RunCreat
 	return r.store.LoadCreationDecision(ctx, id)
 }
 
-// ValidateCreationRetry must run within the native creation transaction.
-// Ledger membership alone is never evidence for a predecessor without a Run.
-func ValidateCreationRetry(ctx context.Context, e *budget.RunEnrollment,
+func validCreationRetry(runID, retryOf string, root bool, enrollment *budget.RunEnrollment) bool {
+	return (retryOf == "" || (root && retryOf != runID && strings.TrimSpace(retryOf) == retryOf && utf8.ValidString(retryOf))) &&
+		(enrollment == nil || enrollment.ScopeID == "" || enrollment.Retry.OriginalRunID == retryOf)
+}
+
+// ValidateCreationRetry checks the predecessor in the same transaction as Create
+// or DecideBeforeCreate. Only a terminal root Run or its negative creation
+// decision can authorize a selected Retry.
+func ValidateCreationRetry(ctx context.Context, runID, retryOf string, root bool, e *budget.RunEnrollment,
 	load func(context.Context, string) (Snapshot, error), decision func(context.Context, string) (RunCreationDecision, error),
 ) error {
-	if e == nil || e.Retry == (budget.RootRetryGrant{}) {
+	if !validCreationRetry(runID, retryOf, root, e) {
+		return ErrInvalidInput
+	}
+	if retryOf == "" {
 		return nil
 	}
-	prior := e.Retry.OriginalRunID
-	s, err := load(ctx, prior)
+	var enrollment budget.RunEnrollment
+	conflict := ErrConflict
+	if e != nil && e.ScopeID != "" {
+		enrollment, conflict = *e, budget.ErrLedgerConflict
+	}
+	s, err := load(ctx, retryOf)
 	if err == nil {
-		if s.Run.ID != prior || s.Run.BudgetScopeID != e.ScopeID || s.Run.LogicalParentRunID != "" ||
-			s.Run.ParentRunID != "" || !terminalStatus(s.Run.Status) || s.Run.Status == RunStatusCompleted {
-			return budget.ErrLedgerConflict
+		if s.Run.ID != retryOf || s.Run.Kind != "agent" || s.Run.BudgetScopeID != enrollment.ScopeID ||
+			RunParentID(s.Run) != "" || (s.Run.Status != RunStatusFailed && s.Run.Status != RunStatusCancelled) {
+			return conflict
 		}
 		return nil
 	}
 	if !errors.Is(err, ErrNotFound) {
 		return err
 	}
-	c, err := decision(ctx, prior)
+	c, err := decision(ctx, retryOf)
 	if err != nil {
-		return errors.Join(budget.ErrLedgerConflict, err)
+		return errors.Join(conflict, err)
 	}
 	p := c.Budget
-	if !c.Valid() || c.RunID != prior || p.ScopeID != e.ScopeID || p.Limits != e.Limits || p.Binding != e.Binding ||
-		(e.Retry.Attempt == 2 && p.Retry != (budget.RootRetryGrant{})) ||
-		(e.Retry.Attempt > 2 && (p.Retry.Attempt != e.Retry.Attempt-1 || p.Retry.InvocationID != e.Retry.InvocationID || !p.Retry.Active)) {
-		return budget.ErrLedgerConflict
+	retry := enrollment.Retry
+	if !c.Valid() || c.RunID != retryOf || c.LogicalParentRunID != "" || p.ScopeID != enrollment.ScopeID ||
+		p.Limits != enrollment.Limits || p.Binding != enrollment.Binding ||
+		(retry.Attempt == 2 && p.Retry != (budget.RootRetryGrant{})) ||
+		(retry.Attempt > 2 && (p.Retry.Attempt != retry.Attempt-1 || p.Retry.InvocationID != retry.InvocationID || !p.Retry.Active)) {
+		return conflict
 	}
 	return nil
 }

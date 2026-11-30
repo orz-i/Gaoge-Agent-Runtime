@@ -55,6 +55,7 @@ func TestInvalidAllowanceRejectedBeforePhysicalDispatchAndValidGrantStillWorks(t
 		increment agent.CallAllowance
 	}{
 		{"empty", agent.CallAllowance{}},
+		{"replacement-renewal", agent.CallAllowance{LLMCalls: 1, Renewal: &agent.AutoAllowancePolicy{ModelStep: 1, MaxModelRenewals: 1, MaxNoProgressWindow: 1}}},
 		{"negative-model", agent.CallAllowance{LLMCalls: -1}},
 		{"negative-tool", agent.CallAllowance{ToolCalls: -1}},
 		{"negative-model-with-positive-tool", agent.CallAllowance{LLMCalls: -1, ToolCalls: 2}},
@@ -70,7 +71,7 @@ func TestInvalidAllowanceRejectedBeforePhysicalDispatchAndValidGrantStillWorks(t
 			if err != nil {
 				t.Fatal(err)
 			}
-			if len(items) != len(paused.Items) || harness.PendingExecutionDispatch(items, paused.Invocations[0].ID) {
+			if len(items) != len(paused.Items) || hasRetiredAuthorityItem(items) {
 				t.Fatalf("malformed allowance persisted a dispatch grant: before=%d after=%d", len(paused.Items), len(items))
 			}
 			after, err := runtime.Load(t.Context(), original.Run.ID)
@@ -103,7 +104,7 @@ func TestInvalidAllowanceDoesNotBlockOperatorCancel(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if harness.PendingExecutionDispatch(items, paused.Invocations[0].ID) {
+	if hasRetiredAuthorityItem(items) {
 		t.Fatal("operator cancellation left a physical dispatch grant")
 	}
 }

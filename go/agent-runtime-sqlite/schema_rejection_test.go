@@ -11,7 +11,7 @@ import (
 	sqlite "github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-sqlite"
 )
 
-// Rejecting a current-version database with the wrong table shape must not
+// Rejecting a legacy database with the wrong table shape must not
 // mutate its header/journal mode while reporting ErrUnsupportedSchema.
 func TestIncompatibleV1SchemaRejectedWithoutChangingJournal(t *testing.T) {
 	path := filepath.Join(privateDir(t), "unrecognized.sqlite")
@@ -19,6 +19,7 @@ func TestIncompatibleV1SchemaRejectedWithoutChangingJournal(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer func(db *sql.DB) { _ = db.Close() }(raw)
 	if _, err = raw.Exec("CREATE TABLE runtime_runs (unexpected TEXT)"); err != nil {
 		t.Fatal(err)
 	}
@@ -42,7 +43,10 @@ func TestIncompatibleV1SchemaRejectedWithoutChangingJournal(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = sqlite.OpenExisting(t.Context(), path); !errors.Is(err, sqlite.ErrUnsupportedSchema) {
+	if opened, err := sqlite.OpenExisting(t.Context(), path); !errors.Is(err, sqlite.ErrUnsupportedSchema) {
+		if opened != nil {
+			_ = opened.Close()
+		}
 		t.Fatalf("incompatible v1 schema was not rejected: %v", err)
 	}
 	after, err := os.ReadFile(path)
@@ -84,6 +88,7 @@ func TestCompatibleV1SchemaMaySwitchBackToWAL(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer func(db *sql.DB) { _ = db.Close() }(raw)
 	var mode string
 	if err = raw.QueryRow("PRAGMA journal_mode=DELETE").Scan(&mode); err != nil {
 		t.Fatal(err)
@@ -146,6 +151,7 @@ func TestRejectUnexpectedV1SchemaObjectsBeforeWAL(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			defer func(db *sql.DB) { _ = db.Close() }(raw)
 			var mode string
 			if err = raw.QueryRow("PRAGMA journal_mode=DELETE").Scan(&mode); err != nil || mode != "delete" {
 				t.Fatalf("fixture journal mode=%q err=%v", mode, err)
@@ -154,8 +160,8 @@ func TestRejectUnexpectedV1SchemaObjectsBeforeWAL(t *testing.T) {
 				t.Fatal(err)
 			}
 			var version int
-			if err = raw.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 11 {
-				t.Fatalf("fixture user_version=%d err=%v", version, err)
+			if err = raw.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != expectedKernelSchemaVersion {
+				t.Fatalf("fixture user_version=%d, want %d: %v", version, expectedKernelSchemaVersion, err)
 			}
 			if err = raw.Close(); err != nil {
 				t.Fatal(err)

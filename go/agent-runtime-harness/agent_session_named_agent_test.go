@@ -11,6 +11,7 @@ import (
 	harness "github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-harness"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/agent"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/budget"
+	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/memory"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/model"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/runrelation"
@@ -267,6 +268,10 @@ func TestNamedAgentHostSelectionRejectsIncompleteOrConflictingAuthority(t *testi
 		{"missing model", func(o *harness.AgentSessionOptions) { o.NamedAgents[0].Model = "" }},
 		{"unknown Tool key", func(o *harness.AgentSessionOptions) { o.NamedAgents[0].ToolKeys = []string{"private.unknown"} }},
 		{"reserved Skill reader manually assigned", func(o *harness.AgentSessionOptions) { o.NamedAgents[0].ToolKeys = []string{harness.SkillReadToolKey} }},
+		{"root archive grant cannot be manually assigned", func(o *harness.AgentSessionOptions) {
+			o.Context.ReadArtifacts = true
+			o.NamedAgents[0].ToolKeys = []string{harness.ContextArtifactToolKey}
+		}},
 		{"duplicate selected member", func(o *harness.AgentSessionOptions) { o.NamedAgents = append(o.NamedAgents, o.NamedAgents[0]) }},
 		{"different model output ceiling", func(o *harness.AgentSessionOptions) { o.NamedAgents[0].MaxModelOutputTokens = -1 }},
 		{"bad Skill content hash", func(o *harness.AgentSessionOptions) { o.NamedAgents[0].Skills[0].ContentHash = "forged" }},
@@ -275,7 +280,7 @@ func TestNamedAgentHostSelectionRejectsIncompleteOrConflictingAuthority(t *testi
 		}},
 		{"conflicting Host policy", func(o *harness.AgentSessionOptions) { o.DelegationPolicy = hostSelectedAgentPolicy{MemberID: "worker"} }},
 		{"missing relation index", func(o *harness.AgentSessionOptions) { o.Relations = nil }},
-		{"missing delegation depth", func(o *harness.AgentSessionOptions) { o.Session.Config.DelegationPolicy.MaxDepth = 0 }},
+		{"invalid delegation depth", func(o *harness.AgentSessionOptions) { o.Session.Config.DelegationPolicy.MaxDepth = -1 }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			client := &agentSessionModel{}
@@ -387,6 +392,27 @@ func TestNamedAgentPrivateWriteRequiresExactChildApprovalAndOriginalHost(t *test
 	_, _ = reopened.Refresh(t.Context(), "child-write")
 	if writeCalls != 1 || childModelCalls != 2 || rootModelCalls != 1 {
 		t.Fatalf("read-only recovery reissued child effect: writes=%d child-model=%d root-model=%d", writeCalls, childModelCalls, rootModelCalls)
+	}
+
+	waiting, err := owner.Prompt(t.Context(), "child-cancel", "Request a second write")
+	if err != nil || len(waiting.Subtasks) != 1 || waiting.Subtasks[0].Approval == nil {
+		t.Fatalf("second child approval missing: %+v %v", waiting.Subtasks, err)
+	}
+	root, ok := harness.TopLevelInvocation(waiting)
+	if !ok {
+		t.Fatal("parent Run missing")
+	}
+	parent, err := options.Runtime.Load(t.Context(), root.ExecutionRefID)
+	if err != nil || parent.Run.Frontier == "" {
+		t.Fatalf("pending delegation Effect missing: %+v %v", parent.Run, err)
+	}
+	stopped, err := owner.Cancel(t.Context(), "child-cancel", "stop before the approved write")
+	if err != nil || stopped.Turn.Status != harness.TurnCancelled || len(stopped.Subtasks) != 1 || stopped.Subtasks[0].Status != "cancelled" {
+		t.Fatalf("parent and child did not converge: %+v %+v %v", stopped.Turn, stopped.Subtasks, err)
+	}
+	effect, err := options.Runtime.LoadEffect(t.Context(), parent.Run.Frontier)
+	if err != nil || effect.Phase != kernel.EffectConsumed || writeCalls != 1 || childModelCalls != 3 || rootModelCalls != 2 {
+		t.Fatalf("cancellation lost the original delegation or dispatched more work: %+v %v writes=%d child=%d root=%d", effect, err, writeCalls, childModelCalls, rootModelCalls)
 	}
 }
 

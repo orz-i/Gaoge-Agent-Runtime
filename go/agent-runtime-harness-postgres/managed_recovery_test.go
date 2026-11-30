@@ -6,23 +6,7 @@ import (
 
 	harness "github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-harness"
 	harnesspostgres "github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-harness-postgres"
-	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
 )
-
-func TestManagedHostSQLRejectsUnissuedProofs(t *testing.T) {
-	s := newStore(t)
-	a, err := s.ManagedRecoveryAuthority(t.Context())
-	if err != nil || !a.Valid() {
-		t.Fatal(a, err)
-	}
-	if err = s.VerifyManagedOriginalDispatch(t.Context(), kernel.ManagedHostBinding{}); !errors.Is(err, harness.ErrConflict) {
-		t.Fatalf("unissued parked proof: %v", err)
-	}
-	after, err := s.ManagedRecoveryAuthority(t.Context())
-	if err != nil || a != after {
-		t.Fatal("rejected proof mutated authority")
-	}
-}
 
 func TestManagedLegacyReservationCutoverRejectsOldWireWithoutDeletion(t *testing.T) {
 	_, db := newStoreWithDB(t)

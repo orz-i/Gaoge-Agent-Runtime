@@ -3,6 +3,7 @@ package harness_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"sync"
 	"testing"
@@ -14,7 +15,6 @@ import (
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/memory"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/model"
-	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/plugin"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/runrelation"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/tools"
 )
@@ -30,7 +30,7 @@ func TestDelegationChildRunExhaustionBecomesRecoverableModelGuidance(t *testing.
 		t.Fatal(err)
 	}
 	shared, err := harness.NewBudgetAuthority(harness.BudgetAuthorityDependencies{
-		Store: store, Relations: relations, Clock: fixedClock{},
+		Runtime: runtime, Store: store, Relations: relations, Clock: fixedClock{},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -48,15 +48,13 @@ func TestDelegationChildRunExhaustionBecomesRecoverableModelGuidance(t *testing.
 	client := &childRunLimitModel{t: t}
 	direct, err := agent.NewRunner(agent.Dependencies{
 		Runtime: runtime, Model: client, Catalog: registry, Executor: registry,
-		RunMiddleware:   []plugin.RunMiddleware{bounded},
-		ModelMiddleware: []plugin.ModelMiddleware{bounded},
-		ToolMiddleware:  []plugin.ToolMiddleware{bounded},
-		Limits:          agent.Limits{MaxLLMCalls: 6, MaxToolCalls: 4},
+		BoundedBudget: bounded,
+		Limits:        agent.Limits{MaxLLMCalls: 6, MaxToolCalls: 4},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	handoffs, err := handoff.New(direct)
+	handoffs, err := handoff.New(handoff.Config{Local: direct})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -85,12 +83,27 @@ func TestDelegationChildRunExhaustionBecomesRecoverableModelGuidance(t *testing.
 		t.Fatalf("budget=%#v", snapshot.Budget)
 	}
 	children, err := relations.ListChildren(t.Context(), snapshotExecutionRef(t, snapshot))
-	if err != nil || len(children) != 1 {
-		t.Fatalf("relations=%#v err=%v", children, err)
+	if err != nil || len(children) != 2 {
+		t.Fatalf("original selections missing: %+v %v", children, err)
 	}
-	delegations := itemsOfKind(snapshot.Items, harness.ItemDelegation)
-	if len(delegations) != 2 {
-		t.Fatalf("exhausted delegation left topology facts: %#v", delegations)
+	created, denied := 0, 0
+	for _, child := range children {
+		original, e := runtime.Load(t.Context(), child.ChildRunID)
+		if e == nil && original.Run.Status == kernel.RunStatusCompleted {
+			created++
+			continue
+		}
+		if !errors.Is(e, kernel.ErrNotFound) {
+			t.Fatalf("denied child ran: %+v %v", original.Run, e)
+		}
+		decision, e := runtime.LoadCreationDecision(t.Context(), child.ChildRunID)
+		if e != nil || decision.Status != kernel.RunStatusFailed {
+			t.Fatalf("denial has no native decision: %+v %v", decision, e)
+		}
+		denied++
+	}
+	if created != 1 || denied != 1 {
+		t.Fatalf("budget allowed %d children and denied %d", created, denied)
 	}
 	client.assertRecovered(t)
 }

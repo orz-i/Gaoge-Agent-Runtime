@@ -33,6 +33,7 @@ type measurements struct {
 	ReplayBytes               int    `json:"replayTextBytes"`
 	StateWrites               int    `json:"aggregateStateWrites"`
 	SubmittedStateBytes       int64  `json:"aggregateStateBytesSubmitted"`
+	StoredStateBytes          int64  `json:"physicalStatePayloadBytesSubmitted"`
 	MaxStateBytes             int    `json:"maxAggregateStateBytes"`
 	FinalStateBytes           int    `json:"finalAggregateStateBytes"`
 	SampledHeapAllocBytes     uint64 `json:"sampledProcessHeapAllocBytes"`
@@ -59,6 +60,7 @@ type measuredStore struct {
 	completed  int
 	faultAfter int
 	faulted    bool
+	blockRead  bool
 }
 
 func (store *measuredStore) observe(snapshot kernel.Snapshot) {
@@ -82,25 +84,36 @@ func (store *measuredStore) Create(ctx context.Context, record kernel.Record, ev
 	return result, err
 }
 
-// The native Runner uses this fenced port, not the unfenced Store.Apply port.
-func (store *measuredStore) ApplyExecution(ctx context.Context, lease kernel.ExecutionLease, revision uint64, mutation kernel.StoreMutation) (kernel.Snapshot, error) {
-	result, err := store.Store.ApplyExecution(ctx, lease, revision, mutation)
-	if err != nil {
-		return result, err
+func (store *measuredStore) Load(ctx context.Context, id string) (kernel.Snapshot, error) {
+	store.mu.Lock()
+	blocked := store.blockRead
+	store.blockRead = false
+	store.mu.Unlock()
+	if blocked {
+		return kernel.Snapshot{}, errCommittedReceiptACKLost
+	}
+	return store.Store.Load(ctx, id)
+}
+
+func (store *measuredStore) Commit(commitCtx context.Context, commitID string, commitRev uint64, commitMutation kernel.StoreMutation, commitAuth kernel.CommitAuthority) (kernel.Snapshot, bool, error) {
+	result, replay, err := store.Store.Commit(commitCtx, commitID, commitRev, commitMutation, commitAuth)
+	if err != nil || replay {
+		return result, replay, err
 	}
 	store.mu.Lock()
 	defer store.mu.Unlock()
 	store.observe(result)
-	for _, event := range mutation.Events {
+	for _, event := range commitMutation.Events {
 		if event.Type == "tool.completed" {
 			store.completed++
 			if store.completed == store.faultAfter && !store.faulted {
 				store.faulted = true
-				return kernel.Snapshot{}, errCommittedReceiptACKLost
+				store.blockRead = true
+				return kernel.Snapshot{}, false, errCommittedReceiptACKLost
 			}
 		}
 	}
-	return result, nil
+	return result, false, nil
 }
 
 func main() {
@@ -202,6 +215,10 @@ func measure(ctx context.Context, config settings) (measurements, error) {
 		result.FirstModelAfterResumeUS = probe.first.Sub(resumeStart).Microseconds()
 	}
 	result.FinalStateBytes = len(completed.State)
+	result.StoredStateBytes, err = store.StateWriteBytes(completed.Run.ID)
+	if err != nil {
+		return result, err
+	}
 	result.ModelCalls = view.Budget.Usage.LLMCalls
 	result.CommittedCallsNotReplayed = len(executions) == config.steps
 	for step, count := range executions {

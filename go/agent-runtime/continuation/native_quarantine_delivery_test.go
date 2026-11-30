@@ -6,7 +6,6 @@ import (
 	"testing"
 	"time"
 
-	continuationadapter "github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/adapters/continuation"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/agent"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/continuation"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
@@ -20,7 +19,7 @@ import (
 // After an exact trusted repair, redelivery acquires a fresh Store epoch.
 func TestNativeQuarantineBlocksContinuationUntilVerifiedRepair(t *testing.T) {
 	base := memory.NewStore()
-	store := &claimantAfterCreateStore{Store: base, ExecutionStore: base}
+	store := &claimantAfterCreateStore{Store: base}
 	rt, err := kernel.New(kernel.Dependencies{Store: store})
 	if err != nil {
 		t.Fatal(err)
@@ -57,7 +56,7 @@ func TestNativeQuarantineBlocksContinuationUntilVerifiedRepair(t *testing.T) {
 	delivery := queuecore.NewMemory(queuecore.Dependencies{})
 	scheduler, err := continuation.NewScheduler(continuation.SchedulerDependencies{
 		Outbox: base, Queue: delivery, Runs: rt, Relations: relations,
-	}, continuationadapter.Triggers()...)
+	})
 	if err != nil {
 		t.Fatal(err)
 	}

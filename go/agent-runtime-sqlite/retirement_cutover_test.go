@@ -3,71 +3,149 @@ package sqlite
 import (
 	"database/sql"
 	"errors"
+	"fmt"
+	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 
-	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
+	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-sqlite/profile/testprofile"
 )
 
-func TestRetirementCutoverRejectsUnfinishedHistory(t *testing.T) {
-	for _, upgrade := range []bool{false, true} {
-		t.Run(map[bool]string{false: "reopen", true: "v10-upgrade"}[upgrade], func(t *testing.T) {
-			ctx := t.Context()
-			path := ownedPrivatePath(t, "unfinished.sqlite")
-			s, e := CreateNew(ctx, path)
+func TestLegacyEffectProfilesRefusedWithoutWrites(t *testing.T) {
+	for version := 1; version < schemaVersion; version++ {
+		t.Run(fmt.Sprint(version), func(t *testing.T) {
+			path := filepath.Join(testprofile.Dir(t), "legacy.sqlite")
+			raw, e := sql.Open("sqlite", "file:"+filepath.ToSlash(path))
 			if e != nil {
 				t.Fatal(e)
 			}
-			rt, e := kernel.New(kernel.Dependencies{Store: s})
+			if _, e = raw.Exec(`CREATE TABLE runtime_child_effect_grants(grant_id TEXT, parent_run_id TEXT, child_run_id TEXT, settled_revision INTEGER, payload_json TEXT);
+    INSERT INTO runtime_child_effect_grants VALUES('original','parent','child',1,'{"unknown":"retained"}');
+    CREATE TABLE runtime_owned_retirements(grant_id TEXT,phase TEXT,payload_json TEXT);
+    INSERT INTO runtime_owned_retirements VALUES('original','RETIRED','{"receipt":"original"}');
+    CREATE TABLE runtime_grant_identities(grant_id TEXT,run_id TEXT);
+    INSERT INTO runtime_grant_identities VALUES('original','child');` + fmt.Sprintf("PRAGMA user_version=%d", version)); e != nil {
+				t.Fatal(e)
+			}
+			if e = raw.Close(); e != nil {
+				t.Fatal(e)
+			}
+			if e = os.Chmod(path, 0600); e != nil {
+				t.Fatal(e)
+			}
+			before, e := os.ReadFile(path)
 			if e != nil {
 				t.Fatal(e)
 			}
-			v, e := rt.Create(ctx, kernel.CreateRequest{ID: "root", Kind: "agent", Actor: kernel.ActorRef{TenantID: "tenant", ActorID: "actor"}, Thread: kernel.ThreadRef{Kind: "conversation", ID: "thread"}, Goal: "original", State: []byte("{}"), ExecutionRequired: true})
-			if e != nil {
-				t.Fatal(e)
-			}
-			_, e = s.db.Exec("INSERT INTO runtime_owned_retirements(grant_id,run_id,settled_revision,version,phase,payload_json) VALUES(?,?,?,?,?,?)", "old", v.Run.ID, v.Run.Revision, 1, "RETIRED", "{}")
-			if e != nil {
-				t.Fatal(e)
-			}
-			if upgrade {
-				if _, e = s.db.Exec("DROP TABLE agent_harness_budgets; DROP TABLE runtime_run_identities"); e != nil {
-					t.Fatal(e)
-				}
-				if _, e = s.db.Exec("PRAGMA user_version=10"); e != nil {
-					t.Fatal(e)
-				}
-			}
-			if e = s.Close(); e != nil {
-				t.Fatal(e)
-			}
-			if upgrade {
-				e = MigrateV10ToV11(ctx, path)
-			} else {
-				var opened *Store
-				opened, e = OpenExisting(ctx, path)
+			if opened, e := OpenExisting(t.Context(), path); !errors.Is(e, ErrUnsupportedSchema) {
 				if opened != nil {
 					_ = opened.Close()
 				}
+				t.Fatalf("old profile admitted: %v", e)
 			}
-			if !errors.Is(e, ErrUnsupportedSchema) || !strings.Contains(e.Error(), "unfinished original retirements") {
-				t.Fatalf("legacy pending history was admitted: %v", e)
+			after, e := os.ReadFile(path)
+			if e != nil || string(before) != string(after) {
+				t.Fatalf("old bytes changed: %v", e)
 			}
-			raw, e := sql.Open("sqlite", "file:"+filepath.ToSlash(path)+"?mode=ro")
-			if e != nil {
-				t.Fatal(e)
-			}
-			defer func() { _ = raw.Close() }()
-			var phase, payload string
-			if e = raw.QueryRow("SELECT phase,payload_json FROM runtime_owned_retirements WHERE grant_id='old'").Scan(&phase, &payload); e != nil || phase != "RETIRED" || payload != "{}" {
-				t.Fatalf("legacy row was altered: %v %s %s", e, phase, payload)
-			}
-			var version int
-			if e = raw.QueryRow("PRAGMA user_version").Scan(&version); e != nil || version != map[bool]int{true: 10, false: 11}[upgrade] {
-				t.Fatalf("schema was changed: %v %d", e, version)
-			}
-
 		})
+	}
+}
+
+func TestEarlyOperationEvidenceProfileRefusedWithoutWrites(t *testing.T) {
+	for _, version := range []int{16, 17} {
+		t.Run(fmt.Sprint(version), func(t *testing.T) {
+			verifyEarlyOperationEvidenceProfile(t, version)
+		})
+	}
+}
+
+func verifyEarlyOperationEvidenceProfile(t *testing.T, version int) {
+	t.Helper()
+	path := filepath.Join(testprofile.Dir(t), "early-operation-evidence.sqlite")
+	raw, err := sql.Open("sqlite", "file:"+filepath.ToSlash(path)+"?_pragma=foreign_keys(1)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = raw.Close() })
+	for _, ddl := range schemaDDL {
+		if _, err := raw.Exec(ddl); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := raw.Exec(fmt.Sprintf("PRAGMA user_version=%d;", version) + `
+		INSERT INTO runtime_runs(run_id,scope_id,kind,status,revision,run_json,state_json)
+		VALUES('root','scope','agent','running',1,'{}','{}');
+		INSERT INTO runtime_effects(effect_id,run_id,kind,phase,input_json,outcome_json)
+		VALUES('tool:root:call','root','tool','recorded','{"Call":{"ID":"call"}}','{"Result":{"Output":"original"}}');`); err != nil {
+		t.Fatal(err)
+	}
+	if err := raw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, 0600); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	opened, err := OpenExisting(t.Context(), path)
+	if !errors.Is(err, ErrUnsupportedSchema) {
+		if opened != nil {
+			_ = opened.Close()
+		}
+		t.Fatalf("early operation evidence was accepted: %v", err)
+	}
+	after, err := os.ReadFile(path)
+	if err != nil || string(before) != string(after) {
+		t.Fatalf("old profile bytes changed: %v", err)
+	}
+	for _, suffix := range []string{"-wal", "-shm"} {
+		if _, err := os.Stat(path + suffix); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("rejected profile changed its journal: %s, %v", suffix, err)
+		}
+	}
+}
+
+func TestRetiredManagedTerminalWireRefusedWithoutWrites(t *testing.T) {
+	for _, payload := range []string{`{"Terminal":null}`, `{"Terminal":{"Run":{"ID":"original"}}}`} {
+		path := filepath.Join(testprofile.Dir(t), "retired-managed.sqlite")
+		s, err := CreateNew(t.Context(), path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = s.Close(); err != nil {
+			t.Fatal(err)
+		}
+		raw, err := sql.Open("sqlite", "file:"+filepath.ToSlash(path))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = raw.Exec(`CREATE TABLE runtime_managed_history(
+			suspension_id TEXT PRIMARY KEY, recovery_id TEXT, run_id TEXT, revision INTEGER, payload_json TEXT
+		)`); err != nil {
+			t.Fatal(err)
+		}
+		if _, err = raw.Exec("INSERT INTO runtime_managed_history(suspension_id,recovery_id,run_id,revision,payload_json) VALUES(?,?,?,?,?)", "old", "old-recovery", "old-run", 1, []byte(payload)); err != nil {
+			t.Fatal(err)
+		}
+		if err = raw.Close(); err != nil {
+			t.Fatal(err)
+		}
+		before, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		opened, err := OpenExisting(t.Context(), path)
+		if !errors.Is(err, ErrUnsupportedSchema) {
+			if opened != nil {
+				_ = opened.Close()
+			}
+			t.Fatalf("retired terminal wire accepted: %v", err)
+		}
+		after, err := os.ReadFile(path)
+		if err != nil || string(before) != string(after) {
+			t.Fatalf("rejected profile changed: %v", err)
+		}
 	}
 }

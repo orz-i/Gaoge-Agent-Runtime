@@ -17,209 +17,57 @@ runtime, err := kernel.New(kernel.Dependencies{Store: store})
 Production hosts normally pair Core with the PostgreSQL Store and either the
 Redis or memory generation stream adapter.
 
-## Optional Agent Run execution lease (original Stage 2B)
+**Agent state wire hard cut:** original state evidence v3 removes the duplicate
+`ModelInvocation.Usage` field (use `Response.Usage`) and omits empty consumed
+requests. The original response and transcript are retained. Existing v2 state
+is not rehashed or resumed by the v3 decoder; drain it using the previous
+writer. SQL schema migration does not convert Agent state.
 
-**Tool retry/disposition contract:** Even an explicit
-`tools.NewRetryableExecutionError` requires a trusted, original-Call-ID
-`rejected` no-effect receipt before another physical Tool call.
-Use `tools.RetryableNoEffectResult(callID, err)` only when the Handler
-proves it did not send a remote effect. A normal Tool result must have
-`read`, `committed` or `pending` disposition; an error-free `rejected`
-is invalid. A previously dispatched shared budget reservation may
-still decline a same-ID retry. Unknown physical outcomes require
-authoritative read-only reconciliation rather than a second send.
+## Native execution
 
-**Tool durability in every execution mode:** An external Tool effect now
-commits its exact original Call ID as an Agent dispatch intent **before**
-the Handler runs, even when `RunExecution` is not configured. Missing or
-unverified receipts block automatic replay and require a trusted read-only
-`ToolOutcomeVerifier`. Correctable errors from a Handler after dispatch
-are not automatically no-effect proof; they require an exact-ID rejected
-no-effect receipt via `tools.RecoverableNoEffectResult`. Shared Tool budgets
-also fence already-dispatched Held reservations. This does **not**
-certify concurrent multiworker use of the unleased path. See
-[ADR 0013](../../docs/adr/0013-uniform-tool-effect-intent-and-receipts.md)
-and the beta.24 breaking-change ledger.
+The Agent leases one Run while computing. `agent.Dependencies.RunExecution`
+lets a Host supply a stable owner ID and duration. The default Runner assigns
+an internal owner. Root and local child Agents use the same loop. Run
+revision, immutable parent identity and budget scope constrain admission.
 
-**Stage 2 governance:** The [final Stage 2 exit audit](../../docs/audits/2026-10-16-stage2-final-exit-audit.md) closes the previously demonstrated 2A/2B/2C experimental engineering increments, **not** ADR 0008's full production acceptance. A [subsequent hard-gate correction](../../docs/audits/2026-10-16-stage2-hard-gates-followup.md) adds Run Store quarantine and exact internal repair, self-wakeup source binding and partial Direct/Worker concurrency proof. A [subsequent terminal-DLQ handoff test](../../docs/audits/2026-10-16-stage2-terminal-dlq-handoff.md) now verifies protected Queue expiry and PG-quarantine-before-Redis-Nack ordering. Actual product host authorization/Provider identity, migration of old unprotected Jobs and full Direct/Pump/Hosted eligibility are **still not certified**. Do not treat this opt-in API as unattended production multi-worker certification.
+Model, Summary and Tool dispatch commit an original Effect before calling the
+external port. The Effect keeps the exact admitted input, its original result
+and the pending, recorded or consumed phase. Run state, usage, journal and
+wakeups advance in the same Store transaction. Host Session and Turn
+projections follow that commit.
 
-`agent.Dependencies.RunExecution` optionally configures the Root execution
-owner and lease duration. When unset, the Runner creates a unique internal
-owner and a checked lease duration covering the configured call window.
-Both configurations require Execution, ChildExecution and OwnedPhysicalExecution
-Store capabilities. Root middleware and the full synchronous Next lifetime are
-covered by one durable physical scope bound to the original execution lease.
-A caller-bound `Runtime.WithExecution` lease is reused without acquiring,
-renewing or releasing the caller's lease.
+A failed admission acknowledgement leaves dispatch uncertain. `Resume`
+reads the original operation and a configured read-only
+`ModelOutcomeVerifier` or `ToolOutcomeVerifier` can reconcile actual provider
+evidence. Lease expiry carries no evidence about the external result. Late
+verified results stay recorded and are reported through `ErrModelLateResult`
+or `ErrToolLateResult`.
 
-Explicit configuration still requires a caller-stable nonempty Start Run ID.
-Default configuration retains auto-generated Run IDs. A failed or lost Create
-response must be reconciled by the original Run ID, not retried with a new one.
-Root creation reserves execution authority atomically; old epoch-zero Runs
-cannot be upgraded while unleased executors may still be running.
+Tool retries require an exact original-Call-ID no-effect receipt from the
+Handler. Use `tools.RetryableNoEffectResult` for a verified transient refusal
+and `tools.RecoverableNoEffectResult` for a verified model-correctable refusal.
+A locally confirmed interruption before executor entry can close the original
+Effect and admit a new attempt under the original logical Call and budget
+reservation. An unknown result remains pending until its original owner can
+supply evidence.
 
-Before each Model send, the original invocation and attempt receive a durable
-dispatch-intent marker. A dispatched invocation without an authoritative receipt
-returns `ErrModelOutcomeUnknown`; neither RetryAfter, lease expiry nor a generic
-retryable error permits resending. A pre-dispatch denial remains distinct from
-an uncertain physical outcome. No background recovery worker is started.
-A completed receipt may be consumed without reissuing the original invocation.
-Root Host errors retain the original scope; TTL cannot manufacture completion.
-`ReconcileRootPhysicalExecution` can retire a durable completion marker or an
-original grant-bound callback-returned completion record with all physical intents settled.
-A clean snapshot alone is insufficient. A Run status alone never proves callback completion; the original opaque
-completion record or durable settlement marker is required. This is not production multi-worker certification.
+Approvals resolve the original checkpoint. Budget grants change the blocked
+allowance under the same Run revision guard. `NotifyExternalToolResultReady`
+records readiness for an existing wait and the trusted verifier supplies its
+result. A signal received before the wait is committed returns
+`ErrToolSignalNotReady` so the Host can redeliver it from its durable source.
+Queue delivery and projection use committed facts.
 
-Tool consumption is independently qualified against the actual executor or
-native settled ledger replay. Middleware must preserve the original result,
-Call identity, and original error, and first-party persistence failures fence
-consumption before the next Model call. A returned physical Grant may bind
-multiple outstanding Tool Calls, each to its own original ledger and request
-(and receipt digest when settled). Recover held and settled Calls independently;
-only the original whole callback and all resolved obligations qualify Grant
-retirement. Result classification is not a new Grant control custody.
+Runtime owns local cancellation. It preserves already recorded outcomes and
+blocks terminal transitions while original effects or children remain
+unsettled. Agent cancellation can read a terminal child receipt to settle the
+parent's Tool wait. Remote cancellation stays with the selected protocol
+adapter and its verified receipt.
 
-The original Call return also binds the actual completed approval policy or
-approved checkpoint and (when available) the exact independent owner result.
-A recovered Tool consumes that proof without a new approval callback. The
-read-only owner check includes staged recovered results as well as consumed
-receipts; neither zero local usage nor a successor callback upgrades original
-custody. Only the native Tool Budget adapter settles the original ledger
-reservation. Host outcome verifiers read evidence and must not write Budget
-settlements. Newly bound Calls reject unsealed legacy receipts.
-
-Pending approval evidence is captured at the actual qualified Tool return,
-independently of its ChildTerminal, ExternalResult, Scheduled or descriptor-less
-wait representation. Independent Child calls may still be launched in one
-batch. A later restrictive approval decision is parked against its exact
-unsent Call while the original physical frontier drains; only a subsequent
-owner may create and publish its approval Checkpoint. Local Tool allowance
-counts deferred physical obligations before new Call admission. An exhausted
-allowance cannot pause a batch with unresolved children.
-
-The native Tool admission state separates authorization evaluation, committed
-restriction, committed authorization, capacity waiting and unsent closure. The policy is
-invoked only after evaluation intent is durable; uncommitted decisions keep
-the original physical Grant fenced. Capacity is reserved against the original
-ledger before entering Tool middleware or writing a dispatch intent. An
-unsent wait is not a provider Pending receipt, and a later owner can retry
-admission only with the same Call, committed authorization and bound ledger.
-A local Tool permit is acquired before shared capacity, and the physical
-intent is written immediately before the first ToolChain entry. The no-entry
-witness survives the intent acknowledgement and the final local and original
-ledger admission checks. Before entry, a native no-send disposition distinguishes terminal admission denial
-from resumable interruption. The disposition commits before ledger release
-or park; both operations verify the original undispatched, zero-usage
-reservation at its exact ledger revision. The original returned Root Grant
-can also seal no-entry proof for an uncertain dispatch-intent ACK. That
-proof reconciles the original marker without a provider lookup, and never
-qualifies a Tool result. ToolChain entry alone cannot prove no-send, but
-the actual native Budget Dispatch CAS can definitively refuse the exact
-original reservation under elected ledger cancellation. If that frame has
-not called Next and every entered Tool layer returns its own trusted receipt
-and the exact original denial, Runtime consumes the same native no-send
-disposition. A speculative dispatched candidate, arbitrary error or opaque
-entered layer does not qualify. Pending physical effects and their settlement
-continue to use the existing Call-return proof.
-
-Native Run admission uses the same exact-return qualification for all
-Start/Prepare/Resume/Approval and managed continuation invocations. The
-actual bounded Budget Run frame can record an acknowledged original
-cancellation denial before entering Next. Only its invocation-bound return
-and completed callback lifetime, together with the unchanged original
-state, qualify retirement. The elected Kernel control retains authority
-over business cancellation. Host projection failure, opaque error
-classification, and unresolved original effects are not native returns.
-The actual Tool denial uses the same return identity, with a per-attempt
-callback qualification before no-send consumption and the existing whole
-Grant return qualification before retirement. The original elected Harness
-cancellation can reconcile that sealed return with earlier physical child
-obligations without entering a new Agent invocation or querying a result
-verifier for the unsent Call.
-
-Receipt consumption and Grant retirement are separate durable transitions
-but one original recovery scope. Once all original physical obligations
-have drained, the same original callback completion and exact current
-source drive atomic Finish (including full-Snapshot settlement validation,
-managed closure, receipt and owned Lease release), even if a receipt CAS
-response was lost. Parent-bound borrowed Grants retain their original Mark
-return witness; Owned Grant retirement does not write an intermediate Mark. The current
-final receipt is selected only by the exact source, epoch and Lease
-disposition; historical receipts never authorize a successor. `RootDeferredCleanupEligibility`
-includes the retirement-only phase, and its observed scope may be passed
-to `ReconcileRootDeferredChildren` to prevent reselecting a different
-Grant. Elected Harness cancellation resumes this same scope without a
-business Resume or repeated result lookup; an already committed Failed
-or Completed status is preserved while its exact retirement finishes.
-
-Every dispatched Model invocation durably binds the exact physical SDK request
-through its `SamplingPlan`. Context and SharedBudget admission freeze that plan
-before the invocation is committed; otherwise the final dispatch boundary freezes
-it. A budget reservation retains its logical admission identity and separately
-binds the same `model.PhysicalRequestHash` as the sampling plan. Once frozen,
-late middleware cannot alter the physical request. The versioned digest binds typed SDK request evidence, including exact original
-Tool/Provider JSON bytes and the distinction between missing RawMessage values
-and explicit JSON null; it is not the provider-native wire payload or a token-count
-serialization.
-
-The Runtime's native budget coordinator atomically commits observed usage, hosted
-Tool receipts and the Model response's execution qualification. A rejected
-completion is charged but retains only billing identity and its rejection code,
-never executable assistant content. Accepted receipt bytes are losslessly sealed.
-Native replay and read-only recovery interpret the same sealed qualification.
-
-An explicitly configured `ModelOutcomeVerifier` receives the reconstructed
-physical request, not the logical intent. For a frozen SharedBudget reservation,
-its settled native receipt is authoritative; an external Provider receipt cannot
-override a rejection. While the original reservation is still held and the Host
-return is unknown, external evidence may be retained without granting consumption.
-Recovery never invokes generation or replans settlement. A
-previously dispatched record without the required physical identity remains
-unknown; recovery never guesses a hash, replans or falls back to logical lookup. If
-the original Host callback completed, receipt recovery can retire its scope.
-If that Host callback remains unknown, complete authoritative response evidence
-may be saved without consuming it: the original scope, errors, messages, Tool
-state and SDK budget usage stay unchanged. Billing-only evidence cannot promote
-a pending invocation to completed. No wakeup or further execution is authorized
-by this evidence-only write.
-
-A native Tool writes a durable dispatch intent containing the stable
-Call ID **before** executing. The returned native receipt must match
-that ID exactly. Pending or unknown outcomes retain this marker,
-so `Resume` cannot blindly re-execute the Handler.
-
-For a confirmed external COMMIT, configure a trusted provider-side
-read-only lookup through `agent.Dependencies.ToolOutcomeVerifier` and
-invoke `runner.ReconcileToolOutcome(ctx, runID, revision, callID)`.
-The Runner invokes this verifier with the immutable Tool request and
-persists the matching receipt without calling `Tool.Execute`.
-Without a verifier the Run remains blocked; callers cannot pass an
-arbitrary `ExecutionResult` as evidence of a COMMIT. Host-side caller
-authorization and actual external provider verification remain required.
-Late known Model/Tool success is persisted and reported via
-`ErrModelLateResult` / `ErrToolLateResult`.
-
-A clean pause releases the claim; after a trusted approval/budget
-control, invoke `Resume` to acquire a new Epoch. For an **already
-persisted external Tool wait**, `NotifyExternalToolResultReady` now
-uses the same guarded Control CAS and Store deadline as other native
-controls. This stores readiness without re-running the Tool; a trusted
-provider receipt must still be reconciled to finish it. When a Native
-Provider signals during `Tool.Execute` **before** the Pending wait is
-committed, `NotifyExternalToolResultReady` returns
-`ErrToolSignalNotReady`. This is a **negative acknowledgment**: the host
-must retain the signal in its own durable delivery source and retry
-after the ToolWait exists. The Kernel does not buffer early signals.
-ReadyWork projector leases and ACKs are not permission to execute a Tool.
-An exact native ready-wakeup now attempts the existing trusted Provider
-lookup; until an external COMMIT is verified, Dispatcher returns an error
-for queue NACK instead of falsely ACKing an unresolved Tool. A native
-ToolWait that is overdue but still uncertain reports
-`ErrToolOutcomeOverdue` while retaining its durable Call ID.
-Transport ACKs may arrive after lease expiry only while that exact
-Worker/Lease is still current; a replaced worker cannot ACK.
-See the [Stage 2C Run-isolation and dispatch remediation](../../docs/audits/2026-10-16-stage2c-run-isolation-and-dispatch-remediation.md).
-None of this guarantees physical exactly-once effects.
+The native Budget coordinator records Model and Hosted Tool charges,
+including the billing evidence of a rejected Model response. Local Tool
+results live in the original Effect, with their usage committed alongside
+it. The Store guards both source identity and single consumption.
 
 ### Experimental Run-level poison fence
 

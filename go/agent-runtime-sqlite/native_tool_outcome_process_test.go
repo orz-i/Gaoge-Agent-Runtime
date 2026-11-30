@@ -18,6 +18,19 @@ import (
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/tools"
 )
 
+var errToolReceiptCommit = errors.New("original Tool receipt transaction unavailable")
+
+type rejectToolReceipt struct{ *sqlite.Store }
+
+func (s rejectToolReceipt) Commit(ctx context.Context, id string, revision uint64, m kernel.StoreMutation, a kernel.CommitAuthority) (kernel.Snapshot, bool, error) {
+	for _, change := range m.Effects {
+		if change.After.Kind == "tool" && change.After.Phase == kernel.EffectRecorded {
+			return kernel.Snapshot{}, false, errToolReceiptCommit
+		}
+	}
+	return s.Store.Commit(ctx, id, revision, m, a)
+}
+
 func TestNativeUnknownToolChild(t *testing.T) {
 	phase := os.Getenv("GAOGE_NATIVE_UNKNOWN_PHASE")
 	if phase == "" {
@@ -41,7 +54,11 @@ func TestNativeUnknownToolChild(t *testing.T) {
 	if phase == "offline" {
 		elapsedClock = farFutureProofClock{value: time.Now().UTC().AddDate(2, 0, 0)}
 	}
-	rt, err := kernel.New(kernel.Dependencies{Store: store, Clock: elapsedClock})
+	var backing kernel.Store = store
+	if phase == "start" {
+		backing = rejectToolReceipt{store}
+	}
+	rt, err := kernel.New(kernel.Dependencies{Store: backing, Clock: elapsedClock})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -50,20 +67,6 @@ func TestNativeUnknownToolChild(t *testing.T) {
 		Handler: tools.HandlerFunc(func(_ context.Context, req tools.ExecutionRequest) (tools.ExecutionResult, error) {
 			if err := appendMarker(marker, "tool:"+req.Call.ID); err != nil {
 				return tools.ExecutionResult{}, err
-			}
-			if phase == "start" {
-				db, openErr := sql.Open("sqlite", "file:"+filepath.ToSlash(path))
-				if openErr != nil {
-					return tools.ExecutionResult{}, openErr
-				}
-				_, execErr := db.Exec(`UPDATE runtime_runs SET execution_expiry_ms=0 WHERE run_id=?`, req.RunID)
-				closeErr := db.Close()
-				if execErr != nil {
-					return tools.ExecutionResult{}, execErr
-				}
-				if closeErr != nil {
-					return tools.ExecutionResult{}, closeErr
-				}
 			}
 			return tools.ExecutionResult{Content: json.RawMessage(`{"ok":true}`),
 				Receipt: tools.Receipt{ExecutionID: req.Call.ID, Disposition: "committed"}}, nil
@@ -105,8 +108,8 @@ func TestNativeUnknownToolChild(t *testing.T) {
 			Thread: kernel.ThreadRef{Kind: "conversation", ID: "t"}, Goal: "external receipt uncertain",
 			ToolKeys: []string{"lookup"},
 		})
-		if !errors.Is(runErr, kernel.ErrExecutionConflict) || current.Run.ID != "native-unknown" {
-			t.Fatalf("injected post-effect CAS expiry not detected: run=%+v err=%v", current.Run, runErr)
+		if !errors.Is(runErr, errToolReceiptCommit) || current.Run.ID != "native-unknown" {
+			t.Fatalf("injected Tool receipt failure not detected: run=%+v err=%v", current.Run, runErr)
 		}
 	case "offline":
 		// Simulate a device returning two years later. No lease timeout or
@@ -115,11 +118,9 @@ func TestNativeUnknownToolChild(t *testing.T) {
 		if loadErr != nil {
 			t.Fatal(loadErr)
 		}
-		var state struct {
-			ToolDispatchID string `json:"toolDispatchID"`
-		}
-		if err = json.Unmarshal(current.State, &state); err != nil || state.ToolDispatchID != "lookup-call" {
-			t.Fatalf("stable pending intent was lost after offline interval: %+v err=%v", state, err)
+		original, err := rt.LoadEffect(ctx, current.Run.Frontier)
+		if err != nil || original.Phase != kernel.EffectPending || original.Kind != "tool" || len(original.Outcome) != 0 {
+			t.Fatalf("stable pending effect was lost after offline interval: %+v %v", original, err)
 		}
 		raw, openErr := sql.Open("sqlite", "file:"+filepath.ToSlash(path))
 		if openErr != nil {
@@ -150,7 +151,7 @@ func TestNativeUnknownToolChild(t *testing.T) {
 			t.Fatal(loadErr)
 		}
 		if _, invalid := runner.ReconcileToolOutcome(ctx, current.Run.ID, current.Run.Revision,
-			"not-this-call"); !errors.Is(invalid, agent.ErrToolOutcomeUnknown) {
+			"not-this-call"); !errors.Is(invalid, agent.ErrToolReceiptMismatch) {
 			t.Fatalf("mismatched Call identity should never reach provider: %v", invalid)
 		}
 		recorded, recordErr := runner.ReconcileToolOutcome(ctx, current.Run.ID, current.Run.Revision,

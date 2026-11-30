@@ -8,7 +8,6 @@ import (
 	"sync"
 
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/agent"
-	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/budget"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/handoff"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/tools"
@@ -81,6 +80,9 @@ func (handler *DelegationToolHandler) Execute(ctx context.Context, request tools
 		return tools.RecoverableNoEffectResult(request.Call.ID, err)
 	}
 	result, err := runner.DelegateByExecutionRefID(ctx, request.RunID, input)
+	if errors.Is(err, ErrExecutionOutcomeUnknown) {
+		return tools.ExecutionResult{}, err
+	}
 	// An independently delegated specialist is an observation, not a mandatory
 	// join prerequisite. Its terminal failure is a valid durable Tool receipt:
 	// the parent Agent must see the status and decide how to proceed. Preserve
@@ -90,29 +92,13 @@ func (handler *DelegationToolHandler) Execute(ctx context.Context, request tools
 		err = nil
 	}
 	if err != nil {
-		if errors.Is(err, ErrExecutionOutcomeUnknown) {
-			return tools.ExecutionResult{}, err
-		}
 		if code, _, correctable := tools.RecoverableCallErrorInfo(err); correctable &&
-			code == "delegation.tool_selection_denied" {
-			// This exact authorization denial originates in prepareDelegation,
-			// before child admission, relation writes, or physical effect.
+			(code == "delegation.tool_selection_denied" || code == "delegation.child_runs_exhausted") {
 			return tools.RecoverableNoEffectResult(request.Call.ID, err)
-		}
-		if dimension, ok := budget.DeniedDimension(err); ok && dimension == budget.DimensionChildRuns {
-			// The child-run coordinator denied admission before another
-			// physical child Run was allocated. Preserve a bounded
-			// model-correctable refusal with exact CallID no-effect proof.
-			return tools.RecoverableNoEffectResult(request.Call.ID, tools.NewRecoverableCallErrorWithBlockedTools(
-				"delegation.child_runs_exhausted",
-				"No more child runs are available for this task. Continue with the information already collected and finish without further delegation.",
-				err,
-				DelegationToolKey,
-			))
 		}
 		return tools.ExecutionResult{}, err
 	}
-	if result.Delegation.NativeLocal && terminalDelegationStatus(result.Delegation.Status) {
+	if (result.Delegation.NativeLocal || result.Delegation.Remote) && terminalDelegationStatus(result.Delegation.Status) {
 		return handler.VerifyCommittedTool(ctx, request)
 	}
 	return runner.delegationToolReceipt(ctx, request, result.Delegation, "")
@@ -123,9 +109,44 @@ func terminalDelegationStatus(status handoff.Status) bool {
 }
 
 func (runner *Runner) delegationToolReceipt(ctx context.Context, request tools.ExecutionRequest, delegation handoff.Delegation, digest string) (tools.ExecutionResult, error) {
-	modelResult, err := runner.delegationModelResult(ctx, delegation)
-	if err != nil {
-		return tools.ExecutionResult{}, err
+	result := tools.ExecutionResult{Receipt: tools.Receipt{
+		ExecutionID: request.Call.ID, Disposition: "committed", OwnerReceiptDigest: digest,
+	}}
+	modelResult := append(json.RawMessage(nil), delegation.Result...)
+	pending := !terminalDelegationStatus(delegation.Status)
+	if pending {
+		result.Receipt.Disposition = tools.ReceiptDispositionPending
+	}
+	// One authenticated observation serves both the neutral wait contract and
+	// local result filtering. Opaque results never borrow a local twin's type.
+	queued := delegation.Status == handoff.StatusQueued && (delegation.NativeLocal || runner.nativeLocalDelegation(delegation) != nil)
+	filter := delegation.Status == handoff.StatusCompleted && len(modelResult) > 0 && modelResult[0] == '{' && !delegation.Remote
+	if queued {
+		result.Pending = &tools.PendingExecution{Kind: tools.PendingChildTerminal, OperationID: delegation.ID, ChildRunID: delegation.ChildRunID}
+	} else if pending || filter {
+		child, frozen, err := runner.delegationObservation(ctx, delegation.ChildRunID)
+		if err != nil && !errors.Is(err, kernel.ErrNotFound) && !errors.Is(err, ErrHandoffCancellationUnverified) {
+			return tools.ExecutionResult{}, err
+		}
+		if err == nil {
+			if pending && sameHandoffFrozenExecution(frozen, delegation) {
+				result.Pending = &tools.PendingExecution{Kind: tools.PendingChildTerminal, OperationID: delegation.ID, ChildRunID: delegation.ChildRunID}
+			}
+			if filter && child.Run.Kind == agent.RunKind {
+				var answer agent.Result
+				if err := json.Unmarshal(modelResult, &answer); err != nil {
+					return tools.ExecutionResult{}, err
+				}
+				for i := range answer.HostedToolCalls {
+					call := &answer.HostedToolCalls[i]
+					call.Input, call.Output, call.Error = nil, nil, nil
+				}
+				modelResult, err = json.Marshal(answer)
+				if err != nil {
+					return tools.ExecutionResult{}, err
+				}
+			}
+		}
 	}
 	content, err := json.Marshal(struct {
 		DelegationID string          `json:"delegationID"`
@@ -143,25 +164,13 @@ func (runner *Runner) delegationToolReceipt(ctx context.Context, request tools.E
 	if err != nil {
 		return tools.ExecutionResult{}, err
 	}
-	disposition := "committed"
-	var pending *tools.PendingExecution
-	if !terminalDelegationStatus(delegation.Status) {
-		disposition = tools.ReceiptDispositionPending
-		pending, err = runner.localDelegationWait(ctx, delegation)
-		if err != nil {
-			return tools.ExecutionResult{}, err
-		}
-	}
-	return tools.ExecutionResult{
-		Content: content,
-		Receipt: tools.Receipt{ExecutionID: request.Call.ID, Disposition: disposition, OwnerReceiptDigest: digest},
-		Pending: pending,
-	}, nil
+	result.Content = content
+	return result, nil
 }
 
 // VerifyCommittedTool is a trusted, READ-ONLY reconciliation port for an
 // already dispatched delegation. It consumes the exact Harness Delegation Item
-// owned by the frozen parent Call and the current child Kernel Run; it never
+// owned by the frozen parent Call and the child Run or creation decision. It never
 // invokes Delegate/StartOrLoad, Host policy, or another Tool Handler.
 func (handler *DelegationToolHandler) VerifyCommittedTool(
 	ctx context.Context, request tools.ExecutionRequest,
@@ -215,7 +224,7 @@ func (handler *DelegationToolHandler) VerifyCommittedTool(
 // result. A missing Run never substitutes a speculative failure/cancellation.
 func (r *Runner) terminalDelegationOutcome(ctx context.Context, owner Invocation, d handoff.Delegation) (handoff.Delegation, string, error) {
 	child, frozen, e := r.delegationObservation(ctx, owner.ExecutionRefID)
-	if errors.Is(e, kernel.ErrNotFound) && d.NativeLocal {
+	if errors.Is(e, kernel.ErrNotFound) && (d.NativeLocal || d.Remote) {
 		turn, e := loadVerifiedTurnIdentity(ctx, r.store, owner.TurnID)
 		if e != nil {
 			return handoff.Delegation{}, "", e
@@ -225,7 +234,7 @@ func (r *Runner) terminalDelegationOutcome(ctx context.Context, owner Invocation
 			return handoff.Delegation{}, "", e
 		}
 		d.Status, d.Error = handoff.Status(decision.Status), decision.Reason
-		return d, kernel.ManagedDigest(decision), nil
+		return d, kernel.Digest(decision), nil
 	}
 	if e != nil || !sameHandoffFrozenExecution(d, frozen) || !terminalRuntimeStatus(child.Run.Status) {
 		return handoff.Delegation{}, "", errors.Join(ErrExecutionOutcomeUnknown, e)
@@ -233,7 +242,7 @@ func (r *Runner) terminalDelegationOutcome(ctx context.Context, owner Invocation
 	d = handoff.ProjectChild(d, child)
 	digest := ""
 	if d.NativeLocal {
-		digest = kernel.ManagedDigest(child)
+		digest = kernel.Digest(child)
 	}
 	return d, digest, nil
 }
@@ -252,8 +261,8 @@ func (runner *Runner) delegationObservation(ctx context.Context, runID string) (
 // Read the original owner once and select the observer from the frozen route,
 // never from a coincidentally matching local or remote RunID.
 func (runner *Runner) observeDelegation(ctx context.Context, runID string, allowRemote bool) (kernel.Snapshot, handoff.Delegation, error) {
-	coordinator, ok := runner.handoffs.(*handoff.Coordinator)
-	if !ok || (!allowRemote && !coordinator.SupportsLocalDelegationObservation(runner.runtime)) {
+	coordinator := runner.handoffs
+	if coordinator == nil || (!allowRemote && coordinator.LocalAgent(runner.runtime) == nil) {
 		return kernel.Snapshot{}, handoff.Delegation{}, ErrHandoffCancellationUnverified
 	}
 	owner, err := runner.store.GetInvocationByExecutionRefID(ctx, runID)
@@ -272,76 +281,16 @@ func (runner *Runner) observeDelegation(ctx context.Context, runID string, allow
 		if !allowRemote || !coordinator.ObservesRemoteShadow(ctx, runner.runtime, frozen, child) {
 			return kernel.Snapshot{}, handoff.Delegation{}, ErrHandoffCancellationUnverified
 		}
-	} else if !runner.observesLocalChild(ctx, owner.TurnID, coordinator, frozen, child) {
+	} else if !runner.observesLocalChild(coordinator, frozen, child) {
 		return kernel.Snapshot{}, handoff.Delegation{}, ErrHandoffCancellationUnverified
 	}
 	return child, frozen, nil
 }
 
-// The caller has authenticated the original frozen Handoff and child. A
-// completed result needs the executing callbacks' acknowledged custody even
-// when the reader has Host approval hooks and cannot take physical control.
-func (runner *Runner) observesLocalChild(ctx context.Context, turnID string, coordinator *handoff.Coordinator, frozen handoff.Delegation, child kernel.Snapshot) bool {
-	rt := runner.runtime
-	if (!coordinator.ObservesLocalKernelRunner(rt) && child.Run.Kind != agent.RunKind) || !coordinator.ObservesLocalDelegation(rt, frozen) {
-		return false
-	}
-	if frozen.NativeLocal && terminalRuntimeStatus(child.Run.Status) {
-		native, err := runner.nativeHandoff(ctx, turnID, frozen)
-		if err != nil || native == nil || !agent.TerminalPhysicalEffectsSettled(child) {
-			return false
-		}
-		if _, e := rt.LookupChildExecution(ctx, child.Run.ID); !errors.Is(e, kernel.ErrNotFound) {
-			return false
-		}
-		receipt, e := rt.LookupOwnedRetirementForRun(ctx, child.Run.ID)
-		if e != nil && !errors.Is(e, kernel.ErrNotFound) {
-			return false
-		}
-		if e == nil && receipt.Evidence.Completion.HostCompleted && kernel.ManagedDigest(receipt.Evidence.Snapshot) == kernel.ManagedDigest(child) {
-			return true
-		}
-		return rt.VerifyOwnedRootSettlement(ctx, child) == nil ||
-			child.Run.Status == kernel.RunStatusCancelled && (native.VerifiedDeferredRootControl(ctx, rt, child) || errors.Is(e, kernel.ErrNotFound) && child.Run.Revision == 2)
-	}
-	if !terminalRuntimeStatus(child.Run.Status) || !coordinator.IsDeferredLocalDelegation(rt, frozen) {
-		return true
-	}
-	if child.Run.Status == kernel.RunStatusCompleted {
-		return agent.TerminalPhysicalEffectsSettled(child) && (rt.VerifyOwnedRootSettlement(ctx, child) == nil ||
-			coordinator.VerifiedLocalToolResult(ctx, rt, frozen, child))
-	}
-	return coordinator.VerifiedLocalDelegationControl(ctx, rt, frozen, child)
-}
-
-// A local Agent's terminal output includes full native search receipts for
-// auditing. Forward the actual answer, citations and artifact references to
-// its supervisor, plus receipt identities, rather than copying whole web pages
-// into the parent context. The exact receipts remain on the child Run.
-func (runner *Runner) delegationModelResult(ctx context.Context, delegation handoff.Delegation) (json.RawMessage, error) {
-	raw := append(json.RawMessage(nil), delegation.Result...)
-	if delegation.Status != handoff.StatusCompleted || len(raw) == 0 || raw[0] != '{' {
-		return raw, nil
-	}
-	child, _, err := runner.localDelegationObservation(ctx, delegation.ChildRunID)
-	if errors.Is(err, ErrHandoffCancellationUnverified) || errors.Is(err, kernel.ErrNotFound) {
-		return raw, nil // Remote output must not borrow a local twin's type.
-	}
-	if err != nil {
-		return nil, err
-	}
-	if child.Run.Kind != agent.RunKind {
-		return raw, nil
-	}
-	var result agent.Result
-	if err = json.Unmarshal(raw, &result); err != nil {
-		return nil, err
-	}
-	for index := range result.HostedToolCalls {
-		call := &result.HostedToolCalls[index]
-		call.Input, call.Output, call.Error = nil, nil, nil
-	}
-	return json.Marshal(result)
+// The caller has authenticated the frozen owner against the original Run.
+func (runner *Runner) observesLocalChild(coordinator *handoff.Coordinator, frozen handoff.Delegation, child kernel.Snapshot) bool {
+	return coordinator.ObservesLocalDelegation(runner.runtime, frozen) &&
+		(!terminalRuntimeStatus(child.Run.Status) || child.Run.Frontier == "")
 }
 
 // Error details from a Child Run are untrusted provider text. Return a
@@ -357,30 +306,6 @@ func delegationReceiptErrorCode(status handoff.Status) string {
 	default:
 		return ""
 	}
-}
-
-// Only the local SDK Agent has an autonomous committed-transition contract.
-// Custom/remote runners retain their existing scheduled observation behavior.
-func (runner *Runner) localDelegationWait(ctx context.Context, delegation handoff.Delegation) (*tools.PendingExecution, error) {
-	if delegation.Status == handoff.StatusQueued && (delegation.NativeLocal || runner.nativeLocalDelegation(delegation) != nil) {
-		// The actual original handler just committed its frozen Waiting
-		// selection. The child Run may not yet exist; this wait does not
-		// grant dispatch and keeps the parent's original Tool identity.
-		return &tools.PendingExecution{Kind: tools.PendingChildTerminal, OperationID: delegation.ID, ChildRunID: delegation.ChildRunID}, nil
-	}
-	child, frozen, err := runner.delegationObservation(ctx, delegation.ChildRunID)
-	if errors.Is(err, kernel.ErrNotFound) || errors.Is(err, ErrHandoffCancellationUnverified) {
-		return nil, nil // No local autonomous wait for an unproven route.
-	}
-	if err != nil {
-		return nil, err
-	}
-	if (child.Run.Kind != agent.RunKind && child.Run.Kind != handoff.RemoteAgentRunKind) || !sameHandoffFrozenExecution(frozen, delegation) {
-		return nil, nil
-	}
-	return &tools.PendingExecution{
-		Kind: tools.PendingChildTerminal, OperationID: delegation.ID, ChildRunID: delegation.ChildRunID,
-	}, nil
 }
 
 func (handler *DelegationToolHandler) prepareRequest(

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/agent"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
@@ -19,11 +20,11 @@ func (nestedModelTestClient) Generate(context.Context, model.Request) (model.Res
 }
 
 func TestNestedMemberInheritsImmediateParentsFrozenModel(t *testing.T) {
-	f := newPR82HandoffFixture(t)
+	f := newDelegationPolicyFixture(t, agent.StartRequest{})
 	config, err := SealConfigSnapshot(f.turn.ID, ConfigSnapshot{
 		AdmissionHash: strings.Repeat("a", 64), AgentSpec: AgentSpec{Model: "root-model", ModelOptions: json.RawMessage(`{"temperature":0.8}`),
 			MaxModelOutputTokens: 512},
-	}, pr82HandoffClock{}.Now())
+	}, time.Now().UTC())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -45,7 +46,7 @@ func TestNestedMemberInheritsImmediateParentsFrozenModel(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	invocation := Invocation{ID: "nested-invocation", TurnID: turn.ID, ParentItemID: f.startedItemID,
+	invocation := Invocation{ID: "nested-invocation", TurnID: turn.ID, ParentItemID: "nested-source",
 		ExecutionRefID: parent.Run.ID}
 	for _, tc := range []struct {
 		name, requested, wantModel, wantOptions string

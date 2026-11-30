@@ -39,21 +39,21 @@ func newResumeTurnClock() *resumeTurnClock {
 }
 
 type resumeTurnFaultStore struct {
-	kernel.Store
+	*memory.Store
 	failed atomic.Bool
 }
 
-func (store *resumeTurnFaultStore) Apply(ctx context.Context, id string, revision uint64, mutation kernel.StoreMutation) (kernel.Snapshot, error) {
-	for _, event := range mutation.Events {
-		if event.Type == "agent.model_invocation.pending" && store.failed.CompareAndSwap(false, true) {
-			if _, err := store.Store.Apply(ctx, id, revision, mutation); err != nil {
-				return kernel.Snapshot{}, err
-			}
-			return kernel.Snapshot{}, errResumeTurnInterrupted
+func (store *resumeTurnFaultStore) Commit(commitCtx context.Context, commitID string, commitRev uint64, commitMutation kernel.StoreMutation, commitAuth kernel.CommitAuthority) (kernel.Snapshot, bool, error) {
+	// The logical request is already frozen. Interrupt before the original
+	// Effect admission writes so the restarted Agent can still send it once.
+	for _, change := range commitMutation.Effects {
+		if change.Before == nil && change.After.Kind == "model" && store.failed.CompareAndSwap(false, true) {
+			return kernel.Snapshot{}, false, errResumeTurnInterrupted
 		}
 	}
-	return store.Store.Apply(ctx, id, revision, mutation)
+	return store.Store.Commit(commitCtx, commitID, commitRev, commitMutation, commitAuth)
 }
+
 func newResumeTurnHarness(t *testing.T, store kernel.Store, sessionStore harness.Store, provider model.Client, clock *resumeTurnClock, configure func(*agent.Dependencies)) (*harness.Runner, *kernel.Runtime) {
 	t.Helper()
 	runtime, err := kernel.New(kernel.Dependencies{Store: store, Clock: clock})
@@ -191,28 +191,25 @@ func TestSessionResumeRestoresContextAndChecksOwnerWithoutTranscript(t *testing.
 	}
 }
 
-type resumeTurnErrorAgent struct {
-	unusedFeatureAgent
-	runtime *kernel.Runtime
-	cause   error
-	zero    bool
-	calls   int
+type resumeTurnErrorModel struct {
+	cause error
+	zero  bool
+	calls int
 }
 
-func (resumer *resumeTurnErrorAgent) Resume(ctx context.Context, runID string, _ uint64) (kernel.Snapshot, error) {
+func (resumer *resumeTurnErrorModel) Generate(context.Context, model.Request) (model.Response, error) {
 	resumer.calls++
 	if resumer.zero {
-		return kernel.Snapshot{}, resumer.cause
+		return model.Response{}, resumer.cause
 	}
-	snapshot, err := resumer.runtime.Load(ctx, runID)
-	return snapshot, errors.Join(resumer.cause, err)
+	return model.Response{Content: "partial response", Continue: true}, resumer.cause
 }
 func TestResumeTurnPreservesExecutionErrorAndReadableSnapshot(t *testing.T) {
 	t.Parallel()
 	for _, zero := range []bool{false, true} {
-		name := "snapshot"
+		name := "model-response"
 		if zero {
-			name = "zero-snapshot"
+			name = "zero-model-response"
 		}
 		t.Run(name, func(t *testing.T) {
 			clock := newResumeTurnClock()
@@ -225,8 +222,12 @@ func TestResumeTurnPreservesExecutionErrorAndReadableSnapshot(t *testing.T) {
 				t.Fatalf("start: turn=%+v error=%v", pending.Turn, err)
 			}
 			cause := errors.Join(kernel.ErrConflict, errors.New("execution ownership changed"))
-			resumer := &resumeTurnErrorAgent{runtime: runtime, cause: cause, zero: zero}
-			restarted, err := harness.NewRunner(harness.Dependencies{Runtime: runtime, Agent: resumer, Store: store, Clock: clock})
+			resumer := &resumeTurnErrorModel{cause: cause, zero: zero}
+			native, err := agent.NewRunner(agent.Dependencies{Runtime: runtime, Model: resumer, Clock: clock})
+			if err != nil {
+				t.Fatal(err)
+			}
+			restarted, err := harness.NewRunner(harness.Dependencies{Runtime: runtime, Agent: native, Store: store, Clock: clock})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -389,13 +390,13 @@ type interleavedResumeStore struct {
 	onResume func()
 }
 
-func (s *interleavedResumeStore) BeginOwnedPhysicalExecution(ctx context.Context, p kernel.OwnedPhysicalAdmission) (kernel.OwnedPhysicalAdmissionResult, error) {
-	if p.Candidate().Grant.AdmissionOperation == "resume" && s.onResume != nil {
+func (s *interleavedResumeStore) AcquireExecution(ctx context.Context, request kernel.ExecutionAcquireRequest) (kernel.ExecutionLease, error) {
+	if s.onResume != nil {
 		f := s.onResume
 		s.onResume = nil
 		f()
 	}
-	return s.Store.BeginOwnedPhysicalExecution(ctx, p)
+	return s.Store.AcquireExecution(ctx, request)
 }
 
 // A Ready delivery may finish the original Agent before the competing
@@ -444,17 +445,24 @@ func TestResumeTurnRejectsStaleDispatchWithoutHidingOriginalResult(t *testing.T)
 			t.Fatalf("original Agent continuation: %s %v", result.Run.Status, resumeErr)
 		}
 	}
-	if _, err = host.ResumeTurnAtRevision(t.Context(), start.Turn.ID, root.ExecutionRefID, current.Run.Revision); !errors.Is(err, kernel.ErrConflict) || errors.Is(err, harness.ErrExecutionOutcomeUnknown) {
+	if _, err = host.ResumeTurnAtRevision(t.Context(), start.Turn.ID, root.ExecutionRefID, current.Run.Revision); !errors.Is(err, kernel.ErrTerminal) || errors.Is(err, harness.ErrExecutionOutcomeUnknown) {
 		t.Fatalf("unexpected competing resume outcome: %v", err)
 	}
 	final, err := host.Refresh(t.Context(), start.Turn.ID)
 	if err != nil || final.Turn.Status != harness.TurnCompleted || calls != 2 {
 		t.Fatalf("original result hidden: turn=%s modelCalls=%d err=%v", final.Turn.Status, calls, err)
 	}
-	for _, item := range final.Items {
-		if phase, ok := harness.VerifiedExecutionDispatchGrant(item); ok && phase == "resume" {
-			t.Fatal("native Resume still wrote a Host grant")
-		}
+	completed, err := rt.Load(t.Context(), root.ExecutionRefID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	view, err := agent.ViewState(completed)
+	if err != nil || len(view.ModelInvocations) != 2 {
+		t.Fatalf("native continuation did not preserve both model attempts: %v", err)
+	}
+	effect, err := rt.LoadEffect(t.Context(), view.ModelInvocations[1].ID)
+	if err != nil || effect.Phase != kernel.EffectConsumed || effect.RunID != root.ExecutionRefID {
+		t.Fatalf("native continuation did not consume the original receipt: %+v %v", effect, err)
 	}
 }
 

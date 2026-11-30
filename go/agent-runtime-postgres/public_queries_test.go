@@ -13,6 +13,7 @@ func TestPublicQueriesScopePaginationAndMetadata(t *testing.T) {
 	store := NewKernelStore(db)
 	for _, id := range []string{"a", "b", "foreign"} {
 		record := snapshotTestRecord(id)
+		record.Run.Kind = "agent"
 		if id == "foreign" {
 			record.Run.Actor.TenantID = "other"
 		}

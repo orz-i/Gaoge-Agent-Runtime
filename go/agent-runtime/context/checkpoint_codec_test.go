@@ -11,7 +11,7 @@ func TestCheckpointCodecSealsEveryNewRevision(t *testing.T) {
 	manager := runtimectx.NewManager(runtimectx.Dependencies{})
 	base, err := manager.Open(t.Context(), openRequest("u1"))
 	requireNoError(t, err)
-	artifact, err := runtimectx.NewArtifact(runtimectx.ArtifactToolResult, base.ScopeID, base.Generation, "call", "result", nil)
+	artifact, err := runtimectx.NewArtifact(runtimectx.ArtifactToolResult, base.ScopeID, base.Generation+1, "call", "result", nil)
 	requireNoError(t, err)
 	for _, test := range []struct {
 		name string
@@ -38,15 +38,14 @@ func TestCheckpointCodecSealsEveryNewRevision(t *testing.T) {
 			r.Previous, r.WorkingState = &base, workingStateFor(base, 1)
 			return manager.Open(t.Context(), r)
 		}},
-		{"runtime tail", func() (runtimectx.Checkpoint, error) {
-			return manager.Capture(t.Context(), runtimectx.CaptureRequest{Previous: base, StaticFingerprint: base.StaticFingerprint, RunID: "run",
-				Messages: append(runtimectx.Materialize(base.Window), model.Message{Role: model.RoleAssistant, Content: model.TextParts("answer")})})
+		{"rollover with runtime tail", func() (runtimectx.Checkpoint, error) {
+			window := runtimectx.CloneWindow(base.Window)
+			window.Entries = append(window.Entries, runtimectx.Entry{ID: "answer", Message: model.Message{Role: model.RoleAssistant, Content: model.TextParts("answer")}})
+			return manager.Rollover(t.Context(), runtimectx.RolloverRequest{Previous: base, Window: window, Reason: "pressure"})
 		}},
-		{"artifact only", func() (runtimectx.Checkpoint, error) {
-			return manager.Capture(t.Context(), runtimectx.CaptureRequest{Previous: base, StaticFingerprint: base.StaticFingerprint, RunID: "run",
-				Messages: runtimectx.Materialize(base.Window), Artifacts: []runtimectx.Artifact{artifact}})
+		{"rollover with archive and model window", func() (runtimectx.Checkpoint, error) {
+			return manager.Rollover(t.Context(), runtimectx.RolloverRequest{Previous: base, Window: base.Window, Artifacts: []runtimectx.Artifact{artifact}, Reason: "model_window_pressure", ModelWindowFingerprint: "window"})
 		}},
-		{"model window", func() (runtimectx.Checkpoint, error) { return manager.BindModelWindow(t.Context(), base, "window") }},
 		{"rollover", func() (runtimectx.Checkpoint, error) {
 			return manager.Rollover(t.Context(), runtimectx.RolloverRequest{Previous: base, Window: base.Window, Reason: "explicit"})
 		}},

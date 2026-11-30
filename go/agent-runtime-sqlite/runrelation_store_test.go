@@ -64,8 +64,8 @@ func TestSQLiteRunRelationReopenAndDeterministicOrdering(t *testing.T) {
 	if err != nil || len(children) != 2 || children[0].ChildRunID != "child-a" || children[1].ChildRunID != "child-b" {
 		t.Fatalf("reopened children=%+v err=%v", children, err)
 	}
-	all, err := relationStore.ListAll(t.Context())
-	if err != nil || len(all) != 3 || all[0].ChildRunID != "child-c" || all[1].ChildRunID != "child-a" || all[2].ChildRunID != "child-b" {
+	all, err := relationStore.ListChildren(t.Context(), "other")
+	if err != nil || len(all) != 1 || all[0].ChildRunID != "child-c" {
 		t.Fatalf("reopened order=%+v err=%v", all, err)
 	}
 	original, err := relationStore.GetByChild(t.Context(), " child-a ")
@@ -172,7 +172,7 @@ func TestSQLiteRunRelationInvalidTimeAndCancelledContext(t *testing.T) {
 	if _, _, err := relations.Put(ctx, item); !errors.Is(err, context.Canceled) {
 		t.Fatalf("cancelled Put: %v", err)
 	}
-	items, err := relations.ListAll(t.Context())
+	items, err := relations.ListChildren(t.Context(), "parent")
 	if err != nil || len(items) != 0 {
 		t.Fatalf("invalid/cancelled Put persisted entries: %+v err=%v", items, err)
 	}

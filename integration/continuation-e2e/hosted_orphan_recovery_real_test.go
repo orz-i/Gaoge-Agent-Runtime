@@ -17,9 +17,7 @@ import (
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/continuation"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
 	queuecore "github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/queue"
-	gormpostgres "gorm.io/driver/postgres"
 	"gorm.io/gorm"
-	"gorm.io/gorm/logger"
 )
 
 type hostedUncertainRunLoader struct {
@@ -75,21 +73,8 @@ func TestRealPostgresRedisOrphanRunLoadKeepsProtectedJobUntilRecovery(t *testing
 		t.Skip("requires disposable PostgreSQL and Redis")
 	}
 	id := "stage4-orphan-" + strings.ReplaceAll(uuid.NewString(), "-", "")
-	connectDB := func() *gorm.DB {
-		t.Helper()
-		db, err := gorm.Open(gormpostgres.Open(dsn), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() {
-			sql, e := db.DB()
-			if e == nil {
-				_ = sql.Close()
-			}
-		})
-		return db
-	}
-	db := connectDB()
+	db, isolated := isolatedPostgresDatabase(t, dsn)
+	connectDB := func() *gorm.DB { return openPostgresDatabase(t, isolated) }
 	if err := postgresadapter.Migrate(db); err != nil {
 		t.Fatal(err)
 	}

@@ -18,7 +18,7 @@ import (
 func TestAgentRecoversCrashAfterToolBatchCommitBeforeExecution(t *testing.T) {
 	t.Parallel()
 	base := memory.NewStore()
-	faults := &modelInvocationFaultStore{Store: base, eventType: "tool.batch_requested", afterCommit: true}
+	faults := &modelInvocationFaultStore{Store: base, eventType: "tool.batch_requested", afterCommit: true, blockReadback: true}
 	model := &autonomousContinuationModel{}
 	executions := 0
 	registry := autonomousContinuationRegistry(t, &executions)
@@ -49,7 +49,7 @@ func TestAgentRecoversCrashAfterToolBatchCommitBeforeExecution(t *testing.T) {
 func TestAgentRecoversCrashAfterToolReceiptCommitBeforeNextModel(t *testing.T) {
 	t.Parallel()
 	base := memory.NewStore()
-	faults := &modelInvocationFaultStore{Store: base, eventType: "tool.completed", afterCommit: true}
+	faults := &modelInvocationFaultStore{Store: base, eventType: "tool.completed", afterCommit: true, blockReadback: true}
 	model := &autonomousContinuationModel{}
 	executions := 0
 	registry := autonomousContinuationRegistry(t, &executions)

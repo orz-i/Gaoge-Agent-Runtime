@@ -14,6 +14,7 @@ import (
 	a2a "github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-a2a"
 	postgresadapter "github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-postgres"
 	sqliteadapter "github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-sqlite"
+	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-sqlite/profile/testprofile"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/agent"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/handoff"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
@@ -31,12 +32,12 @@ type sqlA2AControlPause struct {
 	once      sync.Once
 }
 
-func (s *sqlA2AControlPause) Apply(ctx context.Context, runID string, rev uint64, m kernel.StoreMutation) (kernel.Snapshot, error) {
-	snapshot, err := s.Store.Apply(ctx, runID, rev, m)
+func (s *sqlA2AControlPause) Commit(ctx context.Context, id string, rev uint64, mutation kernel.StoreMutation, authority kernel.CommitAuthority) (kernel.Snapshot, bool, error) {
+	next, revoked, err := s.Store.Commit(ctx, id, rev, mutation, authority)
 	if err != nil {
-		return snapshot, err
+		return next, revoked, err
 	}
-	for _, event := range m.Events {
+	for _, event := range mutation.Events {
 		if event.Type != s.event {
 			continue
 		}
@@ -44,10 +45,10 @@ func (s *sqlA2AControlPause) Apply(ctx context.Context, runID string, rev uint64
 		select {
 		case <-s.release:
 		case <-ctx.Done():
-			return snapshot, ctx.Err()
+			return next, revoked, ctx.Err()
 		}
 	}
-	return snapshot, nil
+	return next, revoked, nil
 }
 
 type sqlA2AControlRemote struct {
@@ -109,7 +110,7 @@ func a2aSQLPlugin(t *testing.T, store kernel.Store, remote a2a.RemoteClient) (*a
 
 func sqlA2AOriginalWait(t *testing.T, plugin *a2a.Plugin, id string) (handoff.ChildRunner, kernel.Snapshot) {
 	t.Helper()
-	child, err := plugin.ResolveChild(t.Context(), handoff.Delegation{MemberID: "a2a:remote", MemberRevision: "revision-1", ChildRunID: id})
+	child, err := plugin.ResolveChild(t.Context(), handoff.Delegation{Remote: true, MemberID: "a2a:remote", MemberRevision: "revision-1", ChildRunID: id})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -193,13 +194,7 @@ func testSQLA2AControlFencing(t *testing.T, first, second kernel.Store) {
 // race that Memory and SQLite handle locally. No external A2A network is used.
 func TestRealPostgresAndSQLiteA2AControlAdmissionAcrossConnections(t *testing.T) {
 	t.Run("sqlite", func(t *testing.T) {
-		path := filepath.Join(t.TempDir(), "a2a-control.sqlite")
-		// SQLite's desktop Profile adapter deliberately rejects a world-
-		// readable directory even in tests. testing.TempDir permissions vary
-		// by platform, so tighten the exact profile directory explicitly.
-		if err := os.Chmod(filepath.Dir(path), 0700); err != nil {
-			t.Fatal(err)
-		}
+		path := filepath.Join(testprofile.Dir(t), "a2a-control.sqlite")
 		first, err := sqliteadapter.CreateNew(t.Context(), path)
 		if err != nil {
 			t.Fatal(err)
@@ -217,11 +212,11 @@ func TestRealPostgresAndSQLiteA2AControlAdmissionAcrossConnections(t *testing.T)
 		if dsn == "" {
 			t.Skip("requires disposable PostgreSQL test service")
 		}
-		firstDB, isolated := managedRecoveryDatabase(t, dsn)
+		firstDB, isolated := isolatedPostgresDatabase(t, dsn)
 		if err := postgresadapter.Migrate(firstDB); err != nil {
 			t.Fatal(err)
 		}
-		secondDB := openManagedRecoveryDB(t, isolated)
+		secondDB := openPostgresDatabase(t, isolated)
 		testSQLA2AControlFencing(t, postgresadapter.NewKernelStore(firstDB), postgresadapter.NewKernelStore(secondDB))
 	})
 }

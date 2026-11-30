@@ -5,12 +5,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"os"
 	"path/filepath"
 	"testing"
 	"time"
 
 	sqlite "github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-sqlite"
+	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-sqlite/profile/testprofile"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/runrelation"
 )
@@ -19,20 +19,15 @@ import (
 // GOWORK=off, first against the local coordinated cohort and then against
 // immutable published module tags with NO filesystem replace directives.
 var (
-	_ kernel.Store                    = (*sqlite.Store)(nil)
-	_ kernel.ExecutionStore           = (*sqlite.Store)(nil)
-	_ kernel.ControlStore             = (*sqlite.Store)(nil)
+	_ kernel.Store = (*sqlite.Store)(nil)
+
 	_ runrelation.Store               = (*sqlite.RunRelationStore)(nil)
 	_ runrelation.ReconciliationPager = (*sqlite.RunRelationStore)(nil)
 )
 
 func TestStandaloneSQLiteConsumerPersistsSnapshotAndRelation(t *testing.T) {
 	ctx := context.Background()
-	privateDir := filepath.Join(t.TempDir(), "private")
-	if err := os.Mkdir(privateDir, 0700); err != nil {
-		t.Fatal(err)
-	}
-	path := filepath.Join(privateDir, "runtime.sqlite")
+	path := filepath.Join(testprofile.Dir(t), "runtime.sqlite")
 	store, err := sqlite.CreateNew(ctx, path)
 	if err != nil {
 		t.Fatal(err)

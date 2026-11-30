@@ -11,10 +11,10 @@ import (
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/budget"
 )
 
-// Keep the existing PostgreSQL physical table so adopting a shared transaction
-// does not duplicate or silently abandon historical reservations and receipts.
-const Table = "agent_harness_budgets"
-const SQLiteDDL = "CREATE TABLE agent_harness_budgets (id TEXT PRIMARY KEY, revision INTEGER NOT NULL CHECK(revision > 0), payload_json TEXT NOT NULL)"
+// The native Runtime is the sole ledger writer. The new profile has its own
+// table; the retired Host table is rejected before any migration.
+const Table = "agent_runtime_budgets"
+const SQLiteDDL = "CREATE TABLE agent_runtime_budgets (id TEXT PRIMARY KEY, revision INTEGER NOT NULL CHECK(revision > 0), payload_json TEXT NOT NULL)"
 
 type Record struct {
 	ID          string `gorm:"primaryKey;size:64"`

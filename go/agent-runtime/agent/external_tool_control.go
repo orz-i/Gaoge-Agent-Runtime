@@ -7,7 +7,6 @@ import (
 	"strings"
 
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/budget"
-	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/internal/featurecontrol"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/tools"
 )
@@ -40,11 +39,8 @@ type ExternalToolNoEffectVerifier interface {
 }
 
 type externalToolCancellation struct {
-	Receipt        ExternalToolNoEffectReceipt `json:"receipt"`
-	Call           tools.Call                  `json:"call"`
-	GrantID        string                      `json:"grantID"`
-	SourceRevision uint64                      `json:"sourceRevision"`
-	SourceHash     string                      `json:"sourceHash"`
+	EffectID       string `json:"effectID"`
+	SourceRevision uint64 `json:"sourceRevision"`
 }
 
 func controlIdentity(value string) bool {
@@ -52,15 +48,15 @@ func controlIdentity(value string) bool {
 }
 
 type originalExternalControlWait struct {
-	snapshot   kernel.Snapshot
-	state      runState
-	grant      kernel.ChildExecutionGrant
-	request    tools.ExecutionRequest
-	returnHash string
+	snapshot kernel.Snapshot
+	state    runState
+	effect   kernel.Effect
+	request  tools.ExecutionRequest
+	receipt  *ExternalToolNoEffectReceipt
 }
 
-// VerifyExternalToolControlWait checks native callback return before the owner
-// elects a no-effect receipt. The owner independently checks its own election.
+// VerifyExternalToolControlWait checks the original native Tool Effect. The
+// external owner separately validates its operation and withdrawal.
 func (r *Runner) VerifyExternalToolControlWait(ctx context.Context, revision uint64, control ExternalToolControl) error {
 	_, err := r.externalControlWait(ctx, revision, control)
 	return err
@@ -79,58 +75,47 @@ func (r *Runner) externalControlWait(ctx context.Context, revision uint64, c Ext
 		return out, err
 	}
 	out.snapshot, out.state = s, state
-	if s.Run.Kind != RunKind || s.Run.Actor != c.Actor || s.Run.ParentRunID != "" {
+	if s.Run.Actor != c.Actor || s.Run.LogicalParentRunID != c.ParentRunID {
 		return out, ErrToolReceiptMismatch
 	}
 	if previous := state.ExternalToolCancellation; previous != nil {
-		if previous.Receipt.ExternalToolControl != c {
-			return out, ErrToolReceiptMismatch
-		}
-		out.request = tools.ExecutionRequest{RunID: c.RunID, Call: tools.CloneCall(previous.Call)}
-		if previous.Call.ID != c.CallID || !previous.validSource(s) {
+		if s.Run.Status != kernel.RunStatusRunning || previous.SourceRevision == 0 || previous.SourceRevision >= s.Run.Revision {
 			return out, ErrToolReceiptMismatch
 		}
 		if revision != s.Run.Revision && revision != previous.SourceRevision {
 			return out, kernel.ErrConflict
 		}
-		return out, r.verifyRecordedControl(ctx, s, previous)
+		effect, err := r.runtime.LoadEffect(ctx, previous.EffectID)
+		if err != nil {
+			return out, err
+		}
+		out.request, err = decodeToolEffectRequest(effect.Input)
+		var receipt ExternalToolNoEffectReceipt
+		if err != nil || effect.RunID != c.RunID || effect.Kind != "tool" || effect.Phase != kernel.EffectConsumed ||
+			out.request.RunID != c.RunID || out.request.Call.ID != c.CallID ||
+			json.Unmarshal(effect.Outcome, &receipt) != nil || receipt.ExternalToolControl != c || !controlIdentity(receipt.ReceiptID) {
+			return out, ErrToolReceiptMismatch
+		}
+		out.receipt = &receipt
+		return out, nil
 	}
 	if s.Run.Revision != revision {
 		return out, kernel.ErrConflict
 	}
 	call, waiting, err := FrozenExternalToolCall(s)
-	if err != nil || !waiting || len(state.DeferredChildren) != 0 {
+	if err != nil || !waiting || state.deferredToolCount() != 0 {
 		return out, errors.Join(ErrToolOutcomeUnknown, err)
 	}
-	wait := state.ToolWait
+	wait := state.toolWait()
 	if wait.SignalID != "" || call.ID != c.CallID || wait.OperationID != c.OperationID || wait.InputDigest != c.InputDigest {
 		return out, ErrToolReceiptMismatch
 	}
-	g, err := r.runtime.LookupChildExecution(ctx, c.RunID)
-	if err != nil {
+	out.request = tools.ExecutionRequest{RunID: c.RunID, Call: tools.CloneCall(call)}
+	effect, err := r.loadOriginalToolEffect(ctx, s, state, out.request)
+	if err != nil || effect.Phase != kernel.EffectPending {
 		return out, errors.Join(ErrToolOutcomeUnknown, err)
 	}
-	out.grant = g
-	out.request = tools.ExecutionRequest{RunID: c.RunID, Call: tools.CloneCall(call)}
-	completion, err := r.runtime.LookupOwnedPhysicalCallbackReturn(ctx, g)
-	if err != nil || !completion.HostCompleted || completion.GrantID != g.ID || completion.ReturnRevision != revision {
-		return out, errors.Join(ErrRootOutcomeUnknown, err)
-	}
-	if completion.ControlCustody != kernel.OwnedCustodyScoped && completion.ControlCustody != kernel.OwnedBoundedApprovalReturn {
-		return out, ErrRootOutcomeUnknown
-	}
-	outcome := kernel.OwnedPhysicalCallbackOutcome{HostCompleted: true, LeaseOwned: completion.LeaseOwned, ControlCustody: completion.ControlCustody, ToolReturns: completion.ToolReturns}
-	if binding, found, bindingErr := originalCallReturn(s, completion, out.request); bindingErr != nil {
-		return out, errors.Join(ErrRootOutcomeUnknown, bindingErr)
-	} else if found && (binding.ReceiptDigest != "" ||
-		(binding.LedgerID != "" && (state.ExternalToolHold == nil || state.ExternalToolHold.LedgerID != binding.LedgerID)) ||
-		(binding.LedgerID == "" && state.ExternalToolHold != nil)) {
-		return out, ErrToolReceiptMismatch
-	}
-	out.returnHash = kernel.ManagedDigest(kernel.OwnedPhysicalCallbackReturnPayload(s, outcome))
-	if out.returnHash != completion.ReturnSourceHash {
-		return out, ErrRootOutcomeUnknown
-	}
+	out.effect = effect
 	return out, nil
 }
 
@@ -149,99 +134,63 @@ func (r *Runner) ReconcileExternalToolNoEffectForControl(ctx context.Context, re
 	if receipt.ExternalToolControl != control || !controlIdentity(receipt.ReceiptID) {
 		return original.snapshot, ErrToolReceiptMismatch
 	}
-	if previous := original.state.ExternalToolCancellation; previous != nil {
-		if previous.Receipt != receipt {
+	if original.receipt != nil {
+		if *original.receipt != receipt {
 			return original.snapshot, ErrToolReceiptMismatch
 		}
-		return original.snapshot, r.retireExternalToolControl(ctx, original.snapshot, previous.GrantID)
+		return original.snapshot, nil
 	}
-	state := original.state
-	if hold := state.ExternalToolHold; hold != nil {
-		if hold.GrantID != original.grant.ID || hold.RequestHash != kernel.ManagedDigest(original.request) {
-			return original.snapshot, ErrToolReceiptMismatch
-		}
-		raw, marshalErr := json.Marshal(receipt)
-		if marshalErr != nil {
-			return original.snapshot, marshalErr
-		}
-		if err = r.settleVerifiedToolReservation(ctx, original.request, func(id string) bool { return id == hold.LedgerID }, budget.Usage{}, raw); err != nil {
-			return original.snapshot, errors.Join(ErrToolOutcomeUnknown, err)
-		}
-	}
-	state.ToolWait, state.ExternalToolHold = nil, nil
-	state.ToolDispatchID = ""
-	state.clearToolAdmission(original.request.Call.ID)
-	state.PendingCalls = remainingPendingCalls(state)
-	state.ExternalToolCancellation = &externalToolCancellation{Receipt: receipt, Call: tools.CloneCall(original.request.Call), GrantID: original.grant.ID, SourceRevision: revision, SourceHash: original.returnHash}
-	next, err := r.applyExternalControlState(ctx, original.snapshot, original.grant, state)
+	raw, err := json.Marshal(receipt)
 	if err != nil {
 		return original.snapshot, err
 	}
-	return next, r.retireExternalToolControl(ctx, next, original.grant.ID)
-}
-
-func (r *Runner) applyExternalControlState(ctx context.Context, s kernel.Snapshot, g kernel.ChildExecutionGrant, state runState) (kernel.Snapshot, error) {
+	var ledger *budget.LedgerMutation
+	if scope := original.snapshot.Run.BudgetScopeID; scope != "" {
+		if r.boundedBudget == nil {
+			return original.snapshot, ErrToolReceiptMismatch
+		}
+		l, res, err := r.boundedBudget.originalDispatchedTool(ctx, scope, original.request)
+		if err != nil {
+			return original.snapshot, errors.Join(ErrToolOutcomeUnknown, err)
+		}
+		ledger, err = budget.PlanLedgerMutation(ctx, l, func(c budget.Coordinator) error {
+			_, err := c.Settle(ctx, scope, res.ID, budget.Usage{}, nil)
+			return err
+		})
+		if err != nil {
+			return original.snapshot, errors.Join(ErrToolOutcomeUnknown, err)
+		}
+	}
+	state := original.state
+	state.clearToolDispatch(original.request.Call.ID)
+	state.removeToolReturn(original.request.Call.ID)
+	state.PendingCalls = remainingPendingCalls(state)
+	delete(state.ToolRequeues, original.request.Call.ID)
+	state.ExternalToolCancellation = &externalToolCancellation{EffectID: original.effect.ID, SourceRevision: revision}
+	s, effect := original.snapshot, original.effect
 	encoded, err := encodeState(state)
 	if err != nil {
 		return s, err
 	}
-	m := kernel.Mutation{Status: s.Run.Status, State: encoded, Checkpoint: s.Checkpoint, ErrorCode: s.Run.ErrorCode, ErrorDetail: s.Run.ErrorDetail}
-
-	source := featurecontrol.Seal(s.Run.ID, s.Run.Revision, "agent_owned_receipt_recovery_source", g.ID, s.State, s.Checkpoint)
-	target := featurecontrol.Seal(s.Run.ID, s.Run.Revision, "agent_owned_receipt_recovery_target", g.ID, encoded, s.Checkpoint)
-	return r.runtime.ApplyOwnedPhysicalRecovery(ctx, g, s.Run.Revision, m, source, target)
-}
-
-func (r *Runner) retireExternalToolControl(ctx context.Context, s kernel.Snapshot, grantID string) error {
-	if !knownRootPhysicalSettlement(s) {
-		return ErrRootOutcomeUnknown
+	m := kernel.Mutation{Ledger: ledger, Status: s.Run.Status, State: encoded, Checkpoint: s.Checkpoint, ErrorCode: s.Run.ErrorCode, ErrorDetail: s.Run.ErrorDetail}
+	if ledger != nil {
+		m.Events = []kernel.EventDraft{{Type: "tool.external_no_effect", Message: control.CallID}}
 	}
-	g, err := r.runtime.LookupChildExecution(ctx, s.Run.ID)
-	if errors.Is(err, kernel.ErrNotFound) {
-		record, loadErr := r.runtime.LoadOwnedRetirement(ctx, grantID)
-		if loadErr != nil {
-			return loadErr
-		}
-		found, ackErr := observeExactOwnedRetirement(ctx, r.runtime, record.Evidence.Grant, s, &record.Evidence.Completion)
-		if !found {
-			return errors.Join(ErrRootOutcomeUnknown, ackErr)
-		}
-		return ackErr
+
+	next := effect
+	next.Phase = kernel.EffectConsumed
+	next.Outcome = raw
+	changes := []kernel.EffectChange{{Before: &effect, After: next}}
+	frontier := s.Run.Frontier
+	if frontier == effect.ID {
+		frontier = ""
 	}
+	result, err := r.applyOperationChanges(ctx, s, m, changes, frontier, true)
 	if err != nil {
-		return err
+		return s, err
 	}
-	if g.ID != grantID {
-		return ErrToolReceiptMismatch
+	if ledger != nil {
+		err = r.boundedBudget.ports.Project(ctx, ledger.Next())
 	}
-	return r.ReconcileRootPhysicalExecution(ctx, s.Run.ID)
-}
-
-// A state field alone cannot assert a previous callback return. Keep the
-// original grant identity verifiable both before and after its retirement.
-func (r *Runner) verifyRecordedControl(ctx context.Context, s kernel.Snapshot, p *externalToolCancellation) error {
-	g, err := r.runtime.LookupChildExecution(ctx, s.Run.ID)
-	var original kernel.OwnedPhysicalCallbackCompletion
-	switch {
-	case err == nil && g.ID == p.GrantID:
-		original, err = r.runtime.LookupOwnedPhysicalCallbackReturn(ctx, g)
-	case errors.Is(err, kernel.ErrNotFound):
-		var record kernel.OwnedRetirementReceipt
-		record, err = r.runtime.LoadOwnedRetirement(ctx, p.GrantID)
-		if err == nil && kernel.ManagedDigest(record.Evidence.Snapshot) != kernel.ManagedDigest(s) {
-			return ErrToolReceiptMismatch
-		}
-		original = record.Evidence.Completion
-	default:
-		return errors.Join(ErrRootOutcomeUnknown, err)
-	}
-	if err != nil || !original.HostCompleted || original.GrantID != p.GrantID || original.ReturnRevision != p.SourceRevision || original.ReturnSourceHash != p.SourceHash {
-		return errors.Join(ErrRootOutcomeUnknown, err)
-	}
-	return nil
-}
-
-func (proof *externalToolCancellation) validSource(s kernel.Snapshot) bool {
-	return proof.SourceRevision != 0 && proof.SourceRevision < s.Run.Revision &&
-		proof.GrantID != "" && len(proof.SourceHash) == 64 && s.Run.Status == kernel.RunStatusRunning
+	return result, err
 }

@@ -18,9 +18,6 @@ import (
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
 	queuecore "github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/queue"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/runrelation"
-	gormpostgres "gorm.io/driver/postgres"
-	"gorm.io/gorm"
-	"gorm.io/gorm/logger"
 )
 
 // This Resumer would be a physical effect if called without the exact
@@ -46,7 +43,7 @@ func TestRealPostgresRedisStaleRevisionSelfWakeupNeverACKsWithoutProof(t *testin
 	// A Redis prefix isolates delivery keys, but Project claims from the whole
 	// PostgreSQL outbox. Keep both reconstructed DB clients in one fixture schema
 	// so another test's wakeup cannot become this Worker's first reported error.
-	db, isolatedDSN := managedRecoveryDatabase(t, dsn)
+	db, isolatedDSN := isolatedPostgresDatabase(t, dsn)
 	dsn = isolatedDSN
 	if err := postgresadapter.Migrate(db); err != nil {
 		t.Fatal(err)
@@ -151,16 +148,7 @@ func TestRealPostgresRedisStaleRevisionSelfWakeupNeverACKsWithoutProof(t *testin
 	}
 	// Reconstruct the consumer from an independent DB client after both
 	// commits to model Worker startup after producer process exit.
-	secondDB, err := gorm.Open(gormpostgres.Open(dsn), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		sqlDB, e := secondDB.DB()
-		if e == nil {
-			_ = sqlDB.Close()
-		}
-	})
+	secondDB := openPostgresDatabase(t, isolatedDSN)
 	secondRT, err := kernel.New(kernel.Dependencies{Store: postgresadapter.NewKernelStore(secondDB)})
 	if err != nil {
 		t.Fatal(err)

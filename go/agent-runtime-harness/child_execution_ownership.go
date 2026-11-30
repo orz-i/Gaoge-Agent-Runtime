@@ -3,6 +3,8 @@ package harness
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"slices"
 	"strings"
 
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/agent"
@@ -71,4 +73,32 @@ func (runner *Runner) validateChildRuntimeOwnership(
 		return ErrConflict
 	}
 	return nil
+}
+
+func (runner *Runner) requireLiveInvocationParents(ctx context.Context, invocation Invocation) error {
+	if invocation.ParentItemID == "" {
+		return nil
+	}
+	proof, err := frozenChildRoot(invocation)
+	if err != nil {
+		return err
+	}
+	root, err := runner.loadFrozenChildRoot(ctx, invocation)
+	if err != nil {
+		return err
+	}
+	// Derive the same ordered transitive Attempt selection as admission.
+	// Do not adopt a current Item owner or permit a missing ancestor.
+	parents, err := runner.freezeChildParentAttempts(ctx, invocation.TurnID, invocation.ParentItemID, root, invocation.ID)
+	if err != nil || !slices.Equal(parents, proof.Parents) {
+		return errors.Join(ErrConflict, err)
+	}
+	if runner.runtime == nil {
+		return ErrConflict
+	}
+	state, err := runner.runtime.Load(ctx, root.ExecutionRefID)
+	if err != nil || state.Run.ID != root.ExecutionRefID || terminalRuntimeStatus(state.Run.Status) {
+		return errors.Join(ErrConflict, err)
+	}
+	return validateRootRuntimeOwnership(root, state)
 }

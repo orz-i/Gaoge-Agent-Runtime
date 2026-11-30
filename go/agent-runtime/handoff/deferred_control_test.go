@@ -6,44 +6,39 @@ import (
 	"testing"
 
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/handoff"
+	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
 )
 
-// An arbitrary Host Run middleware may return from its callback while other
-// effects remain unfinished. A settled Root snapshot alone must NOT lend its
-// cancellation authority to such a composition.
-func TestDeferredControlRejectsOpaqueHostCallbackAndForeignRoutedTwin(t *testing.T) {
+func TestRemoteControlCannotCancelDeferredNativeChild(t *testing.T) {
 	rt, original, model := deferredFixture(t, &deferredHost{})
-	c, err := handoff.NewDeferredAgent(original)
+	c, err := handoff.New(handoff.Config{Local: original, PrepareLocal: true})
 	if err != nil {
 		t.Fatal(err)
 	}
-	parent := verifiedHandoffParent()
-	local := handoff.Delegation{ID: "local", MemberID: "local", ChildRunID: "deferred-local", Goal: "finish", Model: "test", Status: handoff.StatusQueued}
-	_, err = c.StartOrLoad(t.Context(), parent, local)
-	if !errors.Is(err, handoff.ErrChildPending) || model.calls != 0 {
+	parent := persistHandoffParent(t, rt, verifiedHandoffParent())
+	local := handoff.Delegation{ID: "local", MemberID: "local", NativeLocal: true, ChildRunID: "deferred-local", Goal: "finish", Model: "test", Status: handoff.StatusQueued}
+	child, err := c.StartNative(t.Context(), rt, original, parent, local, []byte("{}"))
+	if err != nil || child.Run.Status != kernel.RunStatusRunning || model.calls != 0 {
 		t.Fatalf("original Prepare: %v, calls=%d", err, model.calls)
 	}
-	child, err := rt.Load(t.Context(), local.ChildRunID)
-	if err != nil {
-		t.Fatal(err)
+	if !c.PreparesLocal() || !c.ObservesLocalDelegation(rt, local) {
+		t.Fatal("original prepared native route unavailable")
 	}
-	if !c.SupportsDeferredAgent(rt) || !c.IsDeferredLocalDelegation(rt, local) || c.VerifiedLocalDelegationControl(t.Context(), rt, local, child) {
-		t.Fatalf("arbitrary Host callback claimed physical cancellation")
-	}
-	routed, err := handoff.NewDeferredAgentWithRouting(original, func(d handoff.Delegation) (handoff.DelegationRoute, error) {
-		if d.MemberID == "remote" {
-			return handoff.DelegationRouteRemote, nil
-		}
-		return handoff.DelegationRouteLocal, nil
-	}, handoff.ChildRunnerResolverFunc(func(context.Context, handoff.Delegation) (handoff.ChildRunner, error) {
+	routed, err := handoff.New(handoff.Config{Local: original, PrepareLocal: true, Remote: handoff.ChildRunnerResolverFunc(func(context.Context, handoff.Delegation) (handoff.ChildRunner, error) {
 		return original, nil
-	}))
+	})})
 	if err != nil {
 		t.Fatal(err)
 	}
 	foreign := local
 	foreign.MemberID = "remote"
-	if routed.IsDeferredLocalDelegation(rt, foreign) || routed.VerifiedLocalDelegationControl(t.Context(), rt, foreign, child) {
+	foreign.Remote, foreign.NativeLocal, foreign.Model = true, false, ""
+	_, err = routed.CancelRemoteDelegation(t.Context(), rt, foreign, parent.Run, child)
+	if routed.ObservesLocalDelegation(rt, foreign) || !errors.Is(err, handoff.ErrChildRunUnverified) {
 		t.Fatal("remote same-Kernel twin borrowed local execution authority")
+	}
+	after, err := rt.Load(t.Context(), child.Run.ID)
+	if err != nil || after.Run.Revision != child.Run.Revision || after.Run.Status != kernel.RunStatusRunning {
+		t.Fatalf("rejected remote control changed the native child: %+v %v", after.Run, err)
 	}
 }

@@ -1,5 +1,136 @@
 # Breaking changes (pre-stable Beta)
 
+## PR #164 Agent-centric runtime
+
+- Use `harness.OpenAgentSession` and `harness.AgentSessionOptions` for text,
+  tools and named Agents. Put the model, instructions, output ceiling and
+  limits in `ConfigSnapshot.AgentSpec`. Supply the selected model's context
+  window through `Context.ResolveWindow`. The text-only constructor is retired.
+- Compose Agent with the fixed `BoundedContext`, `ContextSummary`,
+  `BoundedBudget`, approval and Tool timeline stages as needed. The executable
+  Run, Model and Tool middleware registrations and alternate Managed execution
+  configuration are retired. Observer and request preparation ports remain.
+- `harness.NewContextSummaryAdapter` takes a Context manager and a model
+  window resolver. It constructs Context and Summary over the same Host
+  Store. The Agent reads queued input before freezing its next Model request.
+- Custom `kernel.Store` implementations use the original `Commit`
+  transaction and support `LoadEffect`, child Run lookups and the native
+  execution lease. Replace callback grant, transfer, custody and retirement
+  operations with original Run and Effect observations. The Store commits
+  operation admission, receipt, consumption and usage with the Run.
+- Use `agent.Runner.Resume`, `agent.Runner.Cancel`, and the original model and Tool
+  outcome verifiers for execution and recovery. A product Item projects the
+  Session and cannot qualify dispatch or cancellation. The old Harness
+  dispatch settlement, cancellation election and interaction claim ports
+  are retired.
+- Read completed or consumed model results with `agent.ReadModelResponse`.
+  SharedBudget retains settlement qualification and usage. The original
+  Effect is the complete response source. A selected Model can implement
+  `agent.ModelOutcomeVerifier` to verify an outstanding provider outcome.
+- Generic Interaction IDs bind the original Run. Retry keeps the historical
+  response and gives the replacement Run a fresh Interaction identity.
+  If a request stops after a child Interaction receipt commits, call
+  `ReconcileInteraction` or resend the identical `ResolveInteraction` request
+  to the original Turn and Interaction. The child can continue while that
+  receipt is its latest event and other Interactions permit continuation.
+  For a committed root receipt, use `ResumeTurn`.
+- Local `handoff.Config.Local` accepts a native `*agent.Runner`.
+  `AgentSessionOptions.RemoteChildren` supplies explicitly selected remote
+  adapters. Remote start and cancellation require the original protocol
+  evidence. The opaque local execution path is retired.
+- Start a local child Agent with `StartRequest.LogicalParentRunID` and the
+  frozen `OriginFingerprint`. Runtime qualifies the original ancestor at
+  creation and execution. Host steering and working-state summary are
+  root-scoped. The Agent's old `ParentRunID`, `DisableInputs` and Start or
+  approval preflight hooks are retired.
+- Tool Effects and budget reservations use bounded internal IDs. Original Run
+  and Tool call IDs remain in the operation request and receipt. Budget
+  consumers that construct or inspect a Tool reservation use
+  `budget.ToolReservationID(runID, callID)`.
+- Runtime SQLite uses profile v18 and Harness SQLite uses profile v5.
+  PostgreSQL verifies the native Effect v18 marker before writing. Draft v17
+  used a different Tool Effect ID, even where SQL columns match. Initialize a
+  fresh profile and preserve the old profile with its original writer for
+  reconciliation or export.
+
+The remaining entries record earlier beta changes. The PR #164 contract above
+supersedes the retired execution and profile descriptions.
+
+## Agent hot state and immutable history (AC-04)
+
+The existing Run Create/Commit transaction now stores sealed Agent history
+as immutable ordered entries, selected by the current hot State envelope.
+The complete logical Snapshot is reconstructed byte-for-byte before exposure
+or authority verification. Pending model requests retain only their unmatched
+raw bytes plus references to the exact transcript suffix of the same revision;
+pending receipts stay in hot state. No logical Agent wire or SQL schema change
+is required for this refinement. Do not mix writers.
+The SQLite v14 and matching PostgreSQL layout require a fresh Profile;
+earlier Profiles remain unchanged. Do not decode the internal state column
+as logical Agent JSON or mix old/new writers.
+
+## Native Agent budget (AC-04)
+
+The BoundedBudget adapter must use exactly the same native Run and ledger
+Store instance as Runtime. The split-store Model/Tool reservation, dispatch,
+receipt, and finish paths are retired. Host scope resolution enrolls the Run
+at creation; later accounting reads that binding. Projection follows the
+native commit. Legacy split-store execution state is not migrated or
+requalified; resolve its original obligations with the previous writer.
+
+## Agent-as-Tool composition (AC-05)
+
+Use `handoff.New(handoff.Config{Local: loop, Remote: remoteResolver})` for
+the fixed local Agent and independent remote route. The frozen `Delegation.Remote`
+bit is the only local/remote selector. Removed `NewRouted`, `NewDeferredAgent`,
+`NewAgentWithRemote`, `NewDeferredAgentWithRemote`, `NewDeferredAgentWithRouting`,
+the route classifier and duplicate ownership-query APIs; no aliases remain.
+`PrepareLocal: true` calls the same local Agent's `PrepareRun`; the Host later
+invokes that original Agent's `Resume`. Custom nonremote resolvers use `Opaque`
+and cannot acquire local authority from a resolved Agent or matching Run ID.
+A fixed custom `Local` must explicitly implement `LocalKernelChildRunner` to
+attest Kernel ownership. Native observation uses `LocalAgent` and
+`ObservesLocalDelegation`; physical control still requires the original custody
+proof. Remote authorization, signed shadow receipts and protocol cancellation
+remain independent. This composition change adds no persisted state.
+
+## Unified Tool return frontier and recovery (AC-05)
+
+The private sealed Agent state is now `agent-state-opaque-v5`. Pending Calls
+retain their original identity exactly once. Waits and terminal receipts share
+one CallID-bound return collection, including the original wait evidence when
+available. Root and parented physical Agent admissions use one native leased
+execution and retirement protocol. Receipt-only recovery consumes the original
+returned callback and never opens an independent Tool execution lease. An
+unresolved physical child retains its ancestor fence and must not borrow a
+Root's deferred-control authority.
+
+Removed `budget.Coordinator.DispatchTool` and `ResolveUnsentTool`; native
+Agent accounting uses `PlanDispatch` and the sealed `PlanUnsentToolDispatch`
+in its existing atomic Run transition. Unmetered Tool recovery is also bound
+to the original Call digest and physical callback return. This is not new
+approval custody, provider completion or budget authority. Complete old
+obligations with the previous writer and retain its Profile; use a fresh
+Profile for the new writer. No in-place migration or old-state fallback.
+
+## Unified Agent call allowance (AC-05)
+
+`agent.StartRequest` and `harness.StartRequest` now accept one
+`CallAllowance`, with optional `Renewal *AutoAllowancePolicy`. The separate
+`AutoAllowance` start and Invocation input fields are removed. Manual grants
+accept call increments only; both grant paths extend the same cumulative
+ceiling within the original hard Run limits. The read-only View still exposes
+renewal progress. Host retry seals the single original allowance, including
+its nested renewal policy, and rejects legacy separate-policy inputs.
+Removing the independent admission field also changes Config admission hashes
+for requests without an allowance; use only the new writer on a fresh Profile.
+
+The single allowance record
+contains the ceiling, renewal policy and progress. Older sealed states are
+rejected rather than interpreting a previously automatic policy as manual.
+Finish original obligations with the prior writer and retain its Profile;
+use a fresh Profile for the new writer. No in-place data migration is provided.
+
 ## Owned physical callback entry and no-entry retirement
 
 Custom `OwnedPhysicalExecutionStore` adapters must implement
@@ -3349,3 +3480,40 @@ The continuation-claim Item is now separate from a persisted completion Item, wr
 - **No late physical effects after cancellation ACK:** A2A `ResumeRun` and `CancelRun` now serialize their *external* operation admission through the original signed Kernel revision CAS and preserve an exclusive pending physical intent until the original callback actually returns. `LoadRun` and subsequent Controls return `ErrRemoteOutcomeUnknown` rather than certifying remote terminal status while a submitted Send/Cancel may still begin. A pending, returned cancellation response is not permission to resend `CancelTask`; the original remote task may be reconciled via read-only GET once the physical return marker has been durably recorded.
 - **Caller Revision remains authoritative:** `Plugin.ResumeRun`/`Plugin.Cancel` no longer rebind stale `expectedRevision` requests to a newer remote input wait after Host routing. A changed revision fails with `kernel.ErrConflict` before external calls. Remote GetTask transport errors are returned as stable non-sensitive unknown-outcome errors, not untrusted provider text.
 - **Unresolved after crash:** previously admitted sends/cancels without a durable original callback-return fact remain blocked for explicit operator/remote-provider reconciliation. No timeout-based re-admission, response-ID de-duplication assumption, legacy proof compatibility, or synthetic no-effect ACK is introduced. The A2A evaluation corpus is now revision 3.
+
+
+### AC-07 continuation and relation hard cut
+
+- The continuation queue and Job schema are v2; use the exported
+  `continuation.QueueName`, `JobKind`, and `SchemaVersion`. No v1 job
+  compatibility decoder or dual dispatch path. Existing deployments must
+  stop old consumers and reconcile original in-flight Runtime facts before
+  switching to a new queue profile.
+- `NewScheduler` consumes committed Wakeup metadata directly; remove
+  `TriggerRegistration`, `RegisterTriggers`, `continuationadapter.Triggers`
+  and the redundant `continuationadapter.Resumers` wrapper; register the same
+  Runner directly with `RegisterResumer(agent.RunKind, runner)`. Use `TriggerRunReady`, `TriggerToolWait`
+  (exact wait generation), or `TriggerChildTerminal` (original relation).
+- Reconciliation requires bounded paging. Remove `ListAll`,
+  `ListReconcileCandidates`, `MarkObserved`, and `ReconcileGuard`; use
+  `GetByChild`, `ListChildren`, `ListReconcilePage`, and the delivery-only
+  `MarkEnqueued` watermark.
+- Workers no longer serialize Run IDs in a process-local lock. All actual
+  resumers must enforce original Runtime execution ownership and CAS; Queue
+  leases remain delivery leases.
+
+### AC-08 Context authority and archive hard cut
+
+- Removed `Manager.Capture`, `CaptureRequest`, `Manager.BindModelWindow`,
+  `Manager.CompactToolResults` and `ToolCompactionResult`. Agent sampling
+  retains its original Runtime history; Host transcript evolution uses
+  `Open`, and pressure candidates use `CompactToolPressure` /
+  `CompactPortable` followed by `Rollover` when committed. A rollover seals
+  only a valid, complete Tool transcript.
+- All structured Context artifacts use the lossless JSON encoding, including
+  values representable as float64. Unmarked structured artifacts are rejected.
+  Text-only artifacts retain their encoding. Pressure markers use fixed-width
+  byte counts to avoid recursively archiving already-compacted markers.
+- This is a fresh-profile cut. Resolve original in-flight obligations with
+  the old writer and retain/export the old profile before switching; do not
+  reinterpret old archive IDs or mix writers.

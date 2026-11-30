@@ -175,43 +175,36 @@ func (p *summaryCorePorts) BindSummary(_ context.Context, cursor SummaryCursor, 
 
 type summaryCoreFaultStore struct {
 	*memory.Store
-	event string
-	after bool
-	fired bool
+	event     string
+	after     bool
+	fired     bool
+	blockRead bool
 }
 
-func (s *summaryCoreFaultStore) Apply(ctx context.Context, id string, revision uint64, mutation kernel.StoreMutation) (kernel.Snapshot, error) {
+func (s *summaryCoreFaultStore) Load(ctx context.Context, id string) (kernel.Snapshot, error) {
+	if s.blockRead {
+		s.blockRead = false
+		return kernel.Snapshot{}, errSummaryCoreCrash
+	}
+	return s.Store.Load(ctx, id)
+}
+
+func (s *summaryCoreFaultStore) Commit(commitCtx context.Context, commitID string, commitRev uint64, commitMutation kernel.StoreMutation, commitAuth kernel.CommitAuthority) (kernel.Snapshot, bool, error) {
 	if !s.fired {
-		for _, event := range mutation.Events {
+		for _, event := range commitMutation.Events {
 			if event.Type == s.event {
 				s.fired = true
 				if s.after {
-					if _, err := s.Store.Apply(ctx, id, revision, mutation); err != nil {
-						return kernel.Snapshot{}, err
+					if _, _, err := s.Store.Commit(commitCtx, commitID, commitRev, commitMutation, commitAuth); err != nil {
+						return kernel.Snapshot{}, false, err
 					}
+					s.blockRead = true
 				}
-				return kernel.Snapshot{}, errSummaryCoreCrash
+				return kernel.Snapshot{}, false, errSummaryCoreCrash
 			}
 		}
 	}
-	return s.Store.Apply(ctx, id, revision, mutation)
-}
-
-func (s *summaryCoreFaultStore) ApplyExecution(ctx context.Context, lease kernel.ExecutionLease, revision uint64, mutation kernel.StoreMutation) (kernel.Snapshot, error) {
-	if !s.fired {
-		for _, event := range mutation.Events {
-			if event.Type == s.event {
-				s.fired = true
-				if s.after {
-					if _, err := s.Store.ApplyExecution(ctx, lease, revision, mutation); err != nil {
-						return kernel.Snapshot{}, err
-					}
-				}
-				return kernel.Snapshot{}, errSummaryCoreCrash
-			}
-		}
-	}
-	return s.Store.ApplyExecution(ctx, lease, revision, mutation)
+	return s.Store.Commit(commitCtx, commitID, commitRev, commitMutation, commitAuth)
 }
 
 func newSummaryCoreFixture(t *testing.T, store kernel.Store) (*Runner, *kernel.Runtime, *summaryCorePorts, *summaryCoreModel, *modelRetryTestClock, StartRequest) {
@@ -259,7 +252,7 @@ func summaryCoreRunner(t *testing.T, rt *kernel.Runtime, ports *summaryCorePorts
 	if err != nil {
 		t.Fatal(err)
 	}
-	runner, err := NewRunner(Dependencies{Runtime: rt, Model: provider, Clock: clock, RunMiddleware: []plugin.RunMiddleware{bounded}, ContextSummary: summary, Observers: observers})
+	runner, err := NewRunner(Dependencies{Runtime: rt, Model: provider, Clock: clock, ContextSummary: summary, Observers: observers})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -285,7 +278,7 @@ func TestContextSummaryNativeSuccessHasOneReceiptAndOneBusinessCall(t *testing.T
 		t.Fatal("summary or business lost its purpose/tool/cap boundary")
 	}
 	if len(view.Messages) != 2 || model.TextValue(view.Messages[1].Content) != "business answer" || ports.current.Window.WorkingState == nil ||
-		!VerifyWorkingStateSummaryOrigin(snapshot, ports.current.Window.WorkingState, "session", request.Actor, request.Thread) {
+		!VerifyWorkingStateSummaryOrigin(t.Context(), rt, snapshot, ports.current.Window.WorkingState, "session", request.Actor, request.Thread) {
 		t.Fatal("summary became a business response or lost verifiable origin")
 	}
 	for _, artifact := range ports.artifacts {
@@ -504,7 +497,7 @@ func TestContextSummaryNextTurnUpdatesOnlyVerifiedAutomaticState(t *testing.T) {
 			if ports.current.Window.WorkingState.Version != wantVersion || len(provider.calls()) != wantCalls {
 				t.Fatalf("automatic origin did not govern update: version=%d calls=%d", ports.current.Window.WorkingState.Version, len(provider.calls()))
 			}
-			if !corruptOrigin && (!VerifyWorkingStateSummaryOrigin(second, ports.current.Window.WorkingState, "session", request.Actor, request.Thread) ||
+			if !corruptOrigin && (!VerifyWorkingStateSummaryOrigin(t.Context(), rt, second, ports.current.Window.WorkingState, "session", request.Actor, request.Thread) ||
 				len(ports.current.Window.WorkingState.EvidenceRefs) <= len(priorState.EvidenceRefs)) {
 				t.Fatal("automatic V2 lost native provenance or old evidence")
 			}
