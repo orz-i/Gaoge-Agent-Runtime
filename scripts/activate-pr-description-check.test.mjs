@@ -105,13 +105,13 @@ test("readiness paginates open PRs instead of checking only the first page", () 
   assert.ok(calls.every((call) => !call.method));
 });
 
-test("the standalone workflow is read-only and the old required gate remains during staged rollout", () => {
+test("the standalone workflow owns description validation without heavy CI triggers", () => {
   const workflow = readFileSync(new URL("../.github/workflows/pr-description.yml", import.meta.url), "utf8");
   const ci = readFileSync(new URL("../.github/workflows/ci.yml", import.meta.url), "utf8");
   assert.match(workflow, /types: \[opened, reopened, synchronize, edited, ready_for_review\]/u);
   assert.match(workflow, /group: pr-description-/u);
   assert.match(workflow, /timeout-minutes: 3/u);
   assert.doesNotMatch(workflow, /pull_request_target|write|pnpm install|setup-go/u);
-  assert.match(ci, /types: \[opened, reopened, synchronize, edited, ready_for_review, converted_to_draft\]/u);
-  assert.match(ci, /run: node scripts\/check-pr-body-format\.mjs/u);
+  assert.match(ci, /types: \[opened, reopened, synchronize, ready_for_review, converted_to_draft\]/u);
+  assert.doesNotMatch(ci, /run: node scripts\/check-pr-body-format\.mjs/u);
 });

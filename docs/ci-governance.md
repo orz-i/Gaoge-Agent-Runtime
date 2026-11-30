@@ -21,9 +21,9 @@ skipped result, for intermediate task evidence. On Ready, every Full dependency
 must actually succeed; a prior Fast result, cancelled run, partial coverage,
 or manual milestone cannot satisfy the required merge contexts. Converting a
 PR back to Draft also triggers the two profiles' reevaluation. Manual milestones
-use a distinct concurrency group and cannot cancel mandatory main-push CI. Full validates
-the PR description; until the separate required-description rollout below,
-`edited` remains a trigger.
+use a distinct concurrency group and cannot cancel mandatory main-push CI. The
+independent PR description workflow validates the PR description and is a
+required status check; editing a description does not rerun heavy CI.
 
 The Fast floor runs even for docs and conservative impact fallback. The existing
 impact collector adds affected optional modules for scoped changes, or known
@@ -64,8 +64,9 @@ reuse Full evidence after code/base changes.
 Initial baseline: GAR-3 CI run 45935872091 took 13m24s on the critical path
 and approximately 79 accumulated job-minutes (not billing minutes). The
 Fast target of 2–4m and the Full speedup must be measured on actual hosted runs;
-local warm-cache test time is not a hosted CI result. No repository permissions
-or branch-protection settings are changed by this profile implementation.
+local warm-cache test time is not a hosted CI result. This governance PR
+explicitly activates the independent description check in branch protection;
+no other repository permission is changed.
 
 ## Historical P0–P2 baseline
 
@@ -84,18 +85,19 @@ median was 14m50s, so the roughly 60% P0-to-P1 reduction must not be described a
 a 60% reduction in normal compute usage. All three denominators were 45,193 Go
 statements. Main/warm-cache and representative-PR validation remains pending.
 
-## Safely separating PR description checks
+## Independent PR description check
 
 `pr-description.yml` reports **Pull request Markdown description** with a
 separate concurrency group and read-only permissions. It needs no Go toolchain,
 workspace dependencies, database services, or publication credentials.
 
-This first stage deliberately retains `edited` and the description validator in
-`ci.yml`. Removing either before branch protection requires the new check would
-allow a malformed description edit to bypass the old required quality gate.
-Consequently, **editing a description still reruns heavy CI during this stage**.
+The main branch protection requires this check alongside the existing quality
+aggregate. The code-validation workflow excludes `edited` and no longer
+duplicates the description validator. `pr-description.yml` retains `edited` so
+description-only changes still receive prompt validation.
 
-An administrator performs the cutover only after this PR is merged:
+For repositories that have not yet configured the check, the activation helper
+performs a readiness check before an additive protection update:
 
 1. Update existing open PRs to the accepted default branch and wait for the new
    description check to succeed on the commit evaluated by GitHub. Normally
@@ -119,15 +121,9 @@ An administrator performs the cutover only after this PR is merged:
    rejects missing/failed/skipped/cancelled description checks, retains every
    existing required check and app binding, and preserves strict protection.
    No repository settings are changed without `--apply`.
-4. In a follow-up PR, remove `edited` and the legacy description-validation step
-   from **only** `ci.yml`, and update the staged-rollout assertion in
-   `activate-pr-description-check.test.mjs`. Keep `edited` in
-   `pr-description.yml`. At that point, editing a description reruns only the
-   independent required check and no longer cancels the code-validation run.
-
 Do not use top-level path filtering to skip required workflows, and do not
 rename existing required checks during this cutover. Rollback restores the old
-CI trigger/validator before removing the independent required check.
+CI trigger/validator only after restoring the independent required check.
 
 ## Required checks and advisory reports
 
@@ -171,15 +167,20 @@ CI_TIMING_DIRECTORY="$PWD/artifacts/ci-timings" node scripts/ci-timings.mjs --su
 
 ## P1: complete suites and coverage
 
-`scripts/go-workspace-layout.mjs` partitions all 14 workspace modules exactly
+`scripts/go-workspace-layout.mjs` partitions all 15 workspace modules exactly
 once in each full coverage/race matrix, with `fail-fast: false` and isolated
-runners. Core, nested task-agent, and independent Transport remain mandatory.
+runners. Historically expensive SQLite, Harness SQLite, and nested task-agent
+modules have independent jobs so they cannot serialize behind unrelated
+modules. Core and independent Transport remain mandatory.
 
 | Shard | Modules |
 | --- | --- |
-| core | Core, Postgres, Redis, MCP, OTel, A2A |
-| sqlite | Kernel SQLite, Harness SQLite |
-| adapters | Provider, Harness, task-agent, Harness-Postgres, HTTP, Transport |
+| core | Core, Postgres |
+| sqlite | Kernel SQLite |
+| harness-sqlite | Harness SQLite |
+| task-agent | nested task-agent |
+| harness | Harness, Harness-Postgres |
+| adapters | Provider, MCP, OTel, A2A, ACP, Redis, HTTP, Transport |
 
 All use `./... -count=1`, plus the original race or atomic `-coverpkg=./...`
 flags. Coverage execution replaces the extra plain Go pass; Vitest coverage
@@ -189,7 +190,7 @@ security, and local/release `make check`/`make coverage` scope is unchanged.
 Never run tidy alongside tests in one checkout: it edits module files temporarily.
 
 Successful coverage shards upload exact module/commit manifests. The final gate
-requires this run's three artifacts and 14 profiles, rejects stale/incomplete/
+requires this run's six artifacts and 15 profiles, rejects stale/incomplete/
 unexpected/malformed data, then computes the existing source-block union and
 **70% statement floor**. Duplicate blocks count once; zero-execution statements
 stay in the denominator; shard percentages are never averaged. TS floors are
@@ -247,8 +248,8 @@ node --test scripts/ci-impact.test.mjs
 
 - [ ] Merge this PR only after review and current required checks pass; no auto-merge.
 - [ ] Observe main's complete run, including Collector and new build-cache saves.
-- [ ] Follow the staged description-check cutover above; until then `edited`
-      still reruns heavy CI. Do not claim this benefit has shipped.
+- [x] The independent description check is required on `main`; `edited` remains
+      only on `pr-description.yml` and no longer reruns heavy CI.
 - [ ] Measure representative later PRs: warm/cold cache, p50/p90 feedback,
       accumulated runner time, queueing and cancelled/edited-triggered work.
 - [ ] Compare real docs/TS/Transport/Harness/high-risk shadow reports with full

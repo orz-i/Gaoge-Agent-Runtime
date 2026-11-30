@@ -10,7 +10,7 @@ export function mergeGoCoverage(source, output, { commit = process.env.GITHUB_SH
   const entries = readdirSync(source, { withFileTypes: true });
   if (entries.some((entry) => !entry.isDirectory()) ||
       JSON.stringify(entries.map((entry) => entry.name).sort()) !== JSON.stringify(expectedDirectories)) {
-    throw new Error("coverage requires exactly the three current shard artifacts");
+    throw new Error("coverage requires exactly the current shard artifacts");
   }
   const profiles = [];
   for (const shard of Object.keys(shards)) {

@@ -27,6 +27,9 @@ test("shards partition all 15 go.work modules exactly once, including the nested
   assert.throws(() => validateLayout({ ...shards, extra: [modules[0]] }), /exactly once/u);
   assert.throws(() => validateLayout({ ...shards, sqlite: [] }), /exactly once/u);
   assert.throws(() => validateLayout({ ...shards, sqlite: ["go/unknown"] }), /exactly once/u);
+  assert.deepEqual(shards.sqlite, ["go/agent-runtime-sqlite"]);
+  assert.deepEqual(shards["harness-sqlite"], ["go/agent-runtime-harness-sqlite"]);
+  assert.deepEqual(shards["task-agent"], ["go/agent-runtime-harness/examples/task-agent"]);
   for (const mode of ["test", "race", "coverage"]) {
     assert.deepEqual(selectModules(mode, []).selected, modules);
     for (const shard of Object.keys(shards)) assert.deepEqual(selectModules(mode, [`--shard=${shard}`]).selected, shards[shard]);

@@ -30,7 +30,7 @@ test("documentation/TypeScript/Transport suggestions never change actual full ex
     assert.equal(result.recommendation, recommendation);
     assert.equal(result.mode, "shadow");
     assert.equal(result.execution, "full");
-    assert.equal(result.coveragePolicy, "complete-14-module-union-required");
+    assert.equal(result.coveragePolicy, "complete-15-module-union-required");
     assert.ok(!Object.hasOwn(result, "skip") && !Object.hasOwn(result, "runJobs"));
     assert.ok(result.checks.includes("security") && result.checks.includes("codeql"));
   }
@@ -223,7 +223,7 @@ test("shadow CI publishes evidence but has no outputs or validation-job consumer
   assert.doesNotMatch(ci, /needs\.impact\.outputs|fromJSON\([^\n]*impact|CI_IMPACT_MODE|paths-ignore:|\n\s+paths:/u);
   assert.match(ci, /needs: \[quality-main, race,/u);
   assert.doesNotMatch(ci, /needs: \[[^\]]*\bimpact\b/u);
-  assert.equal([...ci.matchAll(/shard: \[core, sqlite, adapters\]/gu)].length, 2);
+  assert.equal([...ci.matchAll(/shard: \[core, sqlite, harness-sqlite, task-agent, harness, adapters\]/gu)].length, 2);
   assert.match(ci, /merge-go-coverage\.mjs coverage\/go-shards/u);
   const makefile = readFileSync(new URL("../Makefile", import.meta.url), "utf8");
   assert.match(makefile, /node --test[^\n]*scripts\/ci-impact\.test\.mjs/u);
