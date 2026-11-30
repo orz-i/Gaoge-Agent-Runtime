@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { run } from "./release-command.mjs";
+import { runPublishedGoCommand } from "./published-go-command.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const version = readFileSync(path.join(root, "VERSION"), "utf8").trim();
@@ -25,7 +26,7 @@ try {
     checkTypeScriptConsumer(path.resolve(root, packDirectory));
     console.log(`Agent Runtime ${version} packed TypeScript consumer gate passed`);
   } else {
-    for (const name of modules) checkGoConsumer(name);
+    for (const name of modules) await checkGoConsumer(name);
     if (!published) checkTypeScriptConsumer(temporary);
     console.log(published
       ? `Agent Runtime ${version} published Go consumer gate passed (no replaces)`
@@ -35,17 +36,18 @@ try {
   rmSync(temporary, { recursive: true, force: true });
 }
 
-function checkGoConsumer(name) {
+async function checkGoConsumer(name) {
   const consumer = path.join(temporary, name);
   mkdirSync(consumer);
+  const runGo = published ? runPublishedGoCommand : run;
   const replacements = published ? "" : modules
     .map((moduleName) => `replace github.com/orz-i/Gaoge-Agent-Runtime/go/${moduleName} => ${JSON.stringify(path.join(root, "go", moduleName).replaceAll("\\", "/"))}`)
     .join("\n");
   writeFileSync(path.join(consumer, "go.mod"), `module example.com/${name}-consumer\n\ngo 1.26\n\nrequire github.com/orz-i/Gaoge-Agent-Runtime/go/${name} v${version}\n\n${replacements}\n`);
   writeFileSync(path.join(consumer, "runtime_test.go"), readFileSync(path.join(consumers, "go", `${name}_test.go`)));
-  run("go", ["mod", "tidy"], consumer, { ...process.env, GOWORK: "off" });
-  run("go", ["test", "./..."], consumer, { ...process.env, GOWORK: "off" });
-  const dependencies = run("go", ["list", "-deps", "-test", "./..."], consumer, { ...process.env, GOWORK: "off" }, true);
+  await runGo("go", ["mod", "tidy"], consumer, { ...process.env, GOWORK: "off" });
+  await runGo("go", ["test", "./..."], consumer, { ...process.env, GOWORK: "off" });
+  const dependencies = await runGo("go", ["list", "-deps", "-test", "./..."], consumer, { ...process.env, GOWORK: "off" }, true);
   if (dependencies.includes("github.com/orz-i/Gaoge/backend")) {
     throw new Error(`${name} external consumer unexpectedly depends on the Gaoge host`);
   }
