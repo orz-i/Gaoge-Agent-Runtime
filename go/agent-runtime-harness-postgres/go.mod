@@ -4,10 +4,10 @@ go 1.26.0
 
 require (
 	github.com/google/uuid v1.6.0
-	github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime v0.1.0-beta.24
-	github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-harness v0.1.0-beta.24
-	github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-postgres v0.1.0-beta.24
-	github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-sqlite v0.1.0-beta.24
+	github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime v0.1.0-beta.25
+	github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-harness v0.1.0-beta.25
+	github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-postgres v0.1.0-beta.25
+	github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-sqlite v0.1.0-beta.25
 	gorm.io/driver/postgres v1.6.0
 	gorm.io/driver/sqlite v1.6.0
 	gorm.io/gorm v1.31.1

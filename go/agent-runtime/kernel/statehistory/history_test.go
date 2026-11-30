@@ -131,3 +131,28 @@ func TestFrozenRequestSharesOnlyExactOriginalTranscriptBytes(t *testing.T) {
 		t.Fatal("nonmatching request changed", e)
 	}
 }
+
+func TestFrozenRequestWithoutArchivedTranscriptOrInvocation(t *testing.T) {
+	messages := `[{"role":"system","content":"` + strings.Repeat(`original\u003c policy `, 64) + `"}]`
+	original := json.RawMessage(`{"messages":` + messages + `,"modelInvocations":[{"status":"pending","request":{"messages":` + messages + `}}],"_originalStateEvidence":{"version":"` + AgentEvidenceVersion + `","digest":"fixture"}}`)
+	p := Prepare("agent", nil, original, Manifest{}, 1)
+	if p.Manifest.Spans[0].Count != 0 || p.Manifest.Spans[1].Count != 0 || p.Manifest.RequestTails[0] == 0 || len(p.Appends) != 0 {
+		t.Fatalf("expected only an original request reference: %+v", p.Manifest)
+	}
+	hot, m, err := OpenPhysical(p.Physical())
+	if err != nil {
+		t.Fatal(err)
+	}
+	read := func(int, uint64, int) ([]json.RawMessage, error) {
+		t.Fatal("unexpected archive read")
+		return nil, nil
+	}
+	got, err := Restore(hot, m, read)
+	if err != nil || !bytes.Equal(got, original) {
+		t.Fatal("hot-only frozen request changed", err)
+	}
+	m.RequestTails[0]++
+	if _, err = Restore(hot, m, read); err == nil {
+		t.Fatal("changed original request tail accepted")
+	}
+}

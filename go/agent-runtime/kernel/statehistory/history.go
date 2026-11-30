@@ -82,7 +82,24 @@ func fields(raw []byte) map[string]field {
 }
 func exactArray(f field) []json.RawMessage {
 	var all []json.RawMessage
-	if json.Unmarshal(f.value, &all) != nil || !bytes.Equal(array(all), f.value) {
+	if json.Unmarshal(f.value, &all) != nil || len(f.value) < 2 || f.value[0] != '[' {
+		return nil
+	}
+	// Check the exact original separators without constructing a second array.
+	pos := 1
+	for i, item := range all {
+		if i > 0 {
+			if pos >= len(f.value) || f.value[pos] != ',' {
+				return nil
+			}
+			pos++
+		}
+		if len(item) > len(f.value)-pos || !bytes.Equal(f.value[pos:pos+len(item)], item) {
+			return nil
+		}
+		pos += len(item)
+	}
+	if pos != len(f.value)-1 || f.value[pos] != ']' {
 		return nil
 	}
 	return all
@@ -146,17 +163,13 @@ func compactRequests(inv, transcript json.RawMessage) (json.RawMessage, [2]int) 
 	}
 	return inv, tails
 }
-func restoreRequests(state json.RawMessage, tails [2]int) (json.RawMessage, error) {
-	if tails == ([2]int{}) {
-		return state, nil
-	}
-	root := fields(state)
-	transcript := root["messages"].value
-	list := exactArray(root["modelInvocations"])
-	if len(list) == 0 || !activeInvocation(list[len(list)-1]) {
+
+// Restore only the hot invocation, using the original transcript of the
+// same revision. Archived invocations never need to be decoded again.
+func restoreInvocation(inv, transcript json.RawMessage, tails [2]int) (json.RawMessage, error) {
+	if !activeInvocation(inv) {
 		return nil, fmt.Errorf("missing original active request")
 	}
-	inv := list[len(list)-1]
 	for i, n := range tails {
 		if n == 0 {
 			continue
@@ -168,8 +181,7 @@ func restoreRequests(state json.RawMessage, tails [2]int) (json.RawMessage, erro
 		}
 		inv = replace(inv, f, append(head, transcript[len(transcript)-n:]...))
 	}
-	list[len(list)-1] = inv
-	return replace(state, root["modelInvocations"], array(list)), nil
+	return inv, nil
 }
 
 // Only the first-party sealed Agent wire is partitioned. Other feature
@@ -227,7 +239,7 @@ func decompose(kind string, state json.RawMessage) split {
 		}
 		hot = append(hot, state[pos:f.start]...)
 		start := len(hot)
-		hot = append(hot, array(retained)...)
+		hot = appendArray(hot, retained)
 		raw.spans[i] = Span{Start: start, End: len(hot), Count: len(archived), Prefix: i == 1}
 		raw.entries[i] = archived
 		pos = f.end
@@ -238,20 +250,44 @@ func decompose(kind string, state json.RawMessage) split {
 	return raw
 }
 
-func array(items []json.RawMessage) []byte {
-	n := 2
-	for _, item := range items {
-		n += len(item) + 1
-	}
-	result := make([]byte, 0, n)
+func appendArray(result []byte, groups ...[]json.RawMessage) []byte {
 	result = append(result, '[')
-	for i, item := range items {
-		if i != 0 {
-			result = append(result, ',')
+	first := true
+	for _, items := range groups {
+		for _, item := range items {
+			if !first {
+				result = append(result, ',')
+			}
+			first = false
+			result = append(result, item...)
 		}
-		result = append(result, item...)
 	}
 	return append(result, ']')
+}
+
+// The prior manifest already selects the archived prefix/suffix. Reuse that
+// exact selection rather than compressing the previous active request again.
+func previousEntries(previous json.RawMessage, old Manifest) (entries [2][]json.RawMessage) {
+	if old.Spans[0].Count == 0 && old.Spans[1].Count == 0 || old.Digest != sha256.Sum256(previous) {
+		return entries
+	}
+	root := fields(previous)
+	for i, name := range []string{"messages", "modelInvocations"} {
+		s := old.Spans[i]
+		if s.Count <= 0 || s.Generation == 0 {
+			continue
+		}
+		all := exactArray(root[name])
+		if s.Count > len(all) {
+			continue
+		}
+		if s.Prefix {
+			entries[i] = all[:s.Count]
+		} else {
+			entries[i] = all[len(all)-s.Count:]
+		}
+	}
+	return entries
 }
 
 // Prepare compares the exact archived entries against the previous logical
@@ -260,10 +296,7 @@ func array(items []json.RawMessage) []byte {
 // means a new Run or a prior revision with no archived entries.
 func Prepare(kind string, previous, next json.RawMessage, old Manifest, revision uint64) Plan {
 	current := decompose(kind, next)
-	var before split
-	if !old.Empty() {
-		before = decompose(kind, previous)
-	}
+	before := previousEntries(previous, old)
 	p := Plan{Hot: bytes.Clone(current.hot), Manifest: Manifest{Spans: current.spans, RequestTails: current.requestTails, Digest: sha256.Sum256(next)}}
 	for i, items := range current.entries {
 		if len(items) == 0 {
@@ -272,9 +305,9 @@ func Prepare(kind string, previous, next json.RawMessage, old Manifest, revision
 		prior := old.Spans[i]
 		first := 0
 		generation := revision
-		if prior.Count > 0 && prior.Count == len(before.entries[i]) && prior.Count <= len(items) {
+		if prior.Count > 0 && prior.Count == len(before[i]) && prior.Count <= len(items) {
 			equal := true
-			for j, v := range before.entries[i] {
+			for j, v := range before[i] {
 				if !bytes.Equal(v, items[j]) {
 					equal = false
 					break
@@ -337,39 +370,58 @@ func Restore(hot json.RawMessage, m Manifest, read func(int, uint64, int) ([]jso
 	}
 	pos := 0
 	result := make([]byte, 0, len(hot))
+	var transcript json.RawMessage
+	needsRequest := m.RequestTails != ([2]int{})
+	if needsRequest && m.Spans[0].Count == 0 {
+		transcript = fields(hot)["messages"].value
+	}
 	for i, s := range m.Spans {
-		if s.Count == 0 {
+		restoreRequest := i == 1 && needsRequest
+		if s.Count == 0 && !restoreRequest {
 			continue
 		}
-		if s.Count < 0 || s.Generation == 0 || s.Start < pos || s.End <= s.Start || s.End > len(hot) {
+		if s.Count < 0 || s.Count > 0 && s.Generation == 0 || s.Start < pos || s.End <= s.Start || s.End > len(hot) {
 			return nil, fmt.Errorf("invalid state history span")
 		}
-		entries, e := read(i, s.Generation, s.Count)
-		if e != nil {
-			return nil, e
-		}
-		if len(entries) != s.Count {
-			return nil, fmt.Errorf("incomplete state history")
+		var entries []json.RawMessage
+		if s.Count > 0 {
+			var e error
+			entries, e = read(i, s.Generation, s.Count)
+			if e != nil {
+				return nil, e
+			}
+			if len(entries) != s.Count {
+				return nil, fmt.Errorf("incomplete state history")
+			}
 		}
 		var retained []json.RawMessage
-		if e = json.Unmarshal(hot[s.Start:s.End], &retained); e != nil {
+		if e := json.Unmarshal(hot[s.Start:s.End], &retained); e != nil {
 			return nil, e
 		}
-		result = append(result, hot[pos:s.Start]...)
-		var all []json.RawMessage
-		if s.Prefix {
-			all = append(append(all, entries...), retained...)
-		} else {
-			all = append(append(all, retained...), entries...)
+		if restoreRequest {
+			if len(retained) == 0 || !s.Prefix {
+				return nil, fmt.Errorf("missing original active request")
+			}
+			last := len(retained) - 1
+			var e error
+			retained[last], e = restoreInvocation(retained[last], transcript, m.RequestTails)
+			if e != nil {
+				return nil, e
+			}
 		}
-		result = append(result, array(all)...)
+		result = append(result, hot[pos:s.Start]...)
+		start := len(result)
+		if s.Prefix {
+			result = appendArray(result, entries, retained)
+		} else {
+			result = appendArray(result, retained, entries)
+		}
+		if i == 0 && needsRequest {
+			transcript = result[start:len(result):len(result)]
+		}
 		pos = s.End
 	}
 	result = append(result, hot[pos:]...)
-	result, e := restoreRequests(result, m.RequestTails)
-	if e != nil {
-		return nil, e
-	}
 	if !json.Valid(result) || sha256.Sum256(result) != m.Digest {
 		return nil, fmt.Errorf("invalid original state history digest")
 	}

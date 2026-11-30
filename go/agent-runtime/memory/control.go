@@ -102,12 +102,12 @@ func (s *Store) Commit(ctx context.Context, id string, rev uint64, m kernel.Stor
 			}
 		}
 		for _, r := range s.runs {
-			if (r.physical.Run.ParentRunID == id || r.physical.Run.LogicalParentRunID == id) && !terminal(r.physical.Run.Status) {
+			if (r.snapshot.Run.ParentRunID == id || r.snapshot.Run.LogicalParentRunID == id) && !terminal(r.snapshot.Run.Status) {
 				return kernel.Snapshot{}, false, kernel.ErrChildExecutionBusy
 			}
 		}
 	}
-	out, e := s.applyLocked(ctx, id, rev, m, a.Control != nil)
+	out, e := s.applyLocked(ctx, id, current, m, a.Control != nil)
 	if e != nil {
 		return kernel.Snapshot{}, false, e
 	}
@@ -153,8 +153,8 @@ func (s *Store) ListChildren(ctx context.Context, id string) ([]kernel.Snapshot,
 	defer s.mu.RUnlock()
 	var out []kernel.Snapshot
 	for _, r := range s.runs {
-		if r.physical.Run.ParentRunID == id || r.physical.Run.LogicalParentRunID == id {
-			v, e := r.snapshot()
+		if r.snapshot.Run.ParentRunID == id || r.snapshot.Run.LogicalParentRunID == id {
+			v, e := r.readSnapshot()
 			if e != nil {
 				return nil, e
 			}

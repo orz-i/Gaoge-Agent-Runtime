@@ -4,9 +4,9 @@ module github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-harness/examples/ta
 go 1.26
 
 require (
-	github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime v0.1.0-beta.24
-	github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-harness v0.1.0-beta.24
-	github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-provider v0.1.0-beta.24
+	github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime v0.1.0-beta.25
+	github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-harness v0.1.0-beta.25
+	github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-provider v0.1.0-beta.25
 )
 
 require (
