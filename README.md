@@ -194,8 +194,8 @@ or worker lifecycle orchestrator. See [quickstart](go/agent-runtime/examples/qui
 
 | Dependency | Tested baseline |
 | --- | --- |
-| Go SDK modules | 1.26.11+ on the 1.26 line, or 1.27.4+ on the 1.27 line |
-| Go contributor workspace | 1.27.4+ (`go.work`, security-patched standard library) |
+| Go SDK modules | 1.26.12+ on the 1.26 line, or 1.27.5+ on the 1.27 line |
+| Go contributor workspace | 1.27.5+ (`go.work`, security-patched standard library) |
 | Node.js | 24 LTS or newer |
 | pnpm | 11.22 |
 | PostgreSQL | 16 |
