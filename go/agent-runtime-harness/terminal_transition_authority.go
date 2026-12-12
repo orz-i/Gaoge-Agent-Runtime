@@ -67,7 +67,7 @@ func turnStatusFromInvocation(status InvocationStatus) TurnStatus {
 		return TurnFailed
 	case InvocationCancelled:
 		return TurnCancelled
-	case InvocationAccepted, InvocationRunning, InvocationWaitingInput, InvocationPausedBudget:
+	case InvocationAccepted, InvocationRunning, InvocationWaitingInput, InvocationPausedBudget, InvocationPausedUser:
 		return ""
 	default:
 		return ""

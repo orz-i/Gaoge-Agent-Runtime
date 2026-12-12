@@ -4,10 +4,10 @@ go 1.26.0
 
 require (
 	github.com/libtnb/sqlite v1.0.0
-	github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime v0.1.0-beta.25
-	github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-harness v0.1.0-beta.25
-	github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-harness-postgres v0.1.0-beta.25
-	github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-sqlite v0.1.0-beta.25
+	github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime v0.1.0-beta.26
+	github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-harness v0.1.0-beta.26
+	github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-harness-postgres v0.1.0-beta.26
+	github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-sqlite v0.1.0-beta.26
 	gorm.io/gorm v1.31.1
 	modernc.org/sqlite v1.60.1
 )

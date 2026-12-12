@@ -393,9 +393,13 @@ type runState struct {
 	ExternalSignals  []ExternalToolResultSignal `json:"externalSignals,omitempty"`
 	ModelInvocations []ModelInvocation          `json:"modelInvocations,omitempty"`
 
-	ToolProgressPolicy *ToolProgressPolicy `json:"toolProgressPolicy,omitempty"`
-	InputBinding       string              `json:"inputBinding,omitempty"`
-	InputCursor        uint64              `json:"inputCursor,omitempty"`
+	ToolProgressPolicy   *ToolProgressPolicy `json:"toolProgressPolicy,omitempty"`
+	InputBinding         string              `json:"inputBinding,omitempty"`
+	InputCursor          uint64              `json:"inputCursor,omitempty"`
+	PauseRequest         *pauseRequestState  `json:"pauseRequest,omitempty"`
+	PausedReason         string              `json:"pausedReason,omitempty"`
+	PendingSteering      []SteeringRecord    `json:"pendingSteering,omitempty"`
+	AppliedSteeringCount uint64              `json:"appliedSteeringCount,omitempty"`
 }
 
 // View is an isolated public projection of one persisted Agent Run. It exposes
@@ -416,9 +420,14 @@ type View struct {
 	ModelInvocations     []ModelInvocation
 	PendingTool          *PendingToolView
 
-	ToolProgressPolicy *ToolProgressPolicy
-	InputBinding       string
-	InputCursor        uint64
+	ToolProgressPolicy   *ToolProgressPolicy
+	InputBinding         string
+	InputCursor          uint64
+	PauseRequested       bool
+	PauseCode            string
+	PauseReason          string
+	PendingSteering      []SteeringRecord
+	AppliedSteeringCount uint64
 }
 
 // ViewState decodes an isolated public view from a Kernel Agent snapshot.
@@ -430,6 +439,22 @@ func ViewState(snapshot kernel.Snapshot) (View, error) {
 	var allowance *CallAllowance
 	if state.CallAllowance != nil {
 		allowance = state.CallAllowance.Clone()
+	}
+	pauseRequested := state.PauseRequest != nil
+	pauseCode := ""
+	pauseReason := state.PausedReason
+	if state.PauseRequest != nil {
+		pauseCode = state.PauseRequest.Code
+		pauseReason = state.PauseRequest.Reason
+	} else if snapshot.Run.Status == kernel.RunStatusPausedUser {
+		pauseCode = snapshot.Run.ErrorCode
+		if pauseReason == "" {
+			pauseReason = snapshot.Run.ErrorDetail
+		}
+	}
+	var pendingSteering []SteeringRecord
+	if len(state.PendingSteering) > 0 {
+		pendingSteering = append([]SteeringRecord(nil), state.PendingSteering...)
 	}
 	return View{
 		Messages:             publicModelMessages(state.Messages),
@@ -446,9 +471,14 @@ func ViewState(snapshot kernel.Snapshot) (View, error) {
 		ModelInvocations:     publicModelInvocations(state.ModelInvocations),
 		PendingTool:          publicPendingTool(snapshot, state.toolWait()),
 
-		ToolProgressPolicy: cloneToolProgressPolicy(state.ToolProgressPolicy),
-		InputBinding:       state.InputBinding,
-		InputCursor:        state.InputCursor,
+		ToolProgressPolicy:   cloneToolProgressPolicy(state.ToolProgressPolicy),
+		InputBinding:         state.InputBinding,
+		InputCursor:          state.InputCursor,
+		PauseRequested:       pauseRequested,
+		PauseCode:            pauseCode,
+		PauseReason:          pauseReason,
+		PendingSteering:      pendingSteering,
+		AppliedSteeringCount: state.AppliedSteeringCount,
 	}, nil
 }
 
@@ -959,8 +989,16 @@ func (runner *Runner) driveStep(ctx context.Context, snapshot kernel.Snapshot) (
 	}
 	if len(state.PendingCalls) > 0 {
 		if call, ok := nextPendingCall(state); ok && state.ToolAdmission != nil && state.ToolAdmission.Phase == toolAdmissionUnsent && state.ToolAdmission.matches(call) {
+			if state.PauseRequest != nil && len(state.ToolReturns) == 0 && state.deferredToolCount() == 0 {
+				paused, pauseErr := runner.pauseForUserRequest(ctx, snapshot, state)
+				return paused, true, pauseErr
+			}
 			next, closeErr := runner.finishUnsentTool(ctx, snapshot, state, call)
 			return next, true, closeErr
+		}
+		if state.PauseRequest != nil && len(state.ToolReturns) == 0 && state.deferredToolCount() == 0 && snapshot.Run.Frontier == "" {
+			paused, pauseErr := runner.pauseForUserRequest(ctx, snapshot, state)
+			return paused, true, pauseErr
 		}
 		if state.Discovery != nil && state.Discovery.RunID != snapshot.Run.ID {
 			if state.deferredToolCount() != 0 {
@@ -1033,6 +1071,17 @@ func (runner *Runner) driveStep(ctx context.Context, snapshot kernel.Snapshot) (
 	}
 	// Never pause or reprepare an already committed logical invocation.
 	if _, active := activeModelInvocation(state); !active {
+		if state.PauseRequest != nil && snapshot.Run.Frontier == "" {
+			paused, pauseErr := runner.pauseForUserRequest(ctx, snapshot, state)
+			return paused, true, pauseErr
+		}
+		if len(state.PendingSteering) > 0 {
+			var flushed bool
+			snapshot, state, flushed, err = runner.flushPendingSteering(ctx, snapshot, state)
+			if err != nil || flushed {
+				return snapshot, err != nil, err
+			}
+		}
 		if state.Budget.Usage.LLMCalls >= state.Budget.Limits.MaxLLMCalls {
 			failed, failErr := runner.fail(ctx, snapshot, state, "agent.llm_limit", ErrCallLimit)
 			return failed, true, failErr
@@ -1232,9 +1281,11 @@ func (runner *Runner) consumeCompletedModel(ctx context.Context, snapshot kernel
 		return continued, true, continueErr
 	}
 	if len(response.ToolCalls) == 0 {
-		updated, _, changed, inputErr := runner.admitRunInputs(ctx, snapshot, state, &response)
-		if inputErr != nil || changed {
-			return updated, inputErr != nil, inputErr
+		if state.PauseRequest == nil {
+			updated, _, changed, inputErr := runner.admitRunInputs(ctx, snapshot, state, &response)
+			if inputErr != nil || changed {
+				return updated, inputErr != nil, inputErr
+			}
 		}
 		if missing := missingRequiredToolKeys(state); len(missing) != 0 {
 			if state.CompletionRepair {
@@ -2646,7 +2697,8 @@ func decodeState(encoded json.RawMessage) (runState, error) {
 		!validToolReturns(state) ||
 		!validToolAdmission(state) ||
 		!validPendingToolCatalog(state) ||
-		!validModelInvocations(state.ModelInvocations) {
+		!validModelInvocations(state.ModelInvocations) ||
+		!validPauseAndSteeringState(state) {
 		return runState{}, ErrInvalidRequest
 	}
 	return state, nil

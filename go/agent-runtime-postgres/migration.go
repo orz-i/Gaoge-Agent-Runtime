@@ -65,7 +65,7 @@ func validateNativeBudgetBindings(db *gorm.DB) error {
 	err := db.Raw(`WITH members AS (` + members + `)
 		SELECT COUNT(*) FROM (
 			SELECT r.run_id FROM agent_kernel_runs r JOIN members m ON m.run_id=r.run_id
-			WHERE (r.budget_scope_id<>'' OR (r.kind='agent' AND r.status IN ('running','waiting_input','paused_budget')))
+			WHERE (r.budget_scope_id<>'' OR (r.kind='agent' AND r.status IN ('running','waiting_input','paused_budget','paused_user')))
 			  AND (r.budget_scope_id<>m.scope OR r.logical_parent_run_id<>m.parent)
 			UNION ALL
 			SELECT r.run_id FROM agent_kernel_runs r WHERE r.budget_scope_id<>''

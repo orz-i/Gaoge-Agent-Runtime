@@ -237,6 +237,26 @@ export class RuntimeClient {
           { method: "POST", body: JSON.stringify({ expectedTurnRevision, ...increment }) },
           request,
         ),
+        pause: (
+          turnID: string,
+          expectedTurnRevision: number,
+          options: { code?: string; reason?: string } = {},
+          request?: RequestOptions,
+        ) => this.request<HarnessTurnSnapshotDTO>(
+          `/harness/turns/${pathPart(turnID)}/pause`,
+          { method: "POST", body: JSON.stringify({ expectedTurnRevision, ...options }) },
+          request,
+        ),
+        resume: (
+          turnID: string,
+          expectedTurnRevision: number,
+          options: { steeringNote?: string; steeringID?: string } = {},
+          request?: RequestOptions,
+        ) => this.request<HarnessTurnSnapshotDTO>(
+          `/harness/turns/${pathPart(turnID)}/resume`,
+          { method: "POST", body: JSON.stringify({ expectedTurnRevision, ...options }) },
+          request,
+        ),
         resolveApproval: (
           turnID: string,
           checkpointID: string,

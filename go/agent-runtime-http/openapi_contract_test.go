@@ -54,12 +54,12 @@ func TestOpenAPIStrictJSONBodyLimitsAnd413Responses(t *testing.T) {
 			operations[method.OperationID] = true
 		}
 	}
-	for _, operation := range []string{"createAgentRun", "cancelRun", "grantHarnessCallAllowance"} {
+	for _, operation := range []string{"createAgentRun", "cancelRun", "grantHarnessCallAllowance", "pauseHarnessTurn", "resumeHarnessTurn"} {
 		if !operations[operation] {
 			t.Errorf("strict JSON operation missing body size/413 contract: %s", operation)
 		}
 	}
-	if len(operations) != 3 {
+	if len(operations) != 5 {
 		t.Fatalf("unexpected bounded request operations: %v", operations)
 	}
 }
@@ -95,6 +95,8 @@ func TestOpenAPIExposesTargetRuntimeAndHarnessResources(t *testing.T) {
 		"post /harness/turns/{turnID}/allowance",
 		"post /harness/turns/{turnID}/approval",
 		"post /harness/turns/{turnID}/interactions/{interactionID}",
+		"post /harness/turns/{turnID}/pause",
+		"post /harness/turns/{turnID}/resume",
 		"post /harness/turns/{turnID}/subtasks",
 		"post /harness/turns/{turnID}/subtasks/{subtaskID}/approval",
 		"post /harness/turns/{turnID}/subtasks/{subtaskID}/cancel",

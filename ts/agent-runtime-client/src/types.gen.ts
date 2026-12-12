@@ -39,7 +39,7 @@ export type RunDTO = {
   parentRunID?: string;
   requestID?: string;
   revision: number;
-  status: "running" | "waiting_input" | "paused_budget" | "completed" | "failed" | "cancelled";
+  status: "running" | "waiting_input" | "paused_budget" | "paused_user" | "completed" | "failed" | "cancelled";
   thread: ThreadRefDTO;
   updatedAt: string;
 };

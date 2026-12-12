@@ -20,10 +20,10 @@ agents. It separates the deterministic run state machine from optional agent,
 harness, HTTP, protocol, and persistence capabilities.
 
 This repository is the canonical public source. The current development
-cohort targets **v0.1.0-beta.25** (candidate). The beta.24 tags are immutable,
+cohort targets **v0.1.0-beta.26** (candidate). The beta.24 tags are immutable,
 but its release gate did not pass; the last completed prerelease is **v0.1.0-beta.23**.
 See [beta.24 upgrade notes](docs/releases/v0.1.0-beta.24.md) and
-[beta.25 notes](docs/releases/v0.1.0-beta.25.md).
+[beta.25 notes](docs/releases/v0.1.0-beta.26.md).
 
 ## Packages
 
@@ -194,8 +194,8 @@ or worker lifecycle orchestrator. See [quickstart](go/agent-runtime/examples/qui
 
 | Dependency | Tested baseline |
 | --- | --- |
-| Go SDK modules | 1.26.11+ on the 1.26 line, or 1.27.4+ on the 1.27 line |
-| Go contributor workspace | 1.27.4+ (`go.work`, security-patched standard library) |
+| Go SDK modules | 1.26.12+ on the 1.26 line, or 1.27.5+ on the 1.27 line |
+| Go contributor workspace | 1.27.5+ (`go.work`, security-patched standard library) |
 | Node.js | 24 LTS or newer |
 | pnpm | 11.22 |
 | PostgreSQL | 16 |

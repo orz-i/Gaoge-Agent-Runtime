@@ -45,7 +45,7 @@ func (r *Runner) Cancel(ctx context.Context, id string, revision uint64, reason 
 		return source, errors.Join(err, loadErr)
 	}
 	for _, child := range children {
-		if child.Run.Kind == RunKind && (child.Run.Status == kernel.RunStatusRunning || child.Run.Status == kernel.RunStatusWaitingInput || child.Run.Status == kernel.RunStatusPausedBudget) {
+		if child.Run.Kind == RunKind && (child.Run.Status == kernel.RunStatusRunning || child.Run.Status == kernel.RunStatusWaitingInput || child.Run.Status == kernel.RunStatusPausedBudget || child.Run.Status == kernel.RunStatusPausedUser) {
 			if _, stopErr := r.Cancel(ctx, child.Run.ID, child.Run.Revision, reason); stopErr != nil {
 				return source, stopErr
 			}

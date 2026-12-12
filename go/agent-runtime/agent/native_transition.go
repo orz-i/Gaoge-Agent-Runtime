@@ -33,7 +33,22 @@ func (r *Runner) recordModelReceipt(ctx context.Context, s kernel.Snapshot, m ke
 	if err != nil {
 		return s, err
 	}
-	return r.applyOperationChanges(ctx, s, m, []kernel.EffectChange{{Before: &original, After: recorded}}, original.ID, true)
+	next, err := r.applyOperationChanges(ctx, s, m, []kernel.EffectChange{{Before: &original, After: recorded}}, original.ID, true)
+	if errors.Is(err, kernel.ErrConflict) {
+		if latest, latestState, ok := r.reloadForReceiptConflict(ctx, s.Run.ID, original.ID); ok {
+			if active, hasActive := activeModelInvocation(latestState); hasActive && active.ID == inv.ID && active.Status == ModelInvocationPending && active.DispatchAttempt == inv.DispatchAttempt {
+				if replaceLastModelInvocation(&latestState, inv) {
+					if reencoded, encErr := encodeState(latestState); encErr == nil {
+						m.Status = latest.Run.Status
+						m.State = reencoded
+						m.Checkpoint = latest.Checkpoint
+						return r.applyOperationChanges(ctx, latest, m, []kernel.EffectChange{{Before: &original, After: recorded}}, original.ID, true)
+					}
+				}
+			}
+		}
+	}
+	return next, err
 }
 
 func (r *Runner) commitNativeTransition(ctx context.Context, s kernel.Snapshot, m kernel.Mutation) (kernel.Snapshot, error) {

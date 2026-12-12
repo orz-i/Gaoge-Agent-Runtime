@@ -37,6 +37,36 @@ describe("RuntimeClient target API", () => {
     expect(surface.groupchat).toBeUndefined();
     expect(client.agent.start).toBeTypeOf("function");
     expect(client.harness.turns.cancelSubtask).toBeTypeOf("function");
+    expect(client.harness.turns.pause).toBeTypeOf("function");
+    expect(client.harness.turns.resume).toBeTypeOf("function");
+  });
+
+  it("pauses and resumes a Harness turn with optional steering note", async () => {
+    const pausedSnapshot = {
+      turn: {
+        id: "ht/pause", hostTurn: { kind: "conversation_turn", id: "t-pause" },
+        status: "paused_user", revision: 4, createdAt: "2026-12-12T00:00:00Z", updatedAt: "2026-12-12T00:00:01Z",
+      },
+      invocations: [], interactions: [], items: [],
+    };
+    const resumedSnapshot = {
+      ...pausedSnapshot,
+      turn: { ...pausedSnapshot.turn, status: "running", revision: 5 },
+    };
+    const fetcher = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(json(pausedSnapshot))
+      .mockResolvedValueOnce(json(resumedSnapshot));
+    const client = new RuntimeClient({ baseURL: "https://runtime.test/api/v1", fetch: fetcher });
+
+    const paused = await client.harness.turns.pause("ht/pause", 3, { reason: "review step" });
+    expect(paused.turn.status).toBe("paused_user");
+    expect(fetcher.mock.calls[0]?.[0]).toBe("https://runtime.test/api/v1/harness/turns/ht%2Fpause/pause");
+    expect(fetcher.mock.calls[0]?.[1]?.body).toBe(JSON.stringify({ expectedTurnRevision: 3, reason: "review step" }));
+
+    const resumed = await client.harness.turns.resume("ht/pause", 4, { steeringNote: "Check edge cases", steeringID: "s-1" });
+    expect(resumed.turn.status).toBe("running");
+    expect(fetcher.mock.calls[1]?.[0]).toBe("https://runtime.test/api/v1/harness/turns/ht%2Fpause/resume");
+    expect(fetcher.mock.calls[1]?.[1]?.body).toBe(JSON.stringify({ expectedTurnRevision: 4, steeringNote: "Check edge cases", steeringID: "s-1" }));
   });
 
   it("uses bounded owner-scoped Harness status and Timeline endpoints", async () => {

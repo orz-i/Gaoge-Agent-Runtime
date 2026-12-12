@@ -116,6 +116,9 @@ func (r *Runner) executeNativeTool(ctx context.Context, source kernel.Snapshot, 
 	if late {
 		receiptErr = nil
 	}
+	if code, message, ok := tools.UnsentPauseErrorInfo(callErr); ok && tools.ValidUnsentPauseNoEffectReceipt(result, callErr, q.Call.ID) {
+		return r.pauseUnsentTool(accounting, snapshot, state, q.Call, code, message)
+	}
 	terminal, pendingKind := qualifyToolReturn(result, receiptErr, q.Call.ID)
 	if !terminal && pendingKind == "" && callErr == nil {
 		callErr = ErrToolReceiptMismatch
@@ -250,5 +253,18 @@ func (r *Runner) recordOriginalToolReceipt(ctx context.Context, s kernel.Snapsho
 	}
 	mutation := kernel.Mutation{Ledger: ledger, Status: s.Run.Status, State: encoded, Checkpoint: s.Checkpoint,
 		Events: []kernel.EventDraft{{Type: "tool.receipt_recovered", Message: call.ID, Wakeup: true}}}
-	return r.applyOperationChanges(ctx, s, mutation, []kernel.EffectChange{{Before: &original, After: recorded}}, frontier, true)
+	next, err := r.applyOperationChanges(ctx, s, mutation, []kernel.EffectChange{{Before: &original, After: recorded}}, frontier, true)
+	if errors.Is(err, kernel.ErrConflict) {
+		if latest, latestState, ok := r.reloadForReceiptConflict(ctx, s.Run.ID, original.ID); ok && latestState.ToolDispatchID == call.ID {
+			if stageErr := latestState.stageToolReceipt(call); stageErr == nil {
+				if reencoded, encErr := encodeState(latestState); encErr == nil {
+					mutation.Status = latest.Run.Status
+					mutation.State = reencoded
+					mutation.Checkpoint = latest.Checkpoint
+					return r.applyOperationChanges(ctx, latest, mutation, []kernel.EffectChange{{Before: &original, After: recorded}}, original.ID, true)
+				}
+			}
+		}
+	}
+	return next, err
 }

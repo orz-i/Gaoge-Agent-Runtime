@@ -118,7 +118,7 @@ func (runner *Runner) admitRunInputs(ctx context.Context, snapshot kernel.Snapsh
 	}
 	mutation := kernel.Mutation{
 		Status: kernel.RunStatusRunning, State: encoded, Checkpoint: snapshot.Checkpoint,
-		Events: []kernel.EventDraft{{Type: "agent.input_applied", Message: "Host user input applied at a model boundary", Wakeup: true,
+		Events: []kernel.EventDraft{{Type: "agent.input_applied", Message: "Host user input applied at a model boundary", Data: marshalAppliedInputsEventData(inputs), Wakeup: true,
 			WakeupAt: agentWakeupAt(runner.clock.Now())}},
 	}
 	next, err := runner.commitNativeTransition(ctx, snapshot, mutation)

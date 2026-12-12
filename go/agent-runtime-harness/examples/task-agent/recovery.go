@@ -81,7 +81,7 @@ func safePreInterruptionEvidence(snapshot harness.Snapshot) *preInterruptionEvid
 	status := snapshot.Turn.Status
 	switch status {
 	case harness.TurnAccepted, harness.TurnRunning, harness.TurnWaitingInput,
-		harness.TurnPausedBudget, harness.TurnCompleted, harness.TurnFailed,
+		harness.TurnPausedBudget, harness.TurnPausedUser, harness.TurnCompleted, harness.TurnFailed,
 		harness.TurnCancelled:
 	default:
 		return nil
@@ -249,7 +249,7 @@ func classifyPreInterruptionFailure(initial harness.Snapshot, startErr error, re
 		return taskFailed("task_failed_before_interruption", nil)
 	case harness.TurnCancelled:
 		return taskFailed("cancelled", nil)
-	case harness.TurnAccepted, harness.TurnRunning, harness.TurnWaitingInput, harness.TurnPausedBudget:
+	case harness.TurnAccepted, harness.TurnRunning, harness.TurnWaitingInput, harness.TurnPausedBudget, harness.TurnPausedUser:
 		return taskFailed("task_returned_without_interruption", nil)
 	default:
 		return taskFailed("task_returned_without_interruption", nil)

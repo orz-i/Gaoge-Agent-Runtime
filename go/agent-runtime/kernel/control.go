@@ -18,6 +18,8 @@ type ControlKind string
 const (
 	ControlApproval  ControlKind = "approval"
 	ControlAllowance ControlKind = "allowance"
+	ControlPause     ControlKind = "pause"
+	ControlResume    ControlKind = "resume"
 	ControlCancel    ControlKind = "cancel"
 	ControlDeadline  ControlKind = "deadline"
 	// ControlExternalSignal atomically records Feature-validated readiness
@@ -72,13 +74,13 @@ func ValidateControl(current Snapshot, guard ControlGuard, mutation StoreMutatio
 	}
 	// The Store clock controls whether a suspended Run is still eligible
 	// to return to running. A client clock cannot extend the deadline.
-	if (guard.Kind == ControlApproval || guard.Kind == ControlAllowance || guard.Kind == ControlExternalSignal) &&
+	if (guard.Kind == ControlApproval || guard.Kind == ControlAllowance || guard.Kind == ControlResume || guard.Kind == ControlExternalSignal) &&
 		current.Run.DeadlineAt != nil && !current.Run.DeadlineAt.After(storeNow) {
 		return ErrDeadline
 	}
-	if guard.Kind == ControlApproval || guard.Kind == ControlAllowance || guard.Kind == ControlExternalSignal {
+	if guard.Kind == ControlApproval || guard.Kind == ControlAllowance || guard.Kind == ControlPause || guard.Kind == ControlResume || guard.Kind == ControlExternalSignal {
 		source := guard.CheckpointID
-		if guard.Kind == ControlAllowance {
+		if guard.Kind == ControlAllowance || guard.Kind == ControlPause || guard.Kind == ControlResume {
 			source = guard.BlockedCode
 		}
 		if guard.Kind == ControlExternalSignal {
@@ -127,6 +129,39 @@ func ValidateControl(current Snapshot, guard ControlGuard, mutation StoreMutatio
 			next.Run.Status != RunStatusRunning || bytes.Equal(next.State, current.State) {
 			// A no-op status reset is never proof of a changed allowance.
 			// The Agent validator remains responsible for hard ceilings.
+			return ErrInvalidInput
+		}
+	case ControlPause:
+		if current.Run.Kind == "agent.remote" {
+			return ErrEffectPending
+		}
+		if guard.WaitID != "" || guard.WaitDeadlineAt != nil ||
+			guard.CheckpointID != "" || strings.TrimSpace(guard.BlockedCode) == "" ||
+			current.Run.Status != RunStatusRunning ||
+			!reflect.DeepEqual(next.Checkpoint, current.Checkpoint) {
+			return ErrInvalidInput
+		}
+		if current.Run.Frontier != "" {
+			// An active physical frontier cannot enter paused_user directly;
+			// only a durable pause-request flag in Feature state may be recorded.
+			if next.Run.Status == RunStatusPausedUser {
+				return ErrEffectPending
+			}
+			if next.Run.Status != RunStatusRunning || bytes.Equal(next.State, current.State) ||
+				next.Run.ErrorCode != current.Run.ErrorCode || next.Run.ErrorDetail != current.Run.ErrorDetail {
+				return ErrInvalidInput
+			}
+		} else {
+			if next.Run.Status != RunStatusPausedUser || next.Run.ErrorCode != guard.BlockedCode {
+				return ErrInvalidInput
+			}
+		}
+	case ControlResume:
+		if guard.WaitID != "" || guard.WaitDeadlineAt != nil ||
+			guard.CheckpointID != "" || strings.TrimSpace(guard.BlockedCode) == "" ||
+			current.Run.Status != RunStatusPausedUser || current.Run.ErrorCode != guard.BlockedCode ||
+			next.Run.Status != RunStatusRunning || next.Run.ErrorCode != "" || next.Run.ErrorDetail != "" ||
+			!reflect.DeepEqual(next.Checkpoint, current.Checkpoint) {
 			return ErrInvalidInput
 		}
 	case ControlExternalSignal:

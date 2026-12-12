@@ -2,7 +2,7 @@ module github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-harness
 
 go 1.26
 
-require github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime v0.1.0-beta.25
+require github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime v0.1.0-beta.26
 
 require (
 	github.com/santhosh-tekuri/jsonschema/v6 v6.0.3 // indirect

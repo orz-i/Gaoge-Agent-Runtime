@@ -33,6 +33,16 @@
     },
     {
       "method": "post",
+      "path": "/harness/turns/{turnID}/pause",
+      "operationId": "pauseHarnessTurn"
+    },
+    {
+      "method": "post",
+      "path": "/harness/turns/{turnID}/resume",
+      "operationId": "resumeHarnessTurn"
+    },
+    {
+      "method": "post",
       "path": "/harness/turns/{turnID}/interactions/{interactionID}",
       "operationId": "resolveHarnessInteraction"
     },

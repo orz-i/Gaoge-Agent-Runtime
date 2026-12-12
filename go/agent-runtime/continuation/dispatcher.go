@@ -93,7 +93,7 @@ func (dispatcher *Dispatcher) eligibleSnapshot(
 	// An unrecognized persisted status is poison, not an obsolete wakeup.
 	// Leave the Queue job retryable for diagnosis instead of silently ACKing.
 	switch snapshot.Run.Status {
-	case kernel.RunStatusRunning, kernel.RunStatusWaitingInput, kernel.RunStatusPausedBudget,
+	case kernel.RunStatusRunning, kernel.RunStatusWaitingInput, kernel.RunStatusPausedBudget, kernel.RunStatusPausedUser,
 		kernel.RunStatusCompleted, kernel.RunStatusFailed, kernel.RunStatusCancelled:
 	default:
 		return kernel.Snapshot{}, false, kernel.ErrInvalidInput
@@ -148,7 +148,7 @@ func terminalSnapshotAfterResume(snapshot kernel.Snapshot) bool {
 	switch snapshot.Run.Status {
 	case kernel.RunStatusCompleted, kernel.RunStatusFailed, kernel.RunStatusCancelled:
 		return snapshot.Run.ID != ""
-	case kernel.RunStatusRunning, kernel.RunStatusWaitingInput, kernel.RunStatusPausedBudget:
+	case kernel.RunStatusRunning, kernel.RunStatusWaitingInput, kernel.RunStatusPausedBudget, kernel.RunStatusPausedUser:
 		return false
 	default:
 		return false

@@ -351,7 +351,7 @@ func VerifiedChildRun(delegation Delegation, parent kernel.Run, child kernel.Sna
 		}
 	}
 	switch child.Run.Status {
-	case kernel.RunStatusRunning, kernel.RunStatusWaitingInput, kernel.RunStatusPausedBudget,
+	case kernel.RunStatusRunning, kernel.RunStatusWaitingInput, kernel.RunStatusPausedBudget, kernel.RunStatusPausedUser,
 		kernel.RunStatusCompleted, kernel.RunStatusFailed, kernel.RunStatusCancelled:
 		return true
 	default:
@@ -534,7 +534,7 @@ func ProjectChild(delegation Delegation, child kernel.Snapshot) Delegation {
 		projected.Status = StatusFailed
 	case kernel.RunStatusCancelled:
 		projected.Status = StatusCancelled
-	case kernel.RunStatusRunning, kernel.RunStatusWaitingInput, kernel.RunStatusPausedBudget:
+	case kernel.RunStatusRunning, kernel.RunStatusWaitingInput, kernel.RunStatusPausedBudget, kernel.RunStatusPausedUser:
 		projected.Status = StatusRunning
 	default:
 		projected.Status = StatusRunning
@@ -548,7 +548,7 @@ func childStateError(child kernel.Snapshot) error {
 		return nil
 	case kernel.RunStatusFailed, kernel.RunStatusCancelled:
 		return ErrChildFailed
-	case kernel.RunStatusRunning, kernel.RunStatusWaitingInput, kernel.RunStatusPausedBudget:
+	case kernel.RunStatusRunning, kernel.RunStatusWaitingInput, kernel.RunStatusPausedBudget, kernel.RunStatusPausedUser:
 		return ErrChildPending
 	default:
 		return ErrChildPending

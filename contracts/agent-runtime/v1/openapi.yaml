@@ -185,6 +185,57 @@ paths:
         '404': {$ref: '#/components/responses/Error'}
         '409': {$ref: '#/components/responses/Error'}
         default: {$ref: '#/components/responses/Error'}
+  /harness/turns/{turnID}/pause:
+    post:
+      operationId: pauseHarnessTurn
+      description: >-
+        Authenticated owning Turn only. Transitions an idle running Turn to
+        paused_user or records a durable pause request until the active
+        physical step settles.
+      parameters:
+        - $ref: '#/components/parameters/HarnessTurnID'
+      requestBody:
+        x-max-request-body-bytes: 8388608
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/PauseHarnessTurnRequest'}
+      responses:
+        '413': {$ref: '#/components/responses/RequestBodyTooLarge'}
+        '200':
+          description: Turn paused or pause request durably recorded
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/HarnessTurnSnapshot'}
+        '400': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+        default: {$ref: '#/components/responses/Error'}
+  /harness/turns/{turnID}/resume:
+    post:
+      operationId: resumeHarnessTurn
+      description: >-
+        Authenticated owning Turn only. Resumes a user-paused Turn back to
+        running with a durable wakeup and optional steering note.
+      parameters:
+        - $ref: '#/components/parameters/HarnessTurnID'
+      requestBody:
+        x-max-request-body-bytes: 8388608
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ResumeHarnessTurnRequest'}
+      responses:
+        '413': {$ref: '#/components/responses/RequestBodyTooLarge'}
+        '200':
+          description: User-paused Turn returned to running with durable wakeup
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/HarnessTurnSnapshot'}
+        '400': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+        default: {$ref: '#/components/responses/Error'}
   /harness/turns/{turnID}/interactions/{interactionID}:
     post:
       operationId: resolveHarnessInteraction
@@ -421,6 +472,22 @@ components:
         expectedTurnRevision: {type: integer, minimum: 1}
         modelCalls: {type: integer, minimum: 0}
         toolCalls: {type: integer, minimum: 0}
+    PauseHarnessTurnRequest:
+      type: object
+      additionalProperties: false
+      required: [expectedTurnRevision]
+      properties:
+        expectedTurnRevision: {type: integer, minimum: 1}
+        code: {type: string, maxLength: 128}
+        reason: {type: string, maxLength: 1024}
+    ResumeHarnessTurnRequest:
+      type: object
+      additionalProperties: false
+      required: [expectedTurnRevision]
+      properties:
+        expectedTurnRevision: {type: integer, minimum: 1}
+        steeringNote: {type: string, maxLength: 16384}
+        steeringID: {type: string, maxLength: 128}
     ResolveHarnessInteractionRequest:
       type: object
       additionalProperties: false
@@ -450,7 +517,7 @@ components:
         logicalParentRunID: {type: string}
         budgetScopeID: {type: string}
         goal: {type: string}
-        status: {type: string, enum: [running, waiting_input, paused_budget, completed, failed, cancelled]}
+        status: {type: string, enum: [running, waiting_input, paused_budget, paused_user, completed, failed, cancelled]}
         revision: {type: integer, minimum: 1}
         errorCode: {type: string}
         errorDetail: {type: string}
@@ -489,7 +556,7 @@ components:
       properties:
         id: {type: string}
         hostTurn: {$ref: '#/components/schemas/HostRef'}
-        status: {type: string, enum: [accepted, running, waiting_input, paused_budget, completed, failed, cancelled]}
+        status: {type: string, enum: [accepted, running, waiting_input, paused_budget, paused_user, completed, failed, cancelled]}
         revision: {type: integer, minimum: 1}
         errorCode: {type: string}
         errorDetail: {type: string}
@@ -505,7 +572,7 @@ components:
         seq: {type: integer, minimum: 1}
         kind:
           type: string
-          enum: [user_message, agent_run, agent_message, tool, approval, delegation, agent_invocation, interaction, artifact, context, diagnostic, budget, subtask]
+          enum: [user_message, user_steering, agent_run, agent_message, tool, approval, delegation, agent_invocation, interaction, artifact, context, diagnostic, budget, subtask]
         status: {type: string, enum: [started, waiting, completed, failed, cancelled]}
         hostRef: {$ref: '#/components/schemas/HostRef'}
         invocationID: {type: string}
@@ -522,11 +589,11 @@ components:
         turnID: {type: string}
         type:
           type: string
-          enum: [turn.started, turn.waiting_input, turn.paused_budget, turn.completed, turn.failed, turn.cancelled, item.started, item.delta, item.completed]
+          enum: [turn.started, turn.waiting_input, turn.paused_budget, turn.paused_user, turn.completed, turn.failed, turn.cancelled, item.started, item.delta, item.completed]
         itemID: {type: string}
         itemKind:
           type: string
-          enum: [user_message, agent_run, agent_message, tool, approval, delegation, agent_invocation, interaction, artifact, context, diagnostic, budget, subtask]
+          enum: [user_message, user_steering, agent_run, agent_message, tool, approval, delegation, agent_invocation, interaction, artifact, context, diagnostic, budget, subtask]
         delta: {type: string}
         message: {type: string}
         data: {}
@@ -542,7 +609,7 @@ components:
         turnID: {type: string}
         parentItemID: {type: string}
         inputHash: {type: string}
-        status: {type: string, enum: [accepted, running, waiting_input, paused_budget, completed, failed, cancelled]}
+        status: {type: string, enum: [accepted, running, waiting_input, paused_budget, paused_user, completed, failed, cancelled]}
         attempt: {type: integer, minimum: 1}
         outputRefs:
           type: array

@@ -999,6 +999,11 @@ func (runner *Runner) executeModelInvocation(
 		})
 		return snapshot, state, errors.Join(ErrModelOutcomeUnknown, err)
 	}
+	if next.Run.Revision > snapshot.Run.Revision+1 {
+		if decoded, decodeErr := decodeState(next.State); decodeErr == nil {
+			state = decoded
+		}
+	}
 	endedAt := runner.clock.Now().UTC()
 	runner.recordTelemetry(ctx, observability.Event{
 		Scope: observability.ScopeModelInvocation, Phase: observability.PhaseCompleted,

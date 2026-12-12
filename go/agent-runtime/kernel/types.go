@@ -17,6 +17,7 @@ const (
 	RunStatusRunning      RunStatus = "running"
 	RunStatusWaitingInput RunStatus = "waiting_input"
 	RunStatusPausedBudget RunStatus = "paused_budget"
+	RunStatusPausedUser   RunStatus = "paused_user"
 	RunStatusCompleted    RunStatus = "completed"
 	RunStatusFailed       RunStatus = "failed"
 	RunStatusCancelled    RunStatus = "cancelled"

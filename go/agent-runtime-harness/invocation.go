@@ -26,6 +26,7 @@ const (
 	InvocationRunning      InvocationStatus = "running"
 	InvocationWaitingInput InvocationStatus = "waiting_input"
 	InvocationPausedBudget InvocationStatus = "paused_budget"
+	InvocationPausedUser   InvocationStatus = "paused_user"
 	InvocationCompleted    InvocationStatus = "completed"
 	InvocationFailed       InvocationStatus = "failed"
 	InvocationCancelled    InvocationStatus = "cancelled"
@@ -178,7 +179,7 @@ func topLevelInvocation(values []Invocation) (Invocation, bool) {
 
 func validInvocationStatus(value InvocationStatus) bool {
 	switch value {
-	case InvocationAccepted, InvocationRunning, InvocationWaitingInput, InvocationPausedBudget, InvocationCompleted, InvocationFailed, InvocationCancelled:
+	case InvocationAccepted, InvocationRunning, InvocationWaitingInput, InvocationPausedBudget, InvocationPausedUser, InvocationCompleted, InvocationFailed, InvocationCancelled:
 		return true
 	default:
 		return false
@@ -273,6 +274,8 @@ func invocationStatusFromTurn(status TurnStatus) InvocationStatus {
 		return InvocationWaitingInput
 	case TurnPausedBudget:
 		return InvocationPausedBudget
+	case TurnPausedUser:
+		return InvocationPausedUser
 	case TurnCompleted:
 		return InvocationCompleted
 	case TurnFailed:
