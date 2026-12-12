@@ -174,7 +174,7 @@ func (a CommitAuthority) ValidateExecutionStatus(run Run, next RunStatus) error 
 		return nil
 	}
 	if a.Lease == nil && run.Kind != "agent" && run.Kind != "agent.remote" && next == RunStatusRunning &&
-		(run.Status == RunStatusWaitingInput || run.Status == RunStatusPausedBudget) {
+		(run.Status == RunStatusWaitingInput || run.Status == RunStatusPausedBudget || run.Status == RunStatusPausedUser) {
 		return nil
 	}
 	return ErrExecutionRequired

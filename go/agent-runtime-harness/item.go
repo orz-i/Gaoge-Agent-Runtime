@@ -11,6 +11,7 @@ type ItemKind string
 
 const (
 	ItemUserMessage     ItemKind = "user_message"
+	ItemUserSteering    ItemKind = "user_steering"
 	ItemAgentRun        ItemKind = "agent_run"
 	ItemAgentMessage    ItemKind = "agent_message"
 	ItemTool            ItemKind = "tool"
@@ -66,7 +67,7 @@ func validItem(value Item) bool {
 
 func validItemKind(value ItemKind) bool {
 	switch value {
-	case ItemUserMessage, ItemAgentRun, ItemAgentMessage, ItemTool, ItemApproval, ItemDelegation, ItemAgentInvocation, ItemInteraction, ItemArtifact, ItemContext, ItemDiagnostic, ItemBudget, ItemSubtask:
+	case ItemUserMessage, ItemUserSteering, ItemAgentRun, ItemAgentMessage, ItemTool, ItemApproval, ItemDelegation, ItemAgentInvocation, ItemInteraction, ItemArtifact, ItemContext, ItemDiagnostic, ItemBudget, ItemSubtask:
 		return true
 	default:
 		return false

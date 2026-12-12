@@ -83,7 +83,7 @@ func (h HarnessHostedAgent) Prompt(ctx context.Context, req wire.PromptRequest, 
 		return wire.PromptResponse{StopReason: wire.StopReasonCancelled}, nil
 	case harness.TurnFailed:
 		return wire.PromptResponse{StopReason: wire.StopReasonRefusal}, nil
-	case harness.TurnAccepted, harness.TurnRunning, harness.TurnWaitingInput, harness.TurnPausedBudget:
+	case harness.TurnAccepted, harness.TurnRunning, harness.TurnWaitingInput, harness.TurnPausedBudget, harness.TurnPausedUser:
 		return wire.PromptResponse{}, ErrOutcomeUnknown
 	default:
 		// Waiting for Host approval, budget or an unresolved external result

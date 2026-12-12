@@ -66,6 +66,77 @@ func (handler *Handler) GrantCallAllowance(context *gin.Context) {
 	context.JSON(stdhttp.StatusOK, result)
 }
 
+// PauseTurnRequest pauses an active authenticated Turn at the requested revision.
+type PauseTurnRequest struct {
+	ExpectedTurnRevision uint64 `json:"expectedTurnRevision" binding:"required"`
+	Code                 string `json:"code,omitempty"`
+	Reason               string `json:"reason,omitempty"`
+}
+
+func (handler *Handler) PauseTurn(context *gin.Context) {
+	snapshot, ok := handler.authorizedTurn(context)
+	if !ok {
+		return
+	}
+	var request PauseTurnRequest
+	if err := runtimehttp.BindStrictJSON(context, &request); err != nil {
+		runtimehttp.InvalidBody(context, err)
+		return
+	}
+	if request.ExpectedTurnRevision == 0 {
+		runtimehttp.WriteError(context, stdhttp.StatusBadRequest, "harness.pause_invalid", "invalid turn pause request")
+		return
+	}
+	updated, err := handler.runner.PauseTurn(context.Request.Context(), snapshot.Turn.ID, request.ExpectedTurnRevision,
+		agent.PauseRequest{Code: request.Code, Reason: request.Reason})
+	if err != nil {
+		writeHarnessError(context, err)
+		return
+	}
+	result, err := snapshotResponse(updated)
+	if err != nil {
+		writeHarnessError(context, err)
+		return
+	}
+	context.JSON(stdhttp.StatusOK, result)
+}
+
+// ResumePausedTurnRequest resumes a user-paused authenticated Turn, optionally
+// carrying a durable steering note.
+type ResumePausedTurnRequest struct {
+	ExpectedTurnRevision uint64 `json:"expectedTurnRevision" binding:"required"`
+	SteeringNote         string `json:"steeringNote,omitempty"`
+	SteeringID           string `json:"steeringID,omitempty"`
+}
+
+func (handler *Handler) ResumePausedTurn(context *gin.Context) {
+	snapshot, ok := handler.authorizedTurn(context)
+	if !ok {
+		return
+	}
+	var request ResumePausedTurnRequest
+	if err := runtimehttp.BindStrictJSON(context, &request); err != nil {
+		runtimehttp.InvalidBody(context, err)
+		return
+	}
+	if request.ExpectedTurnRevision == 0 {
+		runtimehttp.WriteError(context, stdhttp.StatusBadRequest, "harness.resume_invalid", "invalid turn resume request")
+		return
+	}
+	updated, err := handler.runner.ResumePausedTurn(context.Request.Context(), snapshot.Turn.ID, request.ExpectedTurnRevision,
+		agent.ResumePausedRequest{SteeringNote: request.SteeringNote, SteeringID: request.SteeringID})
+	if err != nil {
+		writeHarnessError(context, err)
+		return
+	}
+	result, err := snapshotResponse(updated)
+	if err != nil {
+		writeHarnessError(context, err)
+		return
+	}
+	context.JSON(stdhttp.StatusOK, result)
+}
+
 type ResolveInteractionRequest struct {
 	Response json.RawMessage `json:"response" binding:"required"`
 }
@@ -486,6 +557,8 @@ func (module *Module) RegisterRoutes(routes *gin.RouterGroup) {
 	routes.GET("/harness/turns/:turn_id/feed", module.Handler.StreamTurnFeed)
 	routes.POST("/harness/turns/:turn_id/approval", module.Handler.ResolveApproval)
 	routes.POST("/harness/turns/:turn_id/allowance", module.Handler.GrantCallAllowance)
+	routes.POST("/harness/turns/:turn_id/pause", module.Handler.PauseTurn)
+	routes.POST("/harness/turns/:turn_id/resume", module.Handler.ResumePausedTurn)
 	routes.POST("/harness/turns/:turn_id/interactions/:interaction_id", module.Handler.ResolveInteraction)
 	routes.POST("/harness/turns/:turn_id/subtasks", module.Handler.CreateSubtask)
 	routes.POST("/harness/turns/:turn_id/subtasks/:subtask_id/cancel", module.Handler.CancelSubtask)
@@ -671,7 +744,7 @@ func terminalTurnSnapshotEvent(snapshot harness.Snapshot, seq int64) harness.Tur
 		eventType = harness.EventTurnCompleted
 	case harness.TurnCancelled:
 		eventType = harness.EventTurnCancelled
-	case harness.TurnAccepted, harness.TurnRunning, harness.TurnWaitingInput, harness.TurnPausedBudget, harness.TurnFailed:
+	case harness.TurnAccepted, harness.TurnRunning, harness.TurnWaitingInput, harness.TurnPausedBudget, harness.TurnPausedUser, harness.TurnFailed:
 		// The caller only synthesizes terminal snapshots; failed is the safe default.
 	}
 	return harness.TurnEvent{

@@ -216,7 +216,7 @@ func (runner *Runner) recordSubtaskItem(ctx context.Context, turnID string, task
 		status = ItemFailed
 	case "cancelled":
 		status = ItemCancelled
-	case "waiting_budget", "waiting_input", "queued":
+	case "waiting_budget", "waiting_input", "paused_budget", "paused_user", "queued":
 		status = ItemWaiting
 	}
 	now := runner.clock.Now().UTC()

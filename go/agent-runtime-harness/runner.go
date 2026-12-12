@@ -71,7 +71,7 @@ func invocationLifecycleItemID(invocation Invocation, status InvocationStatus, r
 
 func invocationItemStatus(status InvocationStatus) ItemStatus {
 	switch status {
-	case InvocationWaitingInput, InvocationPausedBudget:
+	case InvocationWaitingInput, InvocationPausedBudget, InvocationPausedUser:
 		return ItemWaiting
 	case InvocationCompleted:
 		return ItemCompleted
@@ -1159,6 +1159,9 @@ func (runner *Runner) recordRuntimeSnapshotItems(
 	if err := runner.recordAgentRunItem(ctx, turn, invocation, runtimeSnapshot); err != nil {
 		return err
 	}
+	if err := runner.recordUserSteeringItems(ctx, turn, invocation, runtimeSnapshot); err != nil {
+		return err
+	}
 	return runner.recordApprovalRequestItem(ctx, turn, invocation, runtimeSnapshot)
 }
 
@@ -1281,7 +1284,7 @@ func (runner *Runner) recordTerminalAgentMessageItem(
 		status = ItemFailed
 	case TurnCancelled:
 		status = ItemCancelled
-	case TurnAccepted, TurnRunning, TurnWaitingInput, TurnPausedBudget, TurnCompleted:
+	case TurnAccepted, TurnRunning, TurnWaitingInput, TurnPausedBudget, TurnPausedUser, TurnCompleted:
 		// The caller only finalizes terminal turns; preserve the completed default.
 	}
 	payload := modelTimelinePayload{}
@@ -1575,6 +1578,8 @@ func turnEventTypeForStatus(status TurnStatus) string {
 		return EventTurnWaitingInput
 	case TurnPausedBudget:
 		return EventTurnPausedBudget
+	case TurnPausedUser:
+		return EventTurnPausedUser
 	case TurnCompleted:
 		return EventTurnCompleted
 	case TurnFailed:
@@ -1718,7 +1723,7 @@ func itemStatusFromTurn(status TurnStatus) ItemStatus {
 		return ItemFailed
 	case TurnCancelled:
 		return ItemCancelled
-	case TurnWaitingInput, TurnPausedBudget:
+	case TurnWaitingInput, TurnPausedBudget, TurnPausedUser:
 		return ItemWaiting
 	case TurnAccepted, TurnRunning:
 		return ItemStarted

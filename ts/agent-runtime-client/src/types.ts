@@ -3,6 +3,7 @@ export * from "./types.gen.js";
 export type HarnessTurnStatus = "accepted" | RunStatus;
 export type HarnessItemKind =
   | "user_message"
+  | "user_steering"
   | "agent_run"
   | "agent_message"
   | "tool"
@@ -173,6 +174,7 @@ export type HarnessTurnFeedEventDTO = {
     | "turn.started"
     | "turn.waiting_input"
     | "turn.paused_budget"
+    | "turn.paused_user"
     | "turn.completed"
     | "turn.failed"
     | "turn.cancelled"

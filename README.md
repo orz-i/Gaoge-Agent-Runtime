@@ -20,10 +20,10 @@ agents. It separates the deterministic run state machine from optional agent,
 harness, HTTP, protocol, and persistence capabilities.
 
 This repository is the canonical public source. The current development
-cohort targets **v0.1.0-beta.25** (candidate). The beta.24 tags are immutable,
+cohort targets **v0.1.0-beta.26** (candidate). The beta.24 tags are immutable,
 but its release gate did not pass; the last completed prerelease is **v0.1.0-beta.23**.
 See [beta.24 upgrade notes](docs/releases/v0.1.0-beta.24.md) and
-[beta.25 notes](docs/releases/v0.1.0-beta.25.md).
+[beta.25 notes](docs/releases/v0.1.0-beta.26.md).
 
 ## Packages
 

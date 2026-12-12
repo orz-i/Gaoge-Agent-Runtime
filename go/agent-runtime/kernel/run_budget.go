@@ -60,7 +60,7 @@ func RunParentID(run Run) string {
 func ValidateRunParent(child, parent Run) error {
 	if !ValidRunBudgetBinding(child) || !ValidRunBudgetBinding(parent) ||
 		parent.ID == "" || parent.ID != RunParentID(child) || parent.Actor != child.Actor || parent.Thread != child.Thread ||
-		(parent.Status != RunStatusRunning && parent.Status != RunStatusWaitingInput && parent.Status != RunStatusPausedBudget) {
+		(parent.Status != RunStatusRunning && parent.Status != RunStatusWaitingInput && parent.Status != RunStatusPausedBudget && parent.Status != RunStatusPausedUser) {
 		return ErrExecutionConflict
 	}
 	if child.BudgetScopeID != parent.BudgetScopeID || (child.BudgetScopeID != "" && child.LogicalParentRunID != parent.ID) {

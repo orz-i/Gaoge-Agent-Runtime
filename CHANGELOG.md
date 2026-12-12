@@ -3,6 +3,12 @@
 All notable changes are documented here. This project follows Semantic
 Versioning once it reaches `v1.0.0`; prereleases use SemVer prerelease labels.
 
+## [0.1.0-beta.26] — candidate
+
+- **First-class user pause/resume (`paused_user`) & deferred frontier pause:** Added `kernel.RunStatusPausedUser`, `kernel.ControlPause`, `kernel.ControlResume`, `agent.Runner.Pause`, and `agent.Runner.ResumePaused` (with optional `SteeringNote` / `SteeringID` buffered safely across tool batches). In-flight model/tool calls settle their original receipt cleanly before transitioning into `paused_user` at the next safe step boundary.
+- **Zero-budget unsent tool transport pause:** Added `tools.UnsentPauseError` and `tools.UnsentPauseNoEffectResult` so pre-dispatch transport disconnects (e.g. local browser sessions) release reserved tool budget via `tool_unsent` and park into `paused_user` for seamless resume/rebind.
+- **Unified Harness & HTTP/TS contract:** Added `TurnPausedUser`, `InvocationPausedUser`, `EventTurnPausedUser`, `ItemUserSteering` projection (covering both mid-run `RunInputs` and resume steering notes), `PauseTurn`/`ResumePausedTurn`, `POST /harness/turns/{turnID}/{pause,resume}`, and matching OpenAPI / `@orz-i/agent-runtime-client` methods. No SQLite v18 or PostgreSQL DDL migration required.
+
 ## [0.1.0-beta.25] — candidate
 
 - Memory installs a single immutable logical State per committed Run revision. It no longer pays SQL history partition/reconstruction costs. `StateWriteBytes` remains a diagnostic counter, now measuring the full State actually installed by Memory.

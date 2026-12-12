@@ -254,7 +254,7 @@ func (store *KernelStore) CheckExecution(ctx context.Context, runID string, leas
 		switch kernel.RunStatus(record.Status) {
 		case kernel.RunStatusCompleted, kernel.RunStatusFailed, kernel.RunStatusCancelled:
 			return kernel.ErrTerminal
-		case kernel.RunStatusRunning, kernel.RunStatusWaitingInput, kernel.RunStatusPausedBudget:
+		case kernel.RunStatusRunning, kernel.RunStatusWaitingInput, kernel.RunStatusPausedBudget, kernel.RunStatusPausedUser:
 		default:
 			return kernel.ErrExecutionRequired
 		}

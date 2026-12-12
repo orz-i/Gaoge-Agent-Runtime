@@ -17,6 +17,8 @@ const (
 	EventRunStarted          = "run.started"
 	EventRunWaitingInput     = "run.waiting_input"
 	EventRunPausedBudget     = "run.paused_budget"
+	EventRunPausedUser       = "run.paused_user"
+	EventRunPauseRequested   = "run.pause_requested"
 	EventRunResumed          = "run.resumed"
 	EventRunCompleted        = "run.completed"
 	EventRunFailed           = "run.failed"

@@ -351,6 +351,28 @@ func (session *SessionClient) GrantCallAllowance(ctx context.Context, turnID str
 	return session.verifySnapshot(id, result, grantErr)
 }
 
+// Pause pauses an active Turn immediately or marks it to pause after the
+// current physical step completes.
+func (session *SessionClient) Pause(ctx context.Context, turnID string, expectedRevision uint64, req agent.PauseRequest) (Snapshot, error) {
+	id, err := session.authorizedExecutionTurn(ctx, turnID)
+	if err != nil {
+		return Snapshot{}, err
+	}
+	result, pauseErr := session.runner.PauseTurn(ctx, id, expectedRevision, req)
+	return session.verifySnapshot(id, result, pauseErr)
+}
+
+// ResumePaused resumes a user-paused Turn on the same physical Run, optionally
+// carrying a durable steering note.
+func (session *SessionClient) ResumePaused(ctx context.Context, turnID string, expectedRevision uint64, req agent.ResumePausedRequest) (Snapshot, error) {
+	id, err := session.authorizedExecutionTurn(ctx, turnID)
+	if err != nil {
+		return Snapshot{}, err
+	}
+	result, resumeErr := session.runner.ResumePausedTurn(ctx, id, expectedRevision, req)
+	return session.verifySnapshot(id, result, resumeErr)
+}
+
 // ResolveSubtaskApproval resumes only a frozen, originally authorized Child.
 func (session *SessionClient) ResolveSubtaskApproval(ctx context.Context, turnID, taskID, checkpointID string, request ResolveApprovalRequest) (Snapshot, error) {
 	id, err := session.authorizedExecutionTurn(ctx, turnID)

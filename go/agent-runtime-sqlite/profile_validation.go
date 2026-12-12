@@ -22,7 +22,7 @@ func validateNativeBudgetBindings(ctx context.Context, q schemaQuery) error {
 		)
 		SELECT COUNT(*) FROM (
 			SELECT r.run_id FROM runs r JOIN members m ON m.run_id=r.run_id
-			WHERE (r.scope<>'' OR (r.kind='agent' AND r.status IN ('running','waiting_input','paused_budget')))
+			WHERE (r.scope<>'' OR (r.kind='agent' AND r.status IN ('running','waiting_input','paused_budget','paused_user')))
 			  AND (r.scope<>m.scope OR r.parent<>m.parent)
 			UNION ALL
 			SELECT r.run_id FROM runs r WHERE r.scope<>''

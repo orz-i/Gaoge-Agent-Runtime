@@ -17,6 +17,7 @@ const (
 	TurnRunning      TurnStatus = "running"
 	TurnWaitingInput TurnStatus = "waiting_input"
 	TurnPausedBudget TurnStatus = "paused_budget"
+	TurnPausedUser   TurnStatus = "paused_user"
 	TurnCompleted    TurnStatus = "completed"
 	TurnFailed       TurnStatus = "failed"
 	TurnCancelled    TurnStatus = "cancelled"
@@ -78,6 +79,8 @@ func turnStatusFromRuntime(status kernel.RunStatus) (TurnStatus, error) {
 		return TurnWaitingInput, nil
 	case kernel.RunStatusPausedBudget:
 		return TurnPausedBudget, nil
+	case kernel.RunStatusPausedUser:
+		return TurnPausedUser, nil
 	case kernel.RunStatusCompleted:
 		return TurnCompleted, nil
 	case kernel.RunStatusFailed:

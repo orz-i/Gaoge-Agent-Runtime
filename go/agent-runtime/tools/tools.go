@@ -78,6 +78,70 @@ func IsRetryableExecutionError(err error) bool {
 	return errors.As(err, &retryable)
 }
 
+// UnsentPauseError marks a pre-dispatch refusal by a trusted Handler (for
+// example a disconnected local browser transport) that had zero physical side
+// effects and requests pausing the Run into RunStatusPausedUser without
+// consuming tool budget so the exact original Call can resume after rebind.
+type UnsentPauseError struct {
+	Code    string
+	Message string
+	Cause   error
+}
+
+func (err *UnsentPauseError) Error() string {
+	if err == nil {
+		return "unsent tool pause"
+	}
+	if strings.TrimSpace(err.Message) != "" {
+		return strings.TrimSpace(err.Message)
+	}
+	if err.Cause != nil {
+		return err.Cause.Error()
+	}
+	if strings.TrimSpace(err.Code) != "" {
+		return strings.TrimSpace(err.Code)
+	}
+	return "unsent tool pause"
+}
+
+func (err *UnsentPauseError) Unwrap() error {
+	if err == nil {
+		return nil
+	}
+	return err.Cause
+}
+
+// NewUnsentPauseError creates a pre-dispatch pause refusal with a stable code
+// and concise message. Empty code defaults to "agent.transport_paused".
+func NewUnsentPauseError(code, message string, cause error) error {
+	code = strings.TrimSpace(code)
+	if code == "" {
+		code = "agent.transport_paused"
+	}
+	message = strings.TrimSpace(message)
+	if message == "" && cause != nil {
+		message = strings.TrimSpace(cause.Error())
+	}
+	if len(message) > recoverableCallErrorMessageLimit {
+		message = message[:recoverableCallErrorMessageLimit]
+	}
+	return &UnsentPauseError{Code: code, Message: message, Cause: cause}
+}
+
+// UnsentPauseErrorInfo extracts the stable pause code and message when err
+// carries an UnsentPauseError.
+func UnsentPauseErrorInfo(err error) (string, string, bool) {
+	var pauseErr *UnsentPauseError
+	if !errors.As(err, &pauseErr) || pauseErr == nil {
+		return "", "", false
+	}
+	code := strings.TrimSpace(pauseErr.Code)
+	if code == "" {
+		code = "agent.transport_paused"
+	}
+	return code, strings.TrimSpace(pauseErr.Message), true
+}
+
 // ValidateDefinition compiles the Tool input schema and proves that the
 // definition is safe to register or expose to an Agent. Compiled schemas are
 // cached by jsoncontract and reused by later call validation.
@@ -366,6 +430,26 @@ func ValidRetryableNoEffectReceipt(result ExecutionResult, cause error, callID s
 	return IsRetryableExecutionError(cause) && validExactNoEffectReceipt(result, callID)
 }
 
+// UnsentPauseNoEffectResult mints the exact original-Call-ID no-effect proof
+// required to park an unsent Tool call into RunStatusPausedUser without
+// consuming tool budget.
+func UnsentPauseNoEffectResult(callID string, cause error) (ExecutionResult, error) {
+	if _, _, ok := UnsentPauseErrorInfo(cause); !ok || strings.TrimSpace(callID) == "" {
+		return ExecutionResult{}, cause
+	}
+	return ExecutionResult{
+		Content: json.RawMessage("{}"),
+		Receipt: Receipt{ExecutionID: callID, Disposition: ReceiptDispositionRejected},
+	}, cause
+}
+
+// ValidUnsentPauseNoEffectReceipt verifies both the typed UnsentPauseError
+// and an exact original-Call-ID no-effect receipt.
+func ValidUnsentPauseNoEffectReceipt(result ExecutionResult, cause error, callID string) bool {
+	_, _, ok := UnsentPauseErrorInfo(cause)
+	return ok && validExactNoEffectReceipt(result, callID)
+}
+
 // ExecutionResult is the JSON Tool output and its durable receipt.
 type ExecutionResult struct {
 	Content json.RawMessage   `json:"content"`
@@ -481,7 +565,8 @@ func (registry *Registry) Execute(ctx context.Context, request ExecutionRequest)
 	result, err := handler.Execute(ctx, request)
 	if err != nil {
 		if ValidRecoverableNoEffectReceipt(result, err, request.Call.ID) ||
-			ValidRetryableNoEffectReceipt(result, err, request.Call.ID) {
+			ValidRetryableNoEffectReceipt(result, err, request.Call.ID) ||
+			ValidUnsentPauseNoEffectReceipt(result, err, request.Call.ID) {
 			// Trusted Handler returned an exact no-effect attestation.
 			// Preserve it across this Executor boundary. A bare typed
 			// error still discards any unsupported or mismatched result.

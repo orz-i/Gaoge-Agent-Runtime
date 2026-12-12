@@ -477,7 +477,8 @@ func (runner *Runner) executeToolWithPermit(ctx context.Context, identity string
 		// proof that the trusted Handler performed no external effect.
 		// Neither RecoverableCallError nor RetryableExecutionError alone
 		// grants another physical Tool invocation.
-		if tools.ValidRecoverableNoEffectReceipt(result, callErr, identity) {
+		if tools.ValidRecoverableNoEffectReceipt(result, callErr, identity) ||
+			tools.ValidUnsentPauseNoEffectReceipt(result, callErr, identity) {
 			return result, attempt, callErr
 		}
 		if !tools.ValidRetryableNoEffectReceipt(result, callErr, identity) {

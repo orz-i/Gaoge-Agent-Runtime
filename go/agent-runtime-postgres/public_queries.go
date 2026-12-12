@@ -23,7 +23,7 @@ func validScope(tenant string) bool { return tenant != "" && strings.TrimSpace(t
 
 // ListRuns reads canonical snapshots without exposing adapter table names.
 func (store *KernelStore) ListRuns(ctx context.Context, q RunQuery) ([]kernel.Snapshot, error) {
-	if store == nil || store.db == nil || !validScope(q.TenantID) || q.Limit < 1 || q.Limit > 1000 || len(q.RunIDs) > 1000 || len(q.Statuses) > 6 {
+	if store == nil || store.db == nil || !validScope(q.TenantID) || q.Limit < 1 || q.Limit > 1000 || len(q.RunIDs) > 1000 || len(q.Statuses) > 7 {
 		return nil, kernel.ErrInvalidInput
 	}
 	db := store.db.WithContext(ctx).Where("tenant_id = ?", q.TenantID)
@@ -85,7 +85,7 @@ type EventTypeCount struct {
 }
 
 func (store *KernelStore) eventQuery(ctx context.Context, q EventQuery) (*gorm.DB, error) {
-	if store == nil || store.db == nil || !validScope(q.TenantID) || len(q.EventTypes) > 100 || len(q.Statuses) > 6 || len(q.RunIDContains) > 128 ||
+	if store == nil || store.db == nil || !validScope(q.TenantID) || len(q.EventTypes) > 100 || len(q.Statuses) > 7 || len(q.RunIDContains) > 128 ||
 		(q.CreatedTo != nil && q.CreatedThrough != nil) ||
 		(q.CreatedFrom != nil && q.CreatedThrough != nil && q.CreatedFrom.After(*q.CreatedThrough)) ||
 		(q.CreatedFrom != nil && q.CreatedTo != nil && !q.CreatedFrom.Before(*q.CreatedTo)) {
