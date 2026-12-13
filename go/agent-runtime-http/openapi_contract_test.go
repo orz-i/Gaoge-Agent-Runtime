@@ -2,6 +2,7 @@ package http
 
 import (
 	"encoding/json"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -27,9 +28,11 @@ func TestOpenAPIStrictJSONBodyLimitsAnd413Responses(t *testing.T) {
 		Paths map[string]map[string]struct {
 			OperationID string `yaml:"operationId"`
 			RequestBody struct {
-				MaxBytes int `yaml:"x-max-request-body-bytes"`
+				MaxBytes int64 `yaml:"x-max-request-body-bytes"`
 			} `yaml:"requestBody"`
-			Responses map[string]any `yaml:"responses"`
+			Responses map[string]struct {
+				Ref string `yaml:"$ref"`
+			} `yaml:"responses"`
 		} `yaml:"paths"`
 		Components struct {
 			Responses map[string]any `yaml:"responses"`
@@ -41,26 +44,43 @@ func TestOpenAPIStrictJSONBodyLimitsAnd413Responses(t *testing.T) {
 	if _, exists := document.Components.Responses["RequestBodyTooLarge"]; !exists {
 		t.Fatal("missing reusable HTTP 413 contract response")
 	}
-	operations := map[string]bool{}
 	for _, methods := range document.Paths {
-		for _, method := range methods {
-			if method.RequestBody.MaxBytes == 0 {
-				continue
-			}
-			if method.RequestBody.MaxBytes != 8<<20 || method.Responses["413"] == nil {
-				t.Errorf("invalid strict JSON contract: operation=%s maxBytes=%d responses=%v",
-					method.OperationID, method.RequestBody.MaxBytes, method.Responses)
-			}
-			operations[method.OperationID] = true
+		post, ok := methods["post"]
+		if !ok {
+			continue
+		}
+		if post.RequestBody.MaxBytes != maxStrictJSONBodyBytes || post.Responses["413"].Ref != "#/components/responses/RequestBodyTooLarge" {
+			t.Errorf("invalid strict JSON contract: operation=%s maxBytes=%d response=%v",
+				post.OperationID, post.RequestBody.MaxBytes, post.Responses["413"])
 		}
 	}
-	for _, operation := range []string{"createAgentRun", "cancelRun", "grantHarnessCallAllowance", "pauseHarnessTurn", "resumeHarnessTurn"} {
-		if !operations[operation] {
-			t.Errorf("strict JSON operation missing body size/413 contract: %s", operation)
+}
+
+func TestOpenAPIHarnessTurnSnapshot(t *testing.T) {
+	schema := wireSchema(t, "HarnessTurnSnapshot")
+	const snapshot = `{
+		"turn":{"id":"t","hostTurn":{"kind":"turn","id":"1"},"status":"waiting_input","revision":1,
+			"createdAt":"2026-12-12T00:00:00Z","updatedAt":"2026-12-12T00:00:01Z"},
+		"invocations":[],"items":[],"interactions":[{
+			"id":"i","turnID":"t","invocationID":"inv","key":"review","kind":"input","schema":{},
+			"status":"waiting","revision":1,"createdAt":"2026-12-12T00:00:00Z","updatedAt":"2026-12-12T00:00:01Z"%s}],
+		"subtasks":[{"id":"task-1","kind":"delegation","goal":"inspect","usageKnown":false,"status":%q}]%s}`
+	const refs = `,"applicationRef":{"kind":"app","id":"a"},"artifactRefs":[{"kind":"document","id":"d"}]`
+	for _, status := range []string{
+		"queued", "running", "waiting_input", "waiting_budget", "paused_budget", "paused_user", "completed", "failed", "cancelled",
+	} {
+		if err := schema.Validate([]byte(fmt.Sprintf(snapshot, refs, status, ""))); err != nil {
+			t.Errorf("valid snapshot with subtask status %q rejected: %v", status, err)
 		}
 	}
-	if len(operations) != 5 {
-		t.Fatalf("unexpected bounded request operations: %v", operations)
+	for _, tc := range []struct{ refs, status, output string }{
+		{"", "created", ""}, {"", "waiting", ""}, {"", "paused", ""},
+		{`,"artifactRefs":null`, "running", ""}, {`,"applicationRef":{}`, "running", ""},
+		{"", "running", `,"output":null`},
+	} {
+		if err := schema.Validate([]byte(fmt.Sprintf(snapshot, tc.refs, tc.status, tc.output))); err == nil {
+			t.Errorf("invalid snapshot accepted: %+v", tc)
+		}
 	}
 }
 

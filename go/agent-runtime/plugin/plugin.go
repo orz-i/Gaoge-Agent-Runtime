@@ -16,7 +16,7 @@ var (
 	ErrDuplicateName       = errors.New("duplicate runtime plugin name")
 )
 
-// RunOperation identifies the public Feature operation wrapped by Run middleware.
+// RunOperation identifies the operation entering the Agent's fixed Run stages.
 type RunOperation string
 
 const (
@@ -25,7 +25,7 @@ const (
 	RunResolveApproval RunOperation = "resolve_approval"
 )
 
-// RunInvocation contains only common immutable Run facts. Middleware cannot rewrite it through next.
+// RunInvocation contains the immutable Run facts used by Budget and Context stages.
 type RunInvocation struct {
 	Operation   RunOperation
 	Kind        kernel.RunKind

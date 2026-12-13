@@ -14,16 +14,16 @@ func (handler *Handler) CreateSubtask(ctx *gin.Context) {
 	if !ok {
 		return
 	}
-	if snapshot.Turn.Status != harness.TurnRunning && snapshot.Turn.Status != harness.TurnWaitingInput {
-		writeHarnessError(ctx, harness.ErrConflict)
-		return
-	}
 	var request struct {
 		MemberID string `json:"memberID" binding:"required,min=1,max=160"`
 		Goal     string `json:"goal" binding:"required,min=1,max=200000"`
 	}
-	if ctx.ShouldBindJSON(&request) != nil {
-		runtimehttp.WriteError(ctx, http.StatusBadRequest, "harness.subtask_invalid_request", "invalid subtask request")
+	if err := runtimehttp.BindStrictJSON(ctx, &request); err != nil {
+		runtimehttp.InvalidBody(ctx, err)
+		return
+	}
+	if snapshot.Turn.Status != harness.TurnRunning && snapshot.Turn.Status != harness.TurnWaitingInput {
+		writeHarnessError(ctx, harness.ErrConflict)
 		return
 	}
 	result, err := handler.runner.Delegate(ctx.Request.Context(), snapshot.Turn.ID, harness.DelegateRequest{
@@ -44,7 +44,11 @@ func (handler *Handler) CancelSubtask(ctx *gin.Context) {
 	var request struct {
 		Reason string `json:"reason" binding:"max=2000"`
 	}
-	if ctx.ShouldBindJSON(&request) != nil || strings.TrimSpace(ctx.Param("subtask_id")) == "" {
+	if err := runtimehttp.BindStrictJSON(ctx, &request); err != nil {
+		runtimehttp.InvalidBody(ctx, err)
+		return
+	}
+	if strings.TrimSpace(ctx.Param("subtask_id")) == "" {
 		runtimehttp.WriteError(ctx, http.StatusBadRequest, "harness.subtask_invalid_request", "invalid subtask cancellation")
 		return
 	}
@@ -62,7 +66,11 @@ func (handler *Handler) ResolveSubtaskApproval(ctx *gin.Context) {
 		Decision     harness.ApprovalDecision `json:"decision" binding:"required,oneof=approve reject"`
 		Comment      string                   `json:"comment" binding:"max=2000"`
 	}
-	if ctx.ShouldBindJSON(&request) != nil || strings.TrimSpace(ctx.Param("subtask_id")) == "" {
+	if err := runtimehttp.BindStrictJSON(ctx, &request); err != nil {
+		runtimehttp.InvalidBody(ctx, err)
+		return
+	}
+	if strings.TrimSpace(ctx.Param("subtask_id")) == "" {
 		runtimehttp.WriteError(ctx, http.StatusBadRequest, "harness.subtask_invalid_request", "invalid subtask approval")
 		return
 	}

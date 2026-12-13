@@ -42,6 +42,8 @@ export type HarnessInteractionDTO = {
   turnID: string;
   invocationID: string;
   parentItemID?: string;
+  applicationRef?: HostRefDTO;
+  artifactRefs?: HostRefDTO[];
   key: string;
   kind: HarnessInteractionKind;
   schema: unknown;
@@ -91,7 +93,7 @@ export type HarnessTurnSnapshotDTO = {
   invocations: HarnessAgentInvocationDTO[];
   interactions: HarnessInteractionDTO[];
   items: HarnessItemDTO[];
-  output?: ResultDTO | null;
+  output?: ResultDTO;
   budget?: HarnessBudgetDTO;
   subtasks?: HarnessSubtaskDTO[];
 };

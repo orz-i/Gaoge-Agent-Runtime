@@ -84,10 +84,9 @@ SettleUncreatedRoot; external and opaque dispatches retain their own fence.
 The supported SDK selects one concrete `agent.NewBoundedContextAdapter`
 through `agent.Dependencies.BoundedContext`. The Runner owns Context hydration,
 bounded model-request preparation and exact artifact/checkpoint CAS as native
-stages rather than requiring a Host Run middleware entry. `ContextSummary` optionally performs a separate, frozen
-summary-purpose ModelInvocation under that same bounded lifecycle;
-`ManagedRecovery` uses the same AgentObligations source, native preparation,
-original-grant native entry and retirement protocol for Context and Summary.
+stages. `ContextSummary` optionally performs a separate, frozen summary-purpose
+ModelInvocation under that same bounded lifecycle. Context and Summary share
+the native preparation, Grant entry and retirement protocol during recovery.
 The successor's enabled frontier is consumed by the common callback-entry
 transaction. Closure, retirement, Grant removal and owned Lease release
 commit together; Owned Finish consumes the original durable callback return

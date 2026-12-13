@@ -12,11 +12,33 @@ import (
 const privateDiagnosticFixture = "Bearer sk-PRIVATE-PROVIDER-REQUEST-BODY"
 
 func TestPublicCompletedGenerationFailuresKeepBoundedRecoveryFacts(t *testing.T) {
-	for _, code := range []string{"agent.completion_repair_exhausted", "agent.model_response_rejected", "model.post_generation_failed"} {
+	for _, code := range []string{
+		"agent.completion_repair_exhausted", "agent.model_response_rejected", "model.post_generation_failed",
+		"agent.output_schema_invalid", "agent.output_refused",
+	} {
 		public := PublicRun(kernel.Run{ErrorCode: code, ErrorDetail: privateDiagnosticFixture})
 		if public.ErrorCode != code || strings.Contains(public.ErrorDetail, privateDiagnosticFixture) || public.ErrorDetail == "execution could not be completed" {
 			t.Fatalf("receipt/repair failure lost its safe explanation: %+v", public)
 		}
+	}
+}
+
+func TestPublicAgentFailuresKeepBoundedReasons(t *testing.T) {
+	for _, code := range []string{
+		"agent.state_invalid", "agent.model_dispatch_invalid", "agent.approval_invalid",
+		"agent.approval_policy_failed", "agent.approval_unavailable", "agent.tool_unavailable",
+		"agent.tool_retry_exhausted", "agent.tool_error_invalid", "agent.input_tokens_budget",
+		"agent.output_tokens_budget", "agent.shared_hosted_tool_calls_budget",
+	} {
+		public := PublicRun(kernel.Run{ErrorCode: code, ErrorDetail: privateDiagnosticFixture})
+		if public.ErrorCode != code || public.ErrorDetail == "" || public.ErrorDetail == "execution could not be completed" ||
+			strings.Contains(public.ErrorDetail, privateDiagnosticFixture) {
+			t.Errorf("missing or unsafe public failure for %q: %+v", code, public)
+		}
+	}
+	paused := PublicRun(kernel.Run{Status: kernel.RunStatusPausedUser, ErrorCode: "agent.transport_paused", ErrorDetail: privateDiagnosticFixture})
+	if paused.ErrorCode != "agent.transport_paused" || paused.ErrorDetail != "execution paused because the tool transport is unavailable" {
+		t.Fatalf("unexpected transport pause: %+v", paused)
 	}
 }
 

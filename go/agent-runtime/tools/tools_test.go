@@ -6,11 +6,28 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
+	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/jsoncontract"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/tools"
 )
 
 const largeToolKey = "large"
+
+func TestUnsentPauseMessageRespectsUTF8ByteLimit(t *testing.T) {
+	for _, prefix := range []string{strings.Repeat("中", 666), strings.Repeat("🔌", 500)} {
+		err := tools.NewUnsentPauseError("", prefix+"断开", nil)
+		code, message, ok := tools.UnsentPauseErrorInfo(err)
+		if !ok || code != "agent.transport_paused" || message != prefix ||
+			!utf8.ValidString(message) || jsoncontract.ValidateCanonicalUTF8(message) != nil {
+			t.Fatalf("unexpected pause code=%q message=%q err=%v", code, message, err)
+		}
+	}
+	bad := errors.New(strings.Repeat("a", 2000) + "\xff")
+	if err := tools.NewUnsentPauseError("", "", bad); !errors.Is(err, jsoncontract.ErrNonCanonicalUTF8) {
+		t.Fatalf("truncation hid malformed cause: %v", err)
+	}
+}
 
 func TestValidateExecutionResultEnforcesHardContentLimit(t *testing.T) {
 	t.Parallel()

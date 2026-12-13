@@ -3,7 +3,7 @@ info:
   title: Agent Runtime API
   version: 1.0.0
   description: >-
-    Endpoints using the strict JSON request decoder accept at most 8 MiB
+    All POST endpoints use strict JSON and accept at most 8 MiB
     (8388608 bytes) of request body. A larger body returns HTTP 413 with
     error code request.body_too_large; malformed or invalid JSON returns 400.
 paths:
@@ -147,11 +147,13 @@ paths:
       parameters:
         - $ref: '#/components/parameters/HarnessTurnID'
       requestBody:
+        x-max-request-body-bytes: 8388608
         required: true
         content:
           application/json:
             schema: {$ref: '#/components/schemas/ResolveHarnessApprovalRequest'}
       responses:
+        '413': {$ref: '#/components/responses/RequestBodyTooLarge'}
         '200':
           description: Harness approval resolved on the same Turn
           content:
@@ -243,11 +245,13 @@ paths:
         - $ref: '#/components/parameters/HarnessTurnID'
         - $ref: '#/components/parameters/HarnessInteractionID'
       requestBody:
+        x-max-request-body-bytes: 8388608
         required: true
         content:
           application/json:
             schema: {$ref: '#/components/schemas/ResolveHarnessInteractionRequest'}
       responses:
+        '413': {$ref: '#/components/responses/RequestBodyTooLarge'}
         '200':
           description: Harness interaction response recorded on the same Turn
           content:
@@ -260,6 +264,7 @@ paths:
       parameters:
         - $ref: '#/components/parameters/HarnessTurnID'
       requestBody:
+        x-max-request-body-bytes: 8388608
         required: true
         content:
           application/json:
@@ -271,6 +276,7 @@ paths:
                 memberID: {type: string, minLength: 1, maxLength: 160}
                 goal: {type: string, minLength: 1, maxLength: 200000}
       responses:
+        '413': {$ref: '#/components/responses/RequestBodyTooLarge'}
         '200':
           description: Updated durable Turn with the manually spawned subtask
           content:
@@ -287,6 +293,7 @@ paths:
           required: true
           schema: {type: string, minLength: 1}
       requestBody:
+        x-max-request-body-bytes: 8388608
         required: true
         content:
           application/json:
@@ -294,8 +301,9 @@ paths:
               type: object
               additionalProperties: false
               properties:
-                reason: {type: string}
+                reason: {type: string, maxLength: 2000}
       responses:
+        '413': {$ref: '#/components/responses/RequestBodyTooLarge'}
         '200':
           description: Updated durable Turn with authoritative subtask and budget projections
           content:
@@ -312,6 +320,7 @@ paths:
           required: true
           schema: {type: string, minLength: 1}
       requestBody:
+        x-max-request-body-bytes: 8388608
         required: true
         content:
           application/json:
@@ -320,10 +329,11 @@ paths:
               additionalProperties: false
               required: [checkpointID, decision]
               properties:
-                checkpointID: {type: string, minLength: 1}
+                checkpointID: {type: string, minLength: 1, maxLength: 128}
                 decision: {type: string, enum: [approve, reject]}
-                comment: {type: string}
+                comment: {type: string, maxLength: 2000}
       responses:
+        '413': {$ref: '#/components/responses/RequestBodyTooLarge'}
         '200':
           description: Updated durable Turn with authoritative subtask and budget projections
           content:
@@ -339,11 +349,6 @@ components:
       schema: {type: string, minLength: 1, maxLength: 128}
     HarnessInteractionID:
       name: interactionID
-      in: path
-      required: true
-      schema: {type: string, minLength: 1, maxLength: 128}
-    HarnessInvocationID:
-      name: invocationID
       in: path
       required: true
       schema: {type: string, minLength: 1, maxLength: 128}
@@ -628,6 +633,10 @@ components:
         turnID: {type: string}
         invocationID: {type: string}
         parentItemID: {type: string}
+        applicationRef: {$ref: '#/components/schemas/HostRef'}
+        artifactRefs:
+          type: array
+          items: {$ref: '#/components/schemas/HostRef'}
         key: {type: string}
         kind: {type: string, enum: [choice, confirmation, input]}
         schema: {}
@@ -730,7 +739,7 @@ components:
         memberRevision: {type: string}
         goal: {type: string}
         model: {type: string}
-        status: {type: string, enum: [queued, created, running, waiting, waiting_input, waiting_budget, paused, completed, failed, cancelled]}
+        status: {type: string, enum: [queued, running, waiting_input, waiting_budget, paused_budget, paused_user, completed, failed, cancelled]}
         startedAt: {type: string, format: date-time}
         updatedAt: {type: string, format: date-time}
         endedAt: {type: string, format: date-time}

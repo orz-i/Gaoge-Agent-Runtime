@@ -4,6 +4,7 @@ import { createServer } from "node:http";
 import { describe, expect, it, vi } from "vitest";
 
 import { RuntimeAPIError, RuntimeClient } from "./runtime-client";
+import type { HarnessTurnSnapshotDTO } from "./types";
 
 const snapshot = {
   run: {
@@ -48,7 +49,8 @@ describe("RuntimeClient target API", () => {
         status: "paused_user", revision: 4, createdAt: "2026-12-12T00:00:00Z", updatedAt: "2026-12-12T00:00:01Z",
       },
       invocations: [], interactions: [], items: [],
-    };
+      subtasks: [{ id: "child-1", kind: "delegation", goal: "Inspect", status: "paused_user", usageKnown: false }],
+    } satisfies HarnessTurnSnapshotDTO;
     const resumedSnapshot = {
       ...pausedSnapshot,
       turn: { ...pausedSnapshot.turn, status: "running", revision: 5 },
@@ -233,10 +235,15 @@ describe("RuntimeClient target API", () => {
         status: "completed", attempt: 1, outputRefs: [], revision: 2,
         createdAt: "2026-08-17T00:00:00Z", updatedAt: "2026-08-17T00:00:01Z",
       }],
-      interactions: [],
+      interactions: [{
+        id: "interaction/1", turnID: "ht/1", invocationID: "hiv-1", key: "review", kind: "choice",
+        applicationRef: { kind: "application", id: "app-1" }, artifactRefs: [{ kind: "document", id: "doc-1" }],
+        schema: {}, status: "resolved", revision: 2, response: { candidateID: "candidate-2" },
+        createdAt: "2026-08-17T00:00:00Z", updatedAt: "2026-08-17T00:00:01Z",
+      }],
       items: [],
       output: { contentType: "text", content: "done" },
-    };
+    } satisfies HarnessTurnSnapshotDTO;
     const fetcher = vi.fn()
       .mockResolvedValueOnce(json(harnessSnapshot))
       .mockResolvedValueOnce(new Response(

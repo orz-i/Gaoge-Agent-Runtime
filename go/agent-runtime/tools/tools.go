@@ -122,8 +122,9 @@ func NewUnsentPauseError(code, message string, cause error) error {
 	if message == "" && cause != nil {
 		message = strings.TrimSpace(cause.Error())
 	}
-	if len(message) > recoverableCallErrorMessageLimit {
-		message = message[:recoverableCallErrorMessageLimit]
+	message, err := jsoncontract.CanonicalUTF8Prefix(message, recoverableCallErrorMessageLimit)
+	if err != nil {
+		return err
 	}
 	return &UnsentPauseError{Code: code, Message: message, Cause: cause}
 }

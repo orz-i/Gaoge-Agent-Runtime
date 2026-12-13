@@ -356,13 +356,12 @@ func (runner *Runner) flushPendingSteering(
 func (r *Runner) pauseUnsentTool(
 	ctx context.Context, s kernel.Snapshot, state runState, call tools.Call, code, message string,
 ) (kernel.Snapshot, bool, error) {
-	code, reason, err := normalizePauseRequest(PauseRequest{Code: code, Reason: message})
+	reason, err := jsoncontract.CanonicalUTF8Prefix(strings.TrimSpace(message), pauseReasonLimit)
 	if err != nil {
+		return s, true, err
+	}
+	if !validInputBinding(code) {
 		code = PauseCodeBrowserDisconnected
-		reason = strings.TrimSpace(message)
-		if len(reason) > pauseReasonLimit {
-			reason = reason[:pauseReasonLimit]
-		}
 	}
 	q := tools.ExecutionRequest{RunID: s.Run.ID, Call: tools.CloneCall(call)}
 	for attempt := 0; attempt < 8; attempt++ {
