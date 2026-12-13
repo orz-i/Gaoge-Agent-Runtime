@@ -16,6 +16,7 @@ import (
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/model"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/observability"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/plugin"
+	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/runfeed"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/tools"
 )
 
@@ -23,6 +24,24 @@ const (
 	RunKind kernel.RunKind = "agent"
 
 	autonomousWakeupDelay = time.Second
+
+	// Keep the Agent observer API aligned with the Run Feed vocabulary.
+	EventRunStarted          = runfeed.EventRunStarted
+	EventRunWaitingInput     = runfeed.EventRunWaitingInput
+	EventRunPausedBudget     = runfeed.EventRunPausedBudget
+	EventRunPausedUser       = runfeed.EventRunPausedUser
+	EventRunPauseRequested   = runfeed.EventRunPauseRequested
+	EventRunResumed          = runfeed.EventRunResumed
+	EventRunCompleted        = runfeed.EventRunCompleted
+	EventRunFailed           = runfeed.EventRunFailed
+	EventModelStarted        = runfeed.EventModelStarted
+	EventModelDelta          = runfeed.EventModelDelta
+	EventModelCompleted      = runfeed.EventModelCompleted
+	EventToolRequested       = runfeed.EventToolRequested
+	EventToolStarted         = runfeed.EventToolStarted
+	EventToolPending         = runfeed.EventToolPending
+	EventToolCompleted       = runfeed.EventToolCompleted
+	EventInteractionRequired = runfeed.EventInteractionRequired
 )
 
 var (
@@ -81,7 +100,7 @@ func (runner *Runner) completeWithToolResult(
 			Content:     append(json.RawMessage(nil), result.Content...),
 		},
 		Events: []kernel.EventDraft{
-			{Type: "tool.completed", Message: result.Receipt.Disposition},
+			{Type: EventToolCompleted, Message: result.Receipt.Disposition},
 			{Type: "agent.completed", Message: "Terminal Tool completed the Agent loop"},
 		},
 	})
@@ -2313,7 +2332,7 @@ func (runner *Runner) persistCompletedToolCall(
 	next, err := runner.commitNativeTransition(ctx, snapshot, kernel.Mutation{
 		Status: kernel.RunStatusRunning, State: encoded,
 		Events: []kernel.EventDraft{{
-			Type: "tool.completed", Message: result.Receipt.Disposition, Wakeup: true,
+			Type: EventToolCompleted, Message: result.Receipt.Disposition, Wakeup: true,
 			WakeupAt: agentWakeupAt(runner.clock.Now()),
 		}},
 	})

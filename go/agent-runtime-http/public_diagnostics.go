@@ -136,6 +136,7 @@ func PublicFailureDetail(code, detail string) string {
 // PublicRun is the owner-visible projection of one durable Run. It never
 // changes the actual Kernel snapshot or state-machine error facts.
 func PublicRun(run kernel.Run) kernel.Run {
+	run.Frontier = "" // Native operation identity stays in the Kernel.
 	code := run.ErrorCode
 	detail := run.ErrorDetail
 	run.ErrorCode = PublicFailureCode(code)
@@ -331,7 +332,7 @@ func publicToolRunFeedData(event runfeed.Event) json.RawMessage {
 				return "requested"
 			case runfeed.EventToolStarted:
 				return "running"
-			case "tool.pending":
+			case runfeed.EventToolPending:
 				return "pending"
 			default:
 				if event.Message != "" {
@@ -424,7 +425,7 @@ func publicRunFeedEvent(event runfeed.Event) runfeed.Event {
 	case "activity.user":
 		event.Data = publicDiscoveryProgress(event.Data)
 		event.Message, event.Delta = "", ""
-	case runfeed.EventToolRequested, runfeed.EventToolStarted, runfeed.EventToolCompleted, "tool.pending":
+	case runfeed.EventToolRequested, runfeed.EventToolStarted, runfeed.EventToolCompleted, runfeed.EventToolPending:
 		event.Data = publicToolRunFeedData(event)
 		// Untrusted model arguments or error text must never escape through
 		// Message, Delta or an opaque nested provider field.

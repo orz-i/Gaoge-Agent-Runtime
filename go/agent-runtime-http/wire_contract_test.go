@@ -16,7 +16,6 @@ import (
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/runfeed"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/tools"
-	"gopkg.in/yaml.v3"
 )
 
 type wireFixture struct {
@@ -210,14 +209,7 @@ func readWireContract(t *testing.T, parts ...string) []byte {
 
 func wireSchema(t *testing.T, name string) *jsoncontract.Validator {
 	t.Helper()
-	var document struct {
-		Components struct {
-			Schemas map[string]any `yaml:"schemas"`
-		} `yaml:"components"`
-	}
-	if err := yaml.Unmarshal(readWireContract(t, "openapi.yaml"), &document); err != nil {
-		t.Fatal(err)
-	}
+	document := readOpenAPI(t)
 	// Only translate the OpenAPI 3.0 nullable keyword. Internal references and
 	// all field constraints stay sourced from the canonical OpenAPI document.
 	raw, err := json.Marshal(map[string]any{
