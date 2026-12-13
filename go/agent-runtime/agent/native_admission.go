@@ -30,7 +30,7 @@ func (r *Runner) requireNativeAdmission(ctx context.Context, run kernel.Run) err
 	return nil
 }
 
-func (r *Runner) invokeNativeRun(ctx context.Context, source kernel.Snapshot, inv plugin.RunInvocation, next runContinuation) (kernel.Snapshot, error) {
+func (r *Runner) invokeNativeRun(ctx context.Context, source kernel.Snapshot, inv plugin.RunInvocation, next func(context.Context) (kernel.Snapshot, error)) (kernel.Snapshot, error) {
 	if source.Run.BudgetScopeID != "" && r.boundedBudget == nil {
 		return source, budget.ErrLedgerConflict
 	}
@@ -53,5 +53,24 @@ func (r *Runner) invokeNativeRun(ctx context.Context, source kernel.Snapshot, in
 	if err := r.runtime.RequireExecution(ctx, source.Run.ID); err != nil && source.Run.Status != kernel.RunStatusWaitingInput {
 		return source, err
 	}
-	return r.invokeFirstPartyRun(ctx, inv, next)
+	// Settlement uses the original scope even when hydration fails.
+	if r.boundedBudget != nil {
+		admission, err := r.boundedBudget.admitRun(ctx, inv)
+		if err != nil {
+			return kernel.Snapshot{}, err
+		}
+		r.runBudget = admission
+	}
+	runCtx := ctx
+	if r.boundedContext != nil {
+		runCtx, e = r.boundedContext.hydrate(ctx, inv)
+	}
+	var out kernel.Snapshot
+	if e == nil {
+		out, e = next(runCtx)
+	}
+	if r.boundedBudget != nil {
+		return r.boundedBudget.finishRun(ctx, inv, r.runBudget, out, e)
+	}
+	return out, e
 }

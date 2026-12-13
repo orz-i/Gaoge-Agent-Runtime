@@ -11,7 +11,7 @@ import (
 )
 
 func TestHardcutAdmissionMetadataSurvivesSQLJSONAndFencesChangedTurn(t *testing.T) {
-	store := newStore(t) // SQLite-backed GORM conformance for Harness PostgreSQL codec
+	store := newStore(t)
 	now := time.Date(2026, 10, 25, 0, 0, 0, 0, time.UTC)
 	session := harness.Session{
 		ID: "admission-session", HostThread: harness.HostRef{Kind: "conversation", ID: "admission-session"},

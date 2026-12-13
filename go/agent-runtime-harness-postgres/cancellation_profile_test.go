@@ -9,7 +9,7 @@ import (
 )
 
 func TestRetiredCancellationEffectsRefuseProfileWithoutRewritingHistory(t *testing.T) {
-	_, db := newGenerationSQLStore(t)
+	_, db := newStoreWithDB(t)
 	// Model an original old-writer row, including an orphaned receipt. No
 	// current public AppendItem can create either namespace after the cut.
 	for _, original := range []struct{ id, parent string }{

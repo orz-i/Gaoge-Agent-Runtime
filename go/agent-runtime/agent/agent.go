@@ -74,10 +74,7 @@ var (
 )
 
 func (runner *Runner) completeWithToolResult(
-	ctx context.Context,
-	snapshot kernel.Snapshot,
-	state runState,
-	result tools.ExecutionResult,
+	ctx context.Context, snapshot kernel.Snapshot, state runState, result tools.ExecutionResult,
 ) (kernel.Snapshot, error) {
 	if err := validateStructuredDocument(state.OutputContract, result.Content); err != nil {
 		return runner.fail(ctx, snapshot, state, "agent.output_schema_invalid", err)
@@ -117,9 +114,7 @@ func agentWakeupAt(now time.Time) *time.Time {
 }
 
 func (runner *Runner) validateCompletion(
-	ctx context.Context,
-	run kernel.Run,
-	response model.Response,
+	ctx context.Context, run kernel.Run, response model.Response,
 ) (CompletionCorrection, error) {
 	for _, policy := range runner.completionPolicies {
 		correction, err := policy.ValidateCompletion(ctx, run, response)
@@ -147,10 +142,7 @@ func completionCorrectionRequired(value CompletionCorrection) bool {
 }
 
 func (runner *Runner) correctCompletion(
-	ctx context.Context,
-	snapshot kernel.Snapshot,
-	state runState,
-	response model.Response,
+	ctx context.Context, snapshot kernel.Snapshot, state runState, response model.Response,
 	correction CompletionCorrection,
 ) (kernel.Snapshot, error) {
 	if state.CompletionRepair || state.Budget.Usage.LLMCalls >= state.Budget.Limits.MaxLLMCalls {
@@ -415,7 +407,7 @@ type runState struct {
 	ToolProgressPolicy   *ToolProgressPolicy `json:"toolProgressPolicy,omitempty"`
 	InputBinding         string              `json:"inputBinding,omitempty"`
 	InputCursor          uint64              `json:"inputCursor,omitempty"`
-	PauseRequest         *pauseRequestState  `json:"pauseRequest,omitempty"`
+	PauseRequest         *PauseRequest       `json:"pauseRequest,omitempty"`
 	PausedReason         string              `json:"pausedReason,omitempty"`
 	PendingSteering      []SteeringRecord    `json:"pendingSteering,omitempty"`
 	AppliedSteeringCount uint64              `json:"appliedSteeringCount,omitempty"`
@@ -471,12 +463,8 @@ func ViewState(snapshot kernel.Snapshot) (View, error) {
 			pauseReason = snapshot.Run.ErrorDetail
 		}
 	}
-	var pendingSteering []SteeringRecord
-	if len(state.PendingSteering) > 0 {
-		pendingSteering = append([]SteeringRecord(nil), state.PendingSteering...)
-	}
 	return View{
-		Messages:             publicModelMessages(state.Messages),
+		Messages:             model.CloneMessagesWithoutProviderReplay(state.Messages),
 		Model:                state.Model,
 		ModelOptions:         cloneRawJSON(state.ModelOptions),
 		OutputContract:       model.CloneOutputContract(state.OutputContract),
@@ -496,24 +484,19 @@ func ViewState(snapshot kernel.Snapshot) (View, error) {
 		PauseRequested:       pauseRequested,
 		PauseCode:            pauseCode,
 		PauseReason:          pauseReason,
-		PendingSteering:      pendingSteering,
+		PendingSteering:      append([]SteeringRecord(nil), state.PendingSteering...),
 		AppliedSteeringCount: state.AppliedSteeringCount,
 	}, nil
 }
 
-// Provider replay payloads contain opaque signed Model content. Retain them in
-// authoritative State, but do not expose them in ordinary public projections.
-func publicModelMessages(values []model.Message) []model.Message {
-	return model.CloneMessagesWithoutProviderReplay(values)
-}
-
+// Strip opaque provider replay only at the public boundary.
 func publicModelInvocations(values []ModelInvocation) []ModelInvocation {
 	invocations := make([]ModelInvocation, len(values))
 	for index, invocation := range values {
 		messages := invocation.Request.Messages
 		invocation.Request.Messages = nil
 		invocations[index] = cloneModelInvocation(invocation)
-		invocations[index].Request.Messages = publicModelMessages(messages)
+		invocations[index].Request.Messages = model.CloneMessagesWithoutProviderReplay(messages)
 	}
 	return invocations
 }
@@ -524,8 +507,12 @@ func NewRunner(dependencies Dependencies) (*Runner, error) {
 		(dependencies.Catalog == nil) != (dependencies.Executor == nil) {
 		return nil, ErrInvalidRequest
 	}
-	if err := selectFirstPartyStages(&dependencies); err != nil {
-		return nil, err
+	if !validBoundedBudgetComposition(dependencies) || !validBoundedContextComposition(dependencies) ||
+		dependencies.ContextSummary != nil && !validSummaryComposition(dependencies) {
+		return nil, ErrInvalidRequest
+	}
+	if summary := dependencies.ContextSummary; summary != nil {
+		dependencies.BoundedContext = summary.bounded
 	}
 	boundedBudget := dependencies.BoundedBudget
 
@@ -817,10 +804,7 @@ func (runner *Runner) continuePreparedRun(ctx context.Context, snapshot kernel.S
 
 // ResolveApproval resumes one waiting Agent Run with an explicit decision.
 func (runner *Runner) ResolveApproval(
-	ctx context.Context,
-	runID string,
-	expectedRevision uint64,
-	response plugin.ApprovalResponse,
+	ctx context.Context, runID string, expectedRevision uint64, response plugin.ApprovalResponse,
 ) (kernel.Snapshot, error) {
 	if runner == nil || runner.approvals == nil {
 		return kernel.Snapshot{}, ErrApprovalRequired
@@ -842,10 +826,7 @@ func (runner *Runner) ResolveApproval(
 }
 
 func (runner *Runner) resolveApproval(
-	ctx context.Context,
-	snapshot kernel.Snapshot,
-	state runState,
-	response plugin.ApprovalResponse,
+	ctx context.Context, snapshot kernel.Snapshot, state runState, response plugin.ApprovalResponse,
 ) (kernel.Snapshot, error) {
 	binding, ok := approvalForPendingCall(snapshot, state)
 	if !ok || snapshot.Checkpoint.Status != kernel.CheckpointPending {
@@ -1009,15 +990,13 @@ func (runner *Runner) driveStep(ctx context.Context, snapshot kernel.Snapshot) (
 	if len(state.PendingCalls) > 0 {
 		if call, ok := nextPendingCall(state); ok && state.ToolAdmission != nil && state.ToolAdmission.Phase == toolAdmissionUnsent && state.ToolAdmission.matches(call) {
 			if state.PauseRequest != nil && len(state.ToolReturns) == 0 && state.deferredToolCount() == 0 {
-				paused, pauseErr := runner.pauseForUserRequest(ctx, snapshot, state)
-				return paused, true, pauseErr
+				return runner.pauseForUserRequest(ctx, snapshot, state)
 			}
 			next, closeErr := runner.finishUnsentTool(ctx, snapshot, state, call)
 			return next, true, closeErr
 		}
 		if state.PauseRequest != nil && len(state.ToolReturns) == 0 && state.deferredToolCount() == 0 && snapshot.Run.Frontier == "" {
-			paused, pauseErr := runner.pauseForUserRequest(ctx, snapshot, state)
-			return paused, true, pauseErr
+			return runner.pauseForUserRequest(ctx, snapshot, state)
 		}
 		if state.Discovery != nil && state.Discovery.RunID != snapshot.Run.ID {
 			if state.deferredToolCount() != 0 {
@@ -1091,15 +1070,12 @@ func (runner *Runner) driveStep(ctx context.Context, snapshot kernel.Snapshot) (
 	// Never pause or reprepare an already committed logical invocation.
 	if _, active := activeModelInvocation(state); !active {
 		if state.PauseRequest != nil && snapshot.Run.Frontier == "" {
-			paused, pauseErr := runner.pauseForUserRequest(ctx, snapshot, state)
-			return paused, true, pauseErr
+			return runner.pauseForUserRequest(ctx, snapshot, state)
 		}
+
 		if len(state.PendingSteering) > 0 {
-			var flushed bool
-			snapshot, state, flushed, err = runner.flushPendingSteering(ctx, snapshot, state)
-			if err != nil || flushed {
-				return snapshot, err != nil, err
-			}
+			next, err := runner.commitSteering(ctx, snapshot, state, nil, kernel.EventDraft{Type: "agent.steering_flushed", Message: "Pending user steering applied at model boundary"})
+			return next, err != nil, err
 		}
 		if state.Budget.Usage.LLMCalls >= state.Budget.Limits.MaxLLMCalls {
 			failed, failErr := runner.fail(ctx, snapshot, state, "agent.llm_limit", ErrCallLimit)
@@ -1109,7 +1085,7 @@ func (runner *Runner) driveStep(ctx context.Context, snapshot kernel.Snapshot) (
 			return runner.advanceCallAllowance(ctx, snapshot, state, "model")
 		}
 		var applied bool
-		snapshot, state, applied, err = runner.admitRunInputs(ctx, snapshot, state, nil)
+		snapshot, applied, err = runner.admitRunInputs(ctx, snapshot, state, nil)
 		if err != nil || applied {
 			return snapshot, err != nil, err
 		}
@@ -1301,7 +1277,7 @@ func (runner *Runner) consumeCompletedModel(ctx context.Context, snapshot kernel
 	}
 	if len(response.ToolCalls) == 0 {
 		if state.PauseRequest == nil {
-			updated, _, changed, inputErr := runner.admitRunInputs(ctx, snapshot, state, &response)
+			updated, changed, inputErr := runner.admitRunInputs(ctx, snapshot, state, &response)
 			if inputErr != nil || changed {
 				return updated, inputErr != nil, inputErr
 			}
@@ -1619,11 +1595,7 @@ func toolResultRejectedOrRetryable(content string) bool {
 }
 
 func (runner *Runner) correctRequiredToolCompletion(
-	ctx context.Context,
-	snapshot kernel.Snapshot,
-	state runState,
-	_ model.Response,
-	missing []string,
+	ctx context.Context, snapshot kernel.Snapshot, state runState, _ model.Response, missing []string,
 ) (kernel.Snapshot, error) {
 	state.BlockedToolKeys = normalizedToolKeys(append(
 		state.BlockedToolKeys,
@@ -1738,9 +1710,7 @@ func (runner *Runner) generateModel(
 }
 
 func (runner *Runner) generateProviderModel(
-	ctx context.Context,
-	request model.Request,
-	emit model.StreamSink,
+	ctx context.Context, request model.Request, emit model.StreamSink,
 ) (model.Response, error) {
 	streaming, ok := runner.model.(model.StreamingClient)
 	if !ok {
@@ -1802,10 +1772,7 @@ func (runner *Runner) generateProviderModel(
 }
 
 func (runner *Runner) resolveSelectedTools(
-	ctx context.Context,
-	keys []string,
-	modelName string,
-	deadlineAt *time.Time,
+	ctx context.Context, keys []string, modelName string, deadlineAt *time.Time,
 ) ([]tools.Definition, []model.HostedTool, error) {
 	local := make([]tools.Definition, 0, len(keys))
 	hosted := make([]model.HostedTool, 0, len(keys))
@@ -1833,10 +1800,7 @@ func (runner *Runner) resolveSelectedTools(
 }
 
 func (runner *Runner) resolveSelectedTool(
-	ctx context.Context,
-	key string,
-	modelName string,
-	deadlineAt *time.Time,
+	ctx context.Context, key string, modelName string, deadlineAt *time.Time,
 ) (*tools.Definition, *model.HostedTool, error) {
 	if runner.catalog != nil {
 		if definition, ok := runner.catalog.Resolve(key); ok {
@@ -1861,13 +1825,8 @@ func (runner *Runner) resolveSelectedTool(
 }
 
 func (runner *Runner) queueToolCalls(
-	ctx context.Context,
-	snapshot kernel.Snapshot,
-	state runState,
-	definitions []tools.Definition,
-	catalogFingerprints []string,
-	content string,
-	calls []tools.Call,
+	ctx context.Context, snapshot kernel.Snapshot, state runState, definitions []tools.Definition,
+	catalogFingerprints []string, content string, calls []tools.Call,
 	providerReplay *model.ProviderReplay,
 ) (kernel.Snapshot, error) {
 	preparedCalls := make([]tools.Call, len(calls))
@@ -1937,10 +1896,7 @@ func (runner *Runner) queueToolCalls(
 }
 
 func (runner *Runner) preparePendingApproval(
-	ctx context.Context,
-	snapshot kernel.Snapshot,
-	state runState,
-	definitions []tools.Definition,
+	ctx context.Context, snapshot kernel.Snapshot, state runState, definitions []tools.Definition,
 ) (kernel.Snapshot, error) {
 	call, ok := nextPendingCall(state)
 	if !ok {
@@ -2173,12 +2129,8 @@ func (runner *Runner) preparePendingToolFromState(snapshot kernel.Snapshot, stat
 }
 
 func (runner *Runner) invokePendingTool(
-	ctx context.Context,
-	snapshot kernel.Snapshot,
-	call tools.Call,
-	definition tools.Definition,
-	permit func(),
-	dispatch func(context.Context) (kernel.Snapshot, error),
+	ctx context.Context, snapshot kernel.Snapshot, call tools.Call, definition tools.Definition,
+	permit func(), dispatch func(context.Context) (kernel.Snapshot, error),
 ) (tools.ExecutionResult, bool, error) {
 	startedAt := runner.clock.Now().UTC()
 	runner.recordTelemetry(ctx, observability.Event{
@@ -2247,10 +2199,7 @@ func (runner *Runner) invokePendingTool(
 }
 
 func (runner *Runner) handlePendingToolExecutionError(
-	ctx context.Context,
-	snapshot kernel.Snapshot,
-	state runState,
-	err error,
+	ctx context.Context, snapshot kernel.Snapshot, state runState, err error,
 ) (kernel.Snapshot, bool, error) {
 	if code, message, recoverable := tools.RecoverableCallErrorInfo(err); recoverable {
 		corrected, correctionErr := runner.recordRecoverableToolError(
@@ -2310,9 +2259,7 @@ func (runner *Runner) persistToolReturn(ctx context.Context, snapshot kernel.Sna
 }
 
 func (runner *Runner) persistCompletedToolCall(
-	ctx context.Context,
-	snapshot kernel.Snapshot,
-	execution pendingToolExecution,
+	ctx context.Context, snapshot kernel.Snapshot, execution pendingToolExecution,
 	result tools.ExecutionResult,
 ) (kernel.Snapshot, bool, error) {
 	state := execution.state
@@ -2343,13 +2290,8 @@ func (runner *Runner) persistCompletedToolCall(
 }
 
 func (runner *Runner) recordRecoverableToolError(
-	ctx context.Context,
-	snapshot kernel.Snapshot,
-	state runState,
-	code string,
-	message string,
-	blockedToolKeys []string,
-	allowCompletion bool,
+	ctx context.Context, snapshot kernel.Snapshot, state runState, code string, message string,
+	blockedToolKeys []string, allowCompletion bool,
 ) (kernel.Snapshot, error) {
 	call, ok := nextPendingCall(state)
 	if !ok {
@@ -2405,10 +2347,7 @@ func (runner *Runner) recordRecoverableToolError(
 }
 
 func (runner *Runner) complete(
-	ctx context.Context,
-	snapshot kernel.Snapshot,
-	state runState,
-	response model.Response,
+	ctx context.Context, snapshot kernel.Snapshot, state runState, response model.Response,
 ) (kernel.Snapshot, error) {
 	result, err := terminalResult(response, state.OutputContract)
 	if err != nil {
@@ -2470,11 +2409,7 @@ func terminalResult(response model.Response, contract *model.OutputContract) (*k
 }
 
 func (runner *Runner) fail(
-	ctx context.Context,
-	snapshot kernel.Snapshot,
-	state runState,
-	code string,
-	cause error,
+	ctx context.Context, snapshot kernel.Snapshot, state runState, code string, cause error,
 ) (kernel.Snapshot, error) {
 	// A business failure is not settlement of already dispatched siblings.
 	// Never publish a terminal Run while the original batch is unresolved.
@@ -2529,10 +2464,7 @@ func publicToolCompletionReceipt(state runState, receipt tools.Receipt) toolFeed
 }
 
 func (runner *Runner) publishToolEvent(
-	ctx context.Context,
-	snapshot kernel.Snapshot,
-	eventType string,
-	value interface{},
+	ctx context.Context, snapshot kernel.Snapshot, eventType string, value interface{},
 ) {
 	runner.publishValue(ctx, snapshot.Run.ID, plugin.Event{
 		Type: eventType, Revision: snapshot.Run.Revision, Status: string(snapshot.Run.Status),

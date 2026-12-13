@@ -274,7 +274,8 @@ func TestContextSummaryNativeSuccessHasOneReceiptAndOneBusinessCall(t *testing.T
 		t.Fatalf("summary did not use the original billable lifecycle: status=%s usage=%+v invocations=%d calls=%d policy=%+v", snapshot.Run.Status, view.Budget.Usage, len(view.ModelInvocations), len(provider.calls()), view.WorkingStateSummary)
 	}
 	if view.ModelInvocations[0].Purpose != ModelInvocationContextSummary || view.ModelInvocations[0].Status != ModelInvocationConsumed ||
-		view.ModelInvocations[1].Purpose != "" || !summaryToolFree(provider.calls()[0]) || provider.calls()[0].MaxOutputTokens != 512 || provider.calls()[1].MaxOutputTokens != 512 {
+		view.ModelInvocations[1].Purpose != "" || len(provider.calls()[0].Tools) != 0 || len(provider.calls()[0].HostedTools) != 0 || provider.calls()[0].RequireToolCall ||
+		provider.calls()[0].HostedToolCallLimit == nil || *provider.calls()[0].HostedToolCallLimit != 0 || provider.calls()[0].MaxOutputTokens != 512 || provider.calls()[1].MaxOutputTokens != 512 {
 		t.Fatal("summary or business lost its purpose/tool/cap boundary")
 	}
 	if len(view.Messages) != 2 || model.TextValue(view.Messages[1].Content) != "business answer" || ports.current.Window.WorkingState == nil ||

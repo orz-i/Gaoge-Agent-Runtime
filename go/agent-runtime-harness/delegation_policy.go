@@ -16,11 +16,7 @@ func delegationDepthExceeded() error {
 	)
 }
 
-func (runner *Runner) enforceDelegationDepth(
-	ctx context.Context,
-	config ConfigSnapshot,
-	invocation Invocation,
-) error {
+func (runner *Runner) enforceDelegationDepth(ctx context.Context, config ConfigSnapshot, invocation Invocation) error {
 	allowed, err := delegationAllowed(ctx, runner.store, config.DelegationPolicy, invocation)
 	if err != nil {
 		return err
@@ -32,10 +28,7 @@ func (runner *Runner) enforceDelegationDepth(
 }
 
 func delegationAllowed(
-	ctx context.Context,
-	store Store,
-	policy DelegationPolicySnapshot,
-	invocation Invocation,
+	ctx context.Context, store Store, policy DelegationPolicySnapshot, invocation Invocation,
 ) (bool, error) {
 	if policy.MaxDepth <= 0 {
 		return true, nil

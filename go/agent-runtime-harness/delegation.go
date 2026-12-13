@@ -189,10 +189,7 @@ func (runner *Runner) canDelegate(invocation Invocation) bool {
 }
 
 func (runner *Runner) prepareDelegation(
-	ctx context.Context,
-	turn Turn,
-	invocation Invocation,
-	request DelegateRequest,
+	ctx context.Context, turn Turn, invocation Invocation, request DelegateRequest,
 ) (handoff.Delegation, kernel.Snapshot, error) {
 	config, err := loadSealedConfig(ctx, runner.store, turn.ConfigSnapshotID)
 	if err != nil {
@@ -349,12 +346,8 @@ func (runner *Runner) prepareDelegation(
 }
 
 func (runner *Runner) executeDelegation(
-	ctx context.Context,
-	turn Turn,
-	invocation Invocation,
-	parent kernel.Snapshot,
-	delegation handoff.Delegation,
-	startedItemID, callHash string,
+	ctx context.Context, turn Turn, invocation Invocation, parent kernel.Snapshot,
+	delegation handoff.Delegation, startedItemID, callHash string,
 ) (DelegationResult, error) {
 	if err := runner.ensureDelegationRelation(ctx, invocation.ExecutionRefID, delegation); err != nil {
 		return DelegationResult{}, err
@@ -490,13 +483,8 @@ func (runner *Runner) ensureDelegationRelation(ctx context.Context, parentRunID 
 }
 
 func (runner *Runner) recordDelegationItem(
-	ctx context.Context,
-	turn Turn,
-	invocation Invocation,
-	delegation handoff.Delegation,
-	status ItemStatus,
-	parentItemID string,
-	originalCallHash ...string,
+	ctx context.Context, turn Turn, invocation Invocation, delegation handoff.Delegation,
+	status ItemStatus, parentItemID string, originalCallHash ...string,
 ) (string, error) {
 	// Only the original Tool Handler writes a model-arguments hash to a
 	// Waiting Item. Older or synthetic records lack this admission proof

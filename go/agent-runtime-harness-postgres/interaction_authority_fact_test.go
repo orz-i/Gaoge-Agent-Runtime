@@ -9,7 +9,7 @@ import (
 )
 
 func TestRetiredHostContinuationFactsRefuseProfile(t *testing.T) {
-	store, db := newGenerationSQLStore(t)
+	store, db := newStoreWithDB(t)
 	turn, owner, interaction := createWaitingInteractionFixture(t, store, "retired_continuation")
 	ids := []string{"hcontclaim_" + interaction.ID, "hcontdone_" + interaction.ID}
 	for index, id := range ids {

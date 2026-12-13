@@ -22,9 +22,7 @@ type InteractionResponseReconciler interface {
 // outcome requires the host's read-only verifier. A committed child result can
 // continue at its original revision while it remains the latest journal event.
 // The caller must authorize the owning Turn.
-func (runner *Runner) ReconcileInteraction(
-	ctx context.Context, turnID, interactionID string,
-) (Snapshot, error) {
+func (runner *Runner) ReconcileInteraction(ctx context.Context, turnID, interactionID string) (Snapshot, error) {
 	if runner == nil || runner.store == nil || strings.TrimSpace(turnID) == "" || strings.TrimSpace(interactionID) == "" {
 		return Snapshot{}, ErrInvalidRequest
 	}

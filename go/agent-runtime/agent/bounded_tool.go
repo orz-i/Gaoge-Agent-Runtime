@@ -26,6 +26,18 @@ type BoundedToolTimelinePorts interface {
 }
 type BoundedToolTimelineAdapter struct{ ports BoundedToolTimelinePorts }
 
+func (r *Runner) invokeProjectedTool(ctx context.Context, inv plugin.ToolInvocation, call func(context.Context) (tools.ExecutionResult, error)) (tools.ExecutionResult, error) {
+	if r.toolTimeline == nil {
+		return call(ctx)
+	}
+	scope, started, projectionErr := r.toolTimeline.start(ctx, inv)
+	out, err := call(ctx)
+	if projectionErr == nil {
+		r.toolTimeline.finish(ctx, scope, started, inv, tools.CloneExecutionResult(out), err)
+	}
+	return out, err
+}
+
 func NewBoundedToolTimelineAdapter(ports BoundedToolTimelinePorts) (*BoundedToolTimelineAdapter, error) {
 	if ports == nil {
 		return nil, ErrInvalidRequest

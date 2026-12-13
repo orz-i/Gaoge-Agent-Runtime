@@ -1,25 +1,19 @@
-package harnesspostgres_test
+package conformance
 
 import (
 	"context"
 	"encoding/json"
 	"errors"
-	"os"
 	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
 
 	harness "github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-harness"
-	harnesspostgres "github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-harness-postgres"
-	postgres "github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-postgres"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/agent"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/budget"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
-	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/memory"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/model"
-	postgresdriver "gorm.io/driver/postgres"
-	"gorm.io/gorm"
 )
 
 // A native cancellation has no Host election. Cuts below surround the actual
@@ -79,58 +73,12 @@ func (*ea1CancelModel) PlanTokenAdmission(context.Context, model.Request) (model
 	return model.TokenAdmission{InputUpperBound: 10, MaxOutputTokens: 10}, nil
 }
 
-func TestEA1RootAgentNativeCancellation(t *testing.T) {
-	ea1NativeCancelMatrix(t, false)
-}
-func TestRealPostgresEA1RootAgentNativeCancellation(t *testing.T) {
-	ea1NativeCancelMatrix(t, true)
-}
-func ea1NativeCancelMatrix(t *testing.T, persistent bool) {
-	if persistent && strings.TrimSpace(os.Getenv("TEST_POSTGRES_DSN")) == "" {
-		t.Skip("TEST_POSTGRES_DSN is not configured")
-	}
+func (b Backend) RootAgentNativeCancellation(t *testing.T) {
 	for _, phase := range []string{"control-before", "control-ack-loss", "projection-before", "projection-ack-loss"} {
 		t.Run(phase, func(t *testing.T) {
-			var hs generationStore = harness.NewMemoryStore()
-			var ks generationKernelPorts = memory.NewStore()
-			reopen := func() (generationStore, generationKernelPorts) { return hs, ks }
-			if persistent {
-				db, dsn := openIsolatedHarnessPostgres(t, os.Getenv("TEST_POSTGRES_DSN"))
-				if err := harnesspostgres.Migrate(db); err != nil {
-					t.Fatal(err)
-				}
-				if err := postgres.Migrate(db); err != nil {
-					t.Fatal(err)
-				}
-				store, err := harnesspostgres.New(db)
-				if err != nil {
-					t.Fatal(err)
-				}
-				hs, ks = store, postgres.NewKernelStore(db)
-				reopen = func() (generationStore, generationKernelPorts) {
-					old, err := db.DB()
-					if err != nil {
-						t.Fatal(err)
-					}
-					if err = old.Close(); err != nil {
-						t.Fatal(err)
-					}
-					fresh, err := gorm.Open(postgresdriver.Open(dsn), realHarnessPostgresTestConfig())
-					if err != nil {
-						t.Fatal(err)
-					}
-					pool, err := fresh.DB()
-					if err != nil {
-						t.Fatal(err)
-					}
-					t.Cleanup(func() { _ = pool.Close() })
-					h, err := harnesspostgres.New(fresh)
-					if err != nil {
-						t.Fatal(err)
-					}
-					return h, postgres.NewKernelStore(fresh)
-				}
-			}
+
+			f := b(t)
+			hs, ks := f.Host, f.Kernel.(generationKernelPorts)
 			ctx := t.Context()
 			physical := &ea1CancelNativeCut{generationKernelPorts: ks, phase: phase}
 			host := &ea1CancelProjectionCut{generationStore: hs, phase: phase}
@@ -259,7 +207,8 @@ func ea1NativeCancelMatrix(t *testing.T, persistent bool) {
 			} else if afterCut.Run.Status != kernel.RunStatusCancelled || physical.commits.Load() != 1 || !reflect.DeepEqual(expected, cutLedger) {
 				t.Fatalf("post-CAS cut split Run and ledger: %s", afterCut.Run.Status)
 			}
-			h, k := reopen()
+			reloaded, h, _ := f.Reopen()
+			k := reloaded.(generationKernelPorts)
 			// Reconstruct the controller over the same committed authority;
 			// in PostgreSQL this closes/reopens the original physical pool.
 			freshPhysical := &ea1CancelNativeCut{generationKernelPorts: k}

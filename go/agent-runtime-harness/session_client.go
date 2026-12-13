@@ -278,113 +278,84 @@ func (session *SessionClient) Refresh(ctx context.Context, turnID string) (Snaps
 // It neither reads TranscriptSource nor creates a new execution attempt. A
 // waiting or terminal Turn is returned without resolving approval or budget.
 func (session *SessionClient) Resume(ctx context.Context, turnID string) (Snapshot, error) {
-	id, err := session.authorizedExecutionTurn(ctx, turnID)
-	if err != nil {
-		return Snapshot{}, err
-	}
-	value, resumeErr := session.runner.resumeTurnForSession(ctx, id, session.actor, session.thread)
-	return session.verifySnapshot(id, value, resumeErr)
+	return session.executeTurn(ctx, turnID, func(id string) (Snapshot, error) {
+		return session.runner.resumeTurnForSession(ctx, id, session.actor, session.thread)
+	})
 }
 
 // ResolveApproval resolves an original pending Tool approval in this Session.
 // The frozen Session/Turn/Invocation owner is checked before any physical
 // Agent control. A resumed or reopened handle cannot approve another Actor's Run.
 func (session *SessionClient) ResolveApproval(ctx context.Context, turnID string, request ResolveApprovalRequest) (Snapshot, error) {
-	id, err := session.authorizedExecutionTurn(ctx, turnID)
+	return session.executeTurn(ctx, turnID, func(id string) (Snapshot, error) { return session.runner.ResolveApproval(ctx, id, request) })
+}
+
+// Check the original execution composition before any continuation and the
+// frozen Session owner again before returning its projected result.
+func (session *SessionClient) executeTurn(ctx context.Context, turnID string, run func(string) (Snapshot, error)) (Snapshot, error) {
+	id, err := session.authorizedTurnID(ctx, turnID)
 	if err != nil {
 		return Snapshot{}, err
 	}
-	value, resolveErr := session.runner.ResolveApproval(ctx, id, request)
-	return session.verifySnapshot(id, value, resolveErr)
-}
-
-// authorizedExecutionTurn also ensures the original Turn's required
-// composition remains available before allowing any new physical continuation.
-func (session *SessionClient) authorizedExecutionTurn(ctx context.Context, turnID string) (string, error) {
-	id, err := session.authorizedTurnID(ctx, turnID)
-	if err != nil {
-		return "", err
-	}
 	if err := session.preflightAgentSessionResume(ctx, id); err != nil {
-		return "", err
+		return Snapshot{}, err
 	}
-	return id, nil
+	result, err := run(id)
+	return session.verifySnapshot(id, result, err)
 }
 
 // Cancel is a protective stop. A missing optional execution composition must
 // never block its original Kernel cancellation/fencing path.
 func (session *SessionClient) Cancel(ctx context.Context, turnID, reason string) (Snapshot, error) {
-	id, err := session.authorizedProtectiveTurn(ctx, turnID)
-	if err != nil {
-		return Snapshot{}, err
-	}
-	runner, err := session.protectiveRunner(ctx, id)
-	if err != nil {
-		return Snapshot{}, err
-	}
-	result, cancelErr := runner.Cancel(ctx, id, reason)
-	return session.verifySnapshot(id, result, cancelErr)
+	return session.stopTurn(ctx, turnID, func(r *Runner, id string) (Snapshot, error) { return r.Cancel(ctx, id, reason) })
 }
 
 // Retry creates a new physical Attempt of the original root only. The caller
 // selects a Host Turn, never an arbitrary Invocation/Run identity.
 func (session *SessionClient) Retry(ctx context.Context, turnID string) (Snapshot, error) {
-	id, err := session.authorizedExecutionTurn(ctx, turnID)
-	if err != nil {
-		return Snapshot{}, err
-	}
-	root, err := loadTopLevelInvocation(ctx, session.runner.store, id)
-	if err != nil {
-		return Snapshot{}, err
-	}
-	result, retryErr := session.runner.RetryInvocation(ctx, root.ID)
-	return session.verifySnapshot(id, result, retryErr)
+	return session.executeTurn(ctx, turnID, func(id string) (Snapshot, error) {
+		root, err := loadTopLevelInvocation(ctx, session.runner.store, id)
+		if err != nil {
+			return Snapshot{}, err
+		}
+		return session.runner.RetryInvocation(ctx, root.ID)
+	})
 }
 
 // GrantCallAllowance renews the same paused Agent, never a new physical Run.
 func (session *SessionClient) GrantCallAllowance(ctx context.Context, turnID string, expectedRevision uint64, increment agent.CallAllowance) (Snapshot, error) {
-	id, err := session.authorizedExecutionTurn(ctx, turnID)
-	if err != nil {
-		return Snapshot{}, err
-	}
-	result, grantErr := session.runner.GrantCallAllowance(ctx, id, expectedRevision, increment)
-	return session.verifySnapshot(id, result, grantErr)
+	return session.executeTurn(ctx, turnID, func(id string) (Snapshot, error) {
+		return session.runner.GrantCallAllowance(ctx, id, expectedRevision, increment)
+	})
 }
 
 // Pause pauses an active Turn immediately or marks it to pause after the
 // current physical step completes.
 func (session *SessionClient) Pause(ctx context.Context, turnID string, expectedRevision uint64, req agent.PauseRequest) (Snapshot, error) {
-	id, err := session.authorizedExecutionTurn(ctx, turnID)
-	if err != nil {
-		return Snapshot{}, err
-	}
-	result, pauseErr := session.runner.PauseTurn(ctx, id, expectedRevision, req)
-	return session.verifySnapshot(id, result, pauseErr)
+	return session.executeTurn(ctx, turnID, func(id string) (Snapshot, error) { return session.runner.PauseTurn(ctx, id, expectedRevision, req) })
 }
 
 // ResumePaused resumes a user-paused Turn on the same physical Run, optionally
 // carrying a durable steering note.
 func (session *SessionClient) ResumePaused(ctx context.Context, turnID string, expectedRevision uint64, req agent.ResumePausedRequest) (Snapshot, error) {
-	id, err := session.authorizedExecutionTurn(ctx, turnID)
-	if err != nil {
-		return Snapshot{}, err
-	}
-	result, resumeErr := session.runner.ResumePausedTurn(ctx, id, expectedRevision, req)
-	return session.verifySnapshot(id, result, resumeErr)
+	return session.executeTurn(ctx, turnID, func(id string) (Snapshot, error) {
+		return session.runner.ResumePausedTurn(ctx, id, expectedRevision, req)
+	})
 }
 
 // ResolveSubtaskApproval resumes only a frozen, originally authorized Child.
 func (session *SessionClient) ResolveSubtaskApproval(ctx context.Context, turnID, taskID, checkpointID string, request ResolveApprovalRequest) (Snapshot, error) {
-	id, err := session.authorizedExecutionTurn(ctx, turnID)
-	if err != nil {
-		return Snapshot{}, err
-	}
-	result, resolveErr := session.runner.ResolveSubtaskApproval(ctx, id, taskID, checkpointID, request)
-	return session.verifySnapshot(id, result, resolveErr)
+	return session.executeTurn(ctx, turnID, func(id string) (Snapshot, error) {
+		return session.runner.ResolveSubtaskApproval(ctx, id, taskID, checkpointID, request)
+	})
 }
 
 // CancelSubtask remains a protective stop of a specific original Child.
 func (session *SessionClient) CancelSubtask(ctx context.Context, turnID, taskID, reason string) (Snapshot, error) {
+	return session.stopTurn(ctx, turnID, func(r *Runner, id string) (Snapshot, error) { return r.CancelSubtask(ctx, id, taskID, reason) })
+}
+
+func (session *SessionClient) stopTurn(ctx context.Context, turnID string, stop func(*Runner, string) (Snapshot, error)) (Snapshot, error) {
 	id, err := session.authorizedProtectiveTurn(ctx, turnID)
 	if err != nil {
 		return Snapshot{}, err
@@ -393,8 +364,8 @@ func (session *SessionClient) CancelSubtask(ctx context.Context, turnID, taskID,
 	if err != nil {
 		return Snapshot{}, err
 	}
-	result, cancelErr := runner.CancelSubtask(ctx, id, taskID, reason)
-	return session.verifySnapshot(id, result, cancelErr)
+	result, err := stop(runner, id)
+	return session.verifySnapshot(id, result, err)
 }
 
 // A reopened standard handle may omit the optional budget execution adapter.

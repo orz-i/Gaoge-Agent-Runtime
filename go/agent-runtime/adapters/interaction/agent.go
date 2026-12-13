@@ -8,27 +8,20 @@ import (
 )
 
 // Gate adapts the optional interaction feature to the Agent Tool approval boundary.
-type Gate struct {
-	approvals *interaction.Approvals
-}
+type Gate struct{ approvals *interaction.Approvals }
 
 // New creates an Agent Tool approval adapter without changing interaction ownership.
-func New(approvals *interaction.Approvals) *Gate {
-	return &Gate{approvals: approvals}
-}
+func New(approvals *interaction.Approvals) *Gate { return &Gate{approvals: approvals} }
 
 func (gate *Gate) PrepareToolApproval(call tools.Call, definition tools.Definition) (*kernel.Checkpoint, error) {
-	if gate == nil || gate.approvals == nil {
+	if gate == nil {
 		return nil, interaction.ErrInvalidApproval
 	}
 	return gate.approvals.PrepareToolApproval(call, definition)
 }
 
-func (gate *Gate) ResolveToolApproval(
-	checkpoint *kernel.Checkpoint,
-	response plugin.ApprovalResponse,
-) (*kernel.Checkpoint, error) {
-	if gate == nil || gate.approvals == nil {
+func (gate *Gate) ResolveToolApproval(checkpoint *kernel.Checkpoint, response plugin.ApprovalResponse) (*kernel.Checkpoint, error) {
+	if gate == nil {
 		return nil, interaction.ErrInvalidApproval
 	}
 	return gate.approvals.Resolve(checkpoint, interaction.ApprovalResponse{

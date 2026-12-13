@@ -24,9 +24,7 @@ type topLevelStartEnvelope struct {
 }
 
 func (runner *Runner) prepareTopLevelStartEnvelope(
-	ctx context.Context,
-	request StartRequest,
-	root rootAdmission,
+	ctx context.Context, request StartRequest, root rootAdmission,
 ) (topLevelStartEnvelope, error) {
 	// This is derived execution input, not a Host-selected configuration knob.
 	request.Config.ContextBase = nil
@@ -58,10 +56,7 @@ func (runner *Runner) prepareTopLevelStartEnvelope(
 }
 
 func (runner *Runner) finishTopLevelStart(
-	ctx context.Context,
-	turn Turn,
-	invocation Invocation,
-	runtimeSnapshot kernel.Snapshot,
+	ctx context.Context, turn Turn, invocation Invocation, runtimeSnapshot kernel.Snapshot,
 	startErr error,
 ) (Snapshot, error) {
 	if runtimeSnapshot.Run.ID == "" {
@@ -145,11 +140,7 @@ func (runner *Runner) RetryInvocation(ctx context.Context, invocationID string) 
 	return runner.startNextInvocationAttempt(retryCtx, turn, invocation)
 }
 
-func (runner *Runner) startNextInvocationAttempt(
-	ctx context.Context,
-	turn Turn,
-	invocation Invocation,
-) (Snapshot, error) {
+func (runner *Runner) startNextInvocationAttempt(ctx context.Context, turn Turn, invocation Invocation) (Snapshot, error) {
 	nextAttempt := invocation.Attempt + 1
 	nextRef := invocationExecutionRefID(invocation.ID, nextAttempt)
 	// The Host CAS chooses one immutable Attempt. Native execution admission
@@ -168,11 +159,7 @@ func (runner *Runner) startNextInvocationAttempt(
 	return runner.startRetriedTopLevelInvocation(ctx, turn, retried)
 }
 
-func (runner *Runner) replayRetriedInvocation(
-	ctx context.Context,
-	turn Turn,
-	invocation Invocation,
-) (Snapshot, error) {
+func (runner *Runner) replayRetriedInvocation(ctx context.Context, turn Turn, invocation Invocation) (Snapshot, error) {
 	// Replay the immutable Host selection. For native accounting an accepted
 	// Attempt may not yet have been admitted to the original ledger.
 	loaded, err := runner.runtime.Load(ctx, invocation.ExecutionRefID)
@@ -189,9 +176,7 @@ func (runner *Runner) replayRetriedInvocation(
 }
 
 func (runner *Runner) startRetriedTopLevelInvocation(
-	ctx context.Context,
-	turn Turn,
-	invocation Invocation,
+	ctx context.Context, turn Turn, invocation Invocation,
 ) (Snapshot, error) {
 	if invocation.ParentItemID != "" {
 		return Snapshot{}, ErrConflict
@@ -205,6 +190,7 @@ func (runner *Runner) startRetriedTopLevelInvocation(
 		return Snapshot{}, err
 	}
 	runner.publishTurnStatus(ctx, turn, EventTurnStarted, false)
+
 	runtimeSnapshot, startErr := runner.startInvocationAttempt(runCtx, invocation, turn, actor, thread)
 	return runner.finishTopLevelStart(ctx, turn, invocation, runtimeSnapshot, startErr)
 }
@@ -246,15 +232,9 @@ func (runner *Runner) topLevelRetryContext(ctx context.Context, turn Turn) (cont
 }
 
 func (runner *Runner) startInvocationAttempt(
-	ctx context.Context,
-	invocation Invocation,
-	turn Turn,
-	actor kernel.ActorRef,
+	ctx context.Context, invocation Invocation, turn Turn, actor kernel.ActorRef,
 	thread kernel.ThreadRef,
 ) (kernel.Snapshot, error) {
-	if invocation.ParentItemID != "" {
-		return kernel.Snapshot{}, ErrConflict
-	}
 	requestID := stableID("hretry", invocation.ID, attemptString(invocation.Attempt))
 	var input agentInvocationInput
 	if !decodeTypedAuthorityJSON(invocation.Input, &input) {
@@ -370,9 +350,7 @@ func (runner *Runner) originalNativeCommand(ctx context.Context, inv Invocation)
 }
 
 func (runner *Runner) resumeInvocationExecution(
-	ctx context.Context,
-	invocation Invocation,
-	expectedRevision uint64,
+	ctx context.Context, invocation Invocation, expectedRevision uint64,
 ) (kernel.Snapshot, error) {
 	if invocation.ParentItemID != "" {
 		// Only Root Agent continuation is local. Handoff children retain
@@ -404,10 +382,7 @@ func (runner *Runner) resumeInvocationExecution(
 }
 
 func (runner *Runner) syncChildInvocationSnapshot(
-	ctx context.Context,
-	turn Turn,
-	invocation Invocation,
-	runtimeSnapshot kernel.Snapshot,
+	ctx context.Context, turn Turn, invocation Invocation, runtimeSnapshot kernel.Snapshot,
 ) (Snapshot, error) {
 	// Handoff observations can also synchronize an independently advancing
 	// Kernel Run. Do not overwrite a claimed, unverified business response
@@ -476,9 +451,7 @@ func (runner *Runner) syncChildInvocationSnapshot(
 }
 
 func (runner *Runner) projectChildInvocationOutcome(
-	ctx context.Context,
-	invocation Invocation,
-	result *kernel.Result,
+	ctx context.Context, invocation Invocation, result *kernel.Result,
 ) error {
 	now := runner.clock.Now().UTC()
 	item := Item{TurnID: invocation.TurnID, RunID: invocation.ExecutionRefID, InvocationID: invocation.ID, ParentItemID: invocationLifecycleItemID(invocation, InvocationAccepted, 1), CreatedAt: now, UpdatedAt: now}
@@ -493,7 +466,7 @@ func (runner *Runner) projectChildInvocationOutcome(
 		}{result.ContentType, result.Content})
 	case invocation.Status == InvocationFailed || invocation.Status == InvocationCancelled:
 		item.ID = stableID("hicd", invocation.ID, string(invocation.Status), attemptString(invocation.Attempt))
-		item.Kind, item.Status = ItemDiagnostic, invocationItemStatus(invocation.Status)
+		item.Kind, item.Status = ItemDiagnostic, itemStatusFromTurn(TurnStatus(invocation.Status))
 		item.Payload, err = json.Marshal(struct {
 			ErrorCode   string `json:"errorCode,omitempty"`
 			ErrorDetail string `json:"errorDetail,omitempty"`

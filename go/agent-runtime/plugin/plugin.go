@@ -36,17 +36,6 @@ type RunInvocation struct {
 	Goal        string
 }
 
-func approvalPolicyNames(values []ApprovalPolicy) []string {
-	result := make([]string, len(values))
-	for index, value := range values {
-		if value == nil {
-			return append(result[:index], "")
-		}
-		result[index] = value.Name()
-	}
-	return result
-}
-
 // ToolInvocation contains immutable Tool identity and current Run facts.
 type ToolInvocation struct {
 	Run        kernel.Run
@@ -78,7 +67,7 @@ type ObserverSet struct{ observers []Observer }
 
 // NewObserverSet validates and freezes observers in delivery order.
 func NewObserverSet(observers ...Observer) (*ObserverSet, error) {
-	if err := validateNamed(observerNames(observers)); err != nil {
+	if err := validateNamed(observers); err != nil {
 		return nil, err
 	}
 	return &ObserverSet{observers: append([]Observer(nil), observers...)}, nil
@@ -113,7 +102,7 @@ type ApprovalPolicySet struct{ policies []ApprovalPolicy }
 
 // NewApprovalPolicySet validates and freezes approval policies in evaluation order.
 func NewApprovalPolicySet(policies ...ApprovalPolicy) (*ApprovalPolicySet, error) {
-	if err := validateNamed(approvalPolicyNames(policies)); err != nil {
+	if err := validateNamed(policies); err != nil {
 		return nil, err
 	}
 	return &ApprovalPolicySet{policies: append([]ApprovalPolicy(nil), policies...)}, nil
@@ -161,10 +150,13 @@ type ApprovalHandler interface {
 	ResolveToolApproval(*kernel.Checkpoint, ApprovalResponse) (*kernel.Checkpoint, error)
 }
 
-func validateNamed(names []string) error {
-	seen := make(map[string]struct{}, len(names))
-	for _, raw := range names {
-		name := strings.TrimSpace(raw)
+func validateNamed[T interface{ Name() string }](values []T) error {
+	seen := make(map[string]struct{}, len(values))
+	for _, value := range values {
+		if any(value) == nil {
+			return ErrInvalidRegistration
+		}
+		name := strings.TrimSpace(value.Name())
 		if name == "" {
 			return ErrInvalidRegistration
 		}
@@ -174,17 +166,6 @@ func validateNamed(names []string) error {
 		seen[name] = struct{}{}
 	}
 	return nil
-}
-
-func observerNames(values []Observer) []string {
-	result := make([]string, len(values))
-	for index, value := range values {
-		if value == nil {
-			return append(result[:index], "")
-		}
-		result[index] = value.Name()
-	}
-	return result
 }
 
 func observeSafely(ctx context.Context, observer Observer, event Event) {

@@ -60,18 +60,10 @@ func terminalWitnessMatches(ctx context.Context, owner Invocation, target TurnSt
 }
 
 func turnStatusFromInvocation(status InvocationStatus) TurnStatus {
-	switch status {
-	case InvocationCompleted:
-		return TurnCompleted
-	case InvocationFailed:
-		return TurnFailed
-	case InvocationCancelled:
-		return TurnCancelled
-	case InvocationAccepted, InvocationRunning, InvocationWaitingInput, InvocationPausedBudget, InvocationPausedUser:
-		return ""
-	default:
+	if !terminalInvocationStatus(status) {
 		return ""
 	}
+	return TurnStatus(status)
 }
 
 // ValidTurnTerminalTransition checks original immutable state, intended

@@ -16,14 +16,8 @@ import (
 )
 
 func appendHostedToolStartedItem(
-	ctx context.Context,
-	store Store,
-	clock Clock,
-	feed *TurnFeed,
-	turn Turn,
-	invocation Invocation,
-	runID string,
-	call model.HostedToolCall,
+	ctx context.Context, store Store, clock Clock, feed *TurnFeed, turn Turn, invocation Invocation,
+	runID string, call model.HostedToolCall,
 ) error {
 	payload, err := json.Marshal(hostedToolTimelinePayload{
 		CallID: strings.TrimSpace(call.ID), ToolKey: strings.TrimSpace(call.ToolKey), Status: "in_progress",
@@ -175,20 +169,16 @@ func timelineTurn(ctx context.Context, store Store, executionRefID string) (Turn
 // Project immutable receipts, including consumed invocations whose executable
 // Request was intentionally discarded. Refresh uses this same projection,
 // so an interrupted append never requires a new Provider call.
-func (runner *Runner) recordModelTimelineItems(ctx context.Context, turn Turn, invocation Invocation, snapshot kernel.Snapshot) error {
-	if invocation.ParentItemID != "" || snapshot.Run.Kind != agent.RunKind {
+func (runner *Runner) recordModelTimelineItems(ctx context.Context, turn Turn, invocation Invocation, view agent.View) error {
+	if invocation.ParentItemID != "" {
 		return nil
-	}
-	view, err := agent.ViewState(snapshot)
-	if err != nil {
-		return err
 	}
 	for _, receipt := range view.ModelInvocations {
 		if receipt.Purpose == agent.ModelInvocationContextSummary || receipt.ErrorCode != "" ||
 			(receipt.Status != agent.ModelInvocationCompleted && receipt.Status != agent.ModelInvocationConsumed) {
 			continue
 		}
-		if receipt.RunID != snapshot.Run.ID {
+		if receipt.RunID != invocation.ExecutionRefID {
 			return ErrConflict
 		}
 		if !receipt.HasOutputItems {
@@ -238,14 +228,8 @@ func activeAgentMessageBinding(ctx context.Context, store Store, turn Turn) (str
 }
 
 func appendArtifactTimelineItem(
-	ctx context.Context,
-	store Store,
-	clock Clock,
-	feed *TurnFeed,
-	turn Turn,
-	invocation Invocation,
-	runID string,
-	artifact model.ArtifactRef,
+	ctx context.Context, store Store, clock Clock, feed *TurnFeed, turn Turn, invocation Invocation,
+	runID string, artifact model.ArtifactRef,
 ) error {
 	payload, err := json.Marshal(artifactTimelinePayload{
 		ID: artifact.ID, Kind: artifact.Kind, MediaType: artifact.MediaType, Name: artifact.Name, SizeBytes: artifact.SizeBytes,
@@ -263,15 +247,8 @@ func appendArtifactTimelineItem(
 }
 
 func appendHostedToolTimelineItem(
-	ctx context.Context,
-	store Store,
-	clock Clock,
-	feed *TurnFeed,
-	turn Turn,
-	invocation Invocation,
-	runID, modelInvocationID string,
-	call model.HostedToolCall,
-	ordinal int,
+	ctx context.Context, store Store, clock Clock, feed *TurnFeed, turn Turn, invocation Invocation,
+	runID, modelInvocationID string, call model.HostedToolCall, ordinal int,
 ) error {
 	status := hostedToolItemStatus(call.Status)
 	value := hostedToolTimelinePayload{

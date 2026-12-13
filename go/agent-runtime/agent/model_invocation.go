@@ -91,12 +91,8 @@ func telemetryModelUsage(value *model.Usage) runtimebudget.Usage {
 }
 
 func newInvocation(
-	run kernel.Run,
-	request model.Request,
-	catalogFingerprints []string,
-	provider, bindingFingerprint, purpose string,
-	summary *ContextSummaryBinding,
-	now time.Time,
+	run kernel.Run, request model.Request, catalogFingerprints []string,
+	provider, bindingFingerprint, purpose string, summary *ContextSummaryBinding, now time.Time,
 ) (ModelInvocation, error) {
 	if err := model.ValidateRequestBinding(request); err != nil {
 		return ModelInvocation{}, errors.Join(ErrInvalidRequest, err)
@@ -454,9 +450,7 @@ func matchesProviderBindingForRequest(client model.Client, invocation ModelInvoc
 }
 
 func (runner *Runner) ensureModelInvocation(
-	ctx context.Context,
-	snapshot kernel.Snapshot,
-	state runState,
+	ctx context.Context, snapshot kernel.Snapshot, state runState,
 ) (kernel.Snapshot, runState, ModelInvocation, error) {
 	if invocation, ok := activeModelInvocation(state); ok {
 		if invocation.Status == ModelInvocationPending && !matchesFrozenProviderBinding(runner.model, *invocation) {
@@ -762,10 +756,7 @@ func duplicatePhysicalProviderResponseID(state runState, current ModelInvocation
 }
 
 func (runner *Runner) executeModelInvocation(
-	ctx context.Context,
-	snapshot kernel.Snapshot,
-	state runState,
-	invocation ModelInvocation,
+	ctx context.Context, snapshot kernel.Snapshot, state runState, invocation ModelInvocation,
 ) (kernel.Snapshot, runState, error) {
 	if invocation.Status == ModelInvocationCompleted {
 		return snapshot, state, nil
@@ -1033,10 +1024,7 @@ func (runner *Runner) executeModelInvocation(
 }
 
 func (runner *Runner) delayModelRetry(
-	ctx context.Context,
-	snapshot kernel.Snapshot,
-	state runState,
-	invocation ModelInvocation,
+	ctx context.Context, snapshot kernel.Snapshot, state runState, invocation ModelInvocation,
 ) (kernel.Snapshot, error) {
 	if invocation.DispatchAttempt != 0 {
 		return snapshot, ErrModelOutcomeUnknown

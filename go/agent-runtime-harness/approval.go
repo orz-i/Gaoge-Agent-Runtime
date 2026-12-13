@@ -79,10 +79,7 @@ func (policy *FrozenApprovalPolicy) requirement(ctx context.Context, runID, tool
 	return frozenApprovalRequirement(config, toolKey)
 }
 
-func (policy *FrozenApprovalPolicy) resolveAgentInvocation(
-	ctx context.Context,
-	runID string,
-) (Invocation, error) {
+func (policy *FrozenApprovalPolicy) resolveAgentInvocation(ctx context.Context, runID string) (Invocation, error) {
 	seen := make(map[string]struct{})
 	for {
 		runID = strings.TrimSpace(runID)

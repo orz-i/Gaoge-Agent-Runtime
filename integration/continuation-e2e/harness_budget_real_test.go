@@ -1,4 +1,4 @@
-package harnesspostgres_test
+package continuatione2e
 
 import (
 	"errors"
@@ -13,6 +13,7 @@ import (
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
+	"gorm.io/gorm/logger"
 )
 
 func TestRealPostgresSharedBudgetRaceAndRestart(t *testing.T) {
@@ -20,12 +21,12 @@ func TestRealPostgresSharedBudgetRaceAndRestart(t *testing.T) {
 	if dsn == "" {
 		t.Skip("TEST_POSTGRES_DSN is not configured")
 	}
-	db, isolatedDSN := openIsolatedHarnessPostgres(t, dsn)
+	db, isolatedDSN := isolatedPostgresDatabase(t, dsn)
 	if err := postgresstore.Migrate(db); err != nil {
 		t.Fatal(err)
 	}
 	first := postgresstore.NewKernelStore(db)
-	secondDB, err := gorm.Open(postgres.Open(isolatedDSN), realHarnessPostgresTestConfig())
+	secondDB, err := gorm.Open(postgres.Open(isolatedDSN), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -145,12 +146,12 @@ func TestRealPostgresProvenUnsentModelDispatchRequeueAcrossWorkers(t *testing.T)
 	if dsn == "" {
 		t.Skip("TEST_POSTGRES_DSN is not configured")
 	}
-	db, isolatedDSN := openIsolatedHarnessPostgres(t, dsn)
+	db, isolatedDSN := isolatedPostgresDatabase(t, dsn)
 	if err := postgresstore.Migrate(db); err != nil {
 		t.Fatal(err)
 	}
 	first := postgresstore.NewKernelStore(db)
-	secondDB, err := gorm.Open(postgres.Open(isolatedDSN), realHarnessPostgresTestConfig())
+	secondDB, err := gorm.Open(postgres.Open(isolatedDSN), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
 	if err != nil {
 		t.Fatal(err)
 	}

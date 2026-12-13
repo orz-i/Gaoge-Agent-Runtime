@@ -122,12 +122,8 @@ type agentInvocationInput struct {
 }
 
 func newAgentInvocation(
-	turnID, requestID, goal string,
-	actor kernel.ActorRef,
-	thread kernel.ThreadRef,
-	requiredToolKeys, initialToolKeys []string,
-	callAllowance *agent.CallAllowance,
-	now time.Time,
+	turnID, requestID, goal string, actor kernel.ActorRef, thread kernel.ThreadRef,
+	requiredToolKeys, initialToolKeys []string, callAllowance *agent.CallAllowance, now time.Time,
 ) (Invocation, error) {
 	id, err := AgentInvocationID(turnID, "", requestID)
 	if err != nil {
@@ -164,10 +160,6 @@ func hashInvocationBytes(value []byte) string {
 	return hex.EncodeToString(sum[:])
 }
 
-func hashInvocationInput(value string) string {
-	return hashInvocationBytes([]byte(strings.TrimSpace(value)))
-}
-
 func topLevelInvocation(values []Invocation) (Invocation, bool) {
 	for _, value := range values {
 		if strings.TrimSpace(value.ParentItemID) == "" {
@@ -178,12 +170,7 @@ func topLevelInvocation(values []Invocation) (Invocation, bool) {
 }
 
 func validInvocationStatus(value InvocationStatus) bool {
-	switch value {
-	case InvocationAccepted, InvocationRunning, InvocationWaitingInput, InvocationPausedBudget, InvocationPausedUser, InvocationCompleted, InvocationFailed, InvocationCancelled:
-		return true
-	default:
-		return false
-	}
+	return validTurnStatus(TurnStatus(value))
 }
 
 func validInvocation(value Invocation) bool {
@@ -267,30 +254,14 @@ func cloneInvocations(values []Invocation) []Invocation {
 }
 
 func invocationStatusFromTurn(status TurnStatus) InvocationStatus {
-	switch status {
-	case TurnRunning:
-		return InvocationRunning
-	case TurnWaitingInput:
-		return InvocationWaitingInput
-	case TurnPausedBudget:
-		return InvocationPausedBudget
-	case TurnPausedUser:
-		return InvocationPausedUser
-	case TurnCompleted:
-		return InvocationCompleted
-	case TurnFailed:
-		return InvocationFailed
-	case TurnCancelled:
-		return InvocationCancelled
-	case TurnAccepted:
-		return InvocationAccepted
-	default:
+	if !validTurnStatus(status) {
 		return InvocationAccepted
 	}
+	return InvocationStatus(status)
 }
 
 func terminalInvocationStatus(status InvocationStatus) bool {
-	return status == InvocationCompleted || status == InvocationFailed || status == InvocationCancelled
+	return terminalTurnStatus(TurnStatus(status))
 }
 
 func invocationItemPayload(value Invocation) (json.RawMessage, error) {

@@ -9,8 +9,6 @@ import (
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
 )
 
-// Exercised over the production GORM adapter with an isolated SQLite database;
-// the exact status values and revision-CAS SQL are shared with PostgreSQL.
 func TestPausedAllowanceLifecyclePersistsAcrossHarnessStoreReload(t *testing.T) {
 	store := newStore(t)
 	now := time.Date(2026, 10, 9, 8, 0, 0, 0, time.UTC)

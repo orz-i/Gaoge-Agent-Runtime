@@ -137,7 +137,7 @@ func (runner *Runner) resumeTurn(ctx context.Context, turnID string, expected *s
 			return runner.resumeTurnError(ctx, turn, &runtimeSnapshot, e)
 		}
 	}
-	runCtx, err := runner.restoreInvocationContext(ctx, turn, invocation)
+	runCtx, err := runner.restoreInvocationContext(ctx, turn)
 	if err != nil {
 		return runner.resumeTurnError(ctx, turn, &runtimeSnapshot, err)
 	}

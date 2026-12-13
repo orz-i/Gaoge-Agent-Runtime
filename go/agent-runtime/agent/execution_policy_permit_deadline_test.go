@@ -60,7 +60,7 @@ func permitDeadlineCases() []permitDeadlineCase {
 			name:    "model",
 			limiter: func(r *Runner) *callLimiter { return r.modelLimiter },
 			invoke: func(ctx context.Context, r *Runner, deadline *time.Time, _ *atomic.Int32) error {
-				_, err := r.generateModelWithPolicy(ctx, model.Request{RunID: "permit-run"}, deadline)
+				_, err := r.generateModelWithPolicyGuarded(ctx, model.Request{RunID: "permit-run"}, deadline, nil)
 				return err
 			},
 		},

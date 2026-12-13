@@ -309,10 +309,7 @@ func delegationReceiptErrorCode(status handoff.Status) string {
 }
 
 func (handler *DelegationToolHandler) prepareRequest(
-	ctx context.Context,
-	runner *Runner,
-	request tools.ExecutionRequest,
-	input DelegateRequest,
+	ctx context.Context, runner *Runner, request tools.ExecutionRequest, input DelegateRequest,
 ) (DelegateRequest, error) {
 	prepared, found, err := runner.preparedDelegationToolRequest(ctx, request)
 	if err != nil {

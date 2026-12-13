@@ -60,7 +60,7 @@ func TestModelPolicyBoundsConcurrentProviderCalls(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			if _, callErr := runner.generateModelWithPolicy(t.Context(), model.Request{RunID: "run"}, nil); callErr != nil {
+			if _, callErr := runner.generateModelWithPolicyGuarded(t.Context(), model.Request{RunID: "run"}, nil, nil); callErr != nil {
 				t.Errorf("generate: %v", callErr)
 			}
 		}()
@@ -200,7 +200,7 @@ func TestModelPanicIsContained(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = runner.generateModelWithPolicy(t.Context(), model.Request{RunID: "run"}, nil)
+	_, err = runner.generateModelWithPolicyGuarded(t.Context(), model.Request{RunID: "run"}, nil, nil)
 	if !errors.Is(err, ErrModelPanic) {
 		t.Fatalf("model panic error = %v", err)
 	}

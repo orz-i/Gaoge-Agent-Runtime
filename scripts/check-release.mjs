@@ -51,6 +51,12 @@ async function checkGoConsumer(name) {
   if (dependencies.includes("github.com/orz-i/Gaoge/backend")) {
     throw new Error(`${name} external consumer unexpectedly depends on the Gaoge host`);
   }
+  if (name === "agent-runtime-harness-postgres") {
+    const depSqlite = dependencies.split(/\r?\n/u).filter((pkg) => /sqlite/iu.test(pkg));
+    if (depSqlite.length) throw new Error(`${name} consumer compiled sqlite packages: ${depSqlite.join(", ")}`);
+    const modText = readFileSync(path.join(root, "go", name, "go.mod"), "utf8");
+    if (/sqlite/iu.test(modText)) throw new Error(`${name}/go.mod must not require sqlite`);
+  }
 }
 
 function checkTypeScriptConsumer(archiveDirectory) {

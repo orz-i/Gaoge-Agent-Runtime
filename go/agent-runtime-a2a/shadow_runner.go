@@ -134,14 +134,14 @@ func (runner *ShadowRunner) MatchesRemoteDelegation(d handoff.Delegation) bool {
 func (runner *ShadowRunner) ObservesFrozenRemoteShadow(
 	runtime *kernel.Runtime, delegation handoff.Delegation, child kernel.Snapshot,
 ) bool {
-	if runner == nil || runtime == nil || runner.runtime != runtime || !handoff.RemoteGoalOnly(delegation) ||
+	if runner == nil || runtime == nil || runner.runtime != runtime ||
 		child.Run.Kind != RunKind || child.Run.ID != delegation.ChildRunID ||
 		child.Run.Goal != strings.TrimSpace(delegation.Goal) ||
 		!runner.MatchesRemoteDelegation(delegation) {
 		return false
 	}
 	state, err := runner.decodeState(child)
-	if err != nil || state.TargetID != runner.targetID || state.TargetRevision != runner.revision {
+	if err != nil {
 		return false
 	}
 	// A valid signed *running* first-send intent is still the original
@@ -166,26 +166,10 @@ func (runner *ShadowRunner) StartRun(ctx context.Context, request agent.StartReq
 	// Seal the initial committed send intent before any network effect. A
 	// response-lost or malformed reply leaves this original Run unresolved,
 	// but its source must still be authenticated on every later read.
-	initial := kernel.Snapshot{Run: kernel.Run{
-		ID: runID, Kind: RunKind, Actor: request.Actor, Thread: request.Thread,
+	snapshot, err := handoff.CreateRemoteShadow(ctx, runner.runtime, runner.attestationKey, shadowProofDomain, &state, kernel.CreateRequest{
+		ID: runID, Actor: request.Actor, Thread: request.Thread,
 		LogicalParentRunID: request.LogicalParentRunID,
-		RequestID:          strings.TrimSpace(request.RequestID), Goal: goal,
-		Revision: 1, Status: kernel.RunStatusRunning,
-	}}
-	proof, err := runner.proofMAC(initial, state, initial.Run.Revision,
-		initial.Run.Status, nil, nil, "", "")
-	if err != nil {
-		return kernel.Snapshot{}, err
-	}
-	state.Proof = fmt.Sprintf("%x", proof)
-	encoded, err := json.Marshal(state)
-	if err != nil {
-		return kernel.Snapshot{}, err
-	}
-	snapshot, err := runner.runtime.Create(ctx, kernel.CreateRequest{
-		ID: runID, Kind: RunKind, Actor: request.Actor, Thread: request.Thread,
-		LogicalParentRunID: request.LogicalParentRunID,
-		RequestID:          request.RequestID, Goal: goal, State: encoded,
+		RequestID:          request.RequestID, Goal: goal,
 		Events: []kernel.EventDraft{{Type: "a2a.remote_started", Message: "A2A remote child started"}},
 	})
 	if err != nil {
@@ -474,7 +458,7 @@ func (runner *ShadowRunner) decodeState(snapshot kernel.Snapshot) (shadowState, 
 		(state.PendingMessageID != "" && (state.PendingInputHash == "" || snapshot.Run.Status != kernel.RunStatusRunning)) ||
 		(state.PendingCancelReturned && !state.PendingCancel) ||
 		(state.PendingCancel && snapshot.Run.Status != kernel.RunStatusRunning) ||
-		!runner.verifiedProof(snapshot, state) {
+		snapshot.Run.Kind != RunKind || !handoff.VerifyRemoteProof(runner.attestationKey, shadowProofDomain, snapshot, state, state.Proof) {
 		return shadowState{}, ErrRemoteBindingChanged
 	}
 	return state, nil
