@@ -1,42 +1,51 @@
-import { allGoModules, detachedModules, modules, shards } from "./go-workspace-layout.mjs";
+import { allGoModules, detachedModules, runtimeModule, shards, workspaceGroups } from "./go-workspace-layout.mjs";
 
-export { allGoModules, detachedModules };
-const prefix = "github.com/orz-i/Gaoge-Agent-Runtime/";
-const identities = new Map(allGoModules.map((module) => [module.startsWith("go/") ? prefix + module :
-  `example.com/agent-runtime-${module.split("/").at(-1)}`, module]));
+const groups = [...workspaceGroups, ...detachedModules];
+const owners = [...groups].sort((a, b) => b.length - a.length);
+const coveragePolicy = "complete-15-package-group-union-required";
+const prefix = `${runtimeModule}/`;
 const persistent = new Set(["go/agent-runtime", "go/agent-runtime-postgres", "go/agent-runtime-sqlite",
   "go/agent-runtime-redis", "go/agent-runtime-harness-postgres", "go/agent-runtime-harness-sqlite", "integration/continuation-e2e"]);
-export const ownerOf = (file) => [...allGoModules].sort((a, b) => b.length - a.length).find((module) => file.startsWith(`${module}/`));
+export const ownerOf = (file) => owners.find((group) => file === group || file.startsWith(`${group}/`));
 
 export function validChangedPath(file) {
   return typeof file === "string" && file.length > 0 && !/[\x00-\x1f\x7f\\]/u.test(file) &&
     !file.startsWith("/") && file.split("/").every((segment) => segment && segment !== "." && segment !== "..");
 }
 
-// Over-approximate declared internal requires/replaces, including test and
-// indirect requirements. Unsupported identities fail closed, never disappear.
-export function dependencyGraph(readModule) {
-  const graph = Object.fromEntries(allGoModules.map((module) => [module, []]));
+// Validate actual module identities, then over-approximate package edges from
+// all Go sources (including tests and platform-specific files) at this ref.
+export function dependencyGraph(readModule, sourceLines) {
   for (const module of allGoModules) {
     const source = readModule(module).replace(/\/\/[^\r\n]*/gu, "");
-    const identity = /^module\s+([^\s"]+)\s*$/mu.exec(source)?.[1];
-    if (identities.get(identity) !== module) throw new Error("unknown module identity");
-    for (const dependency of source.matchAll(/github\.com\/orz-i\/Gaoge-Agent-Runtime\/go\/[A-Za-z0-9_./-]+/gu)) {
-      const target = identities.get(dependency[0]);
-      if (!target) throw new Error("unknown internal module dependency");
-      if (target !== module && !graph[module].includes(target)) graph[module].push(target);
+    const expected = module === "." ? runtimeModule : detachedModules.includes(module)
+      ? `example.com/agent-runtime-${module.split("/").at(-1)}` : prefix + module;
+    if (source.match(/^module\s+(\S+)/mu)?.[1] !== expected) throw new Error("unknown module identity");
+    if (source.replace(/^module\s+\S+/mu, "").includes(prefix)) throw new Error("unknown internal module dependency");
+  }
+  const graph = Object.fromEntries(groups.map((group) => [group, []]));
+  const seen = new Set();
+  for (const [file, line] of sourceLines) {
+    const group = ownerOf(file);
+    if (!group) throw new Error("unknown Go source owner");
+    if (line.startsWith("package ")) seen.add(group);
+    for (const [reference] of line.matchAll(/github\.com\/orz-i\/Gaoge-Agent-Runtime\/[A-Za-z0-9_./-]+/gu)) {
+      const target = ownerOf(reference.slice(prefix.length));
+      if (!target) throw new Error("unknown internal Go package dependency");
+      if (target !== group && !graph[group].includes(target)) graph[group].push(target);
     }
   }
+  if (seen.size !== groups.length) throw new Error("incomplete Go source inventory");
   return graph;
 }
 
 export function reverseClosure(direct, graphs) {
-  if (!Array.isArray(direct) || direct.some((module) => !allGoModules.includes(module)) || !Array.isArray(graphs) || !graphs.length) {
-    throw new Error("missing or invalid dependency graphs/modules");
+  if (!Array.isArray(direct) || direct.some((group) => !groups.includes(group)) || !Array.isArray(graphs) || !graphs.length) {
+    throw new Error("missing or invalid dependency graphs/groups");
   }
   for (const graph of graphs) {
-    if (!graph || Object.keys(graph).length !== allGoModules.length || allGoModules.some((module) =>
-      !Array.isArray(graph[module]) || graph[module].some((dependency) => !allGoModules.includes(dependency)))) {
+    if (!graph || Object.keys(graph).length !== groups.length || groups.some((group) =>
+      !Array.isArray(graph[group]) || graph[group].some((dependency) => !groups.includes(dependency)))) {
       throw new Error("incomplete dependency graph");
     }
   }
@@ -44,25 +53,26 @@ export function reverseClosure(direct, graphs) {
   let changed = true;
   while (changed) {
     changed = false;
-    for (const module of allGoModules) {
-      if (!affected.has(module) && graphs.some((graph) => graph[module].some((dependency) => affected.has(dependency)))) {
-        affected.add(module);
+    for (const group of groups) {
+      if (!affected.has(group) && graphs.some((graph) => graph[group].some((dependency) => affected.has(dependency)))) {
+        affected.add(group);
         changed = true;
       }
     }
   }
-  return allGoModules.filter((module) => affected.has(module));
+  return groups.filter((group) => affected.has(group));
 }
 
+// Preserve the v1 plan's directory-valued fields for the race and Fast planners.
 export function fullImpact(reason, changes = [], context = {}) {
   return {
     schemaVersion: 1, mode: "shadow", execution: "full", context,
     changes, recommendation: "full", reasons: [reason],
-    directGoModules: [], affectedGoModules: modules, detachedGoModules: detachedModules,
+    directGoModules: [], affectedGoModules: workspaceGroups, detachedGoModules: detachedModules,
     affectedShards: Object.keys(shards), typescript: true,
     checks: ["metadata", "static", "go-unit-and-race", "go-consumers", "typescript-and-packed-consumer",
       "real-engine-integration", "collector-policy-unchanged", "security", "codeql", "dependency-review", "description"],
-    coveragePolicy: "complete-15-module-union-required",
+    coveragePolicy,
   };
 }
 
@@ -109,7 +119,7 @@ export function analyzeImpact(changes, graphs, context = {}) {
   } catch {
     return fullImpact("dependency-analysis-unavailable", changes, context);
   }
-  const affectedGoModules = modules.filter((module) => closure.includes(module));
+  const affectedGoModules = workspaceGroups.filter((group) => closure.includes(group));
   const detachedGoModules = detachedModules.filter((module) => closure.includes(module));
   if (closure.length) {
     checks.add("static");
@@ -126,10 +136,10 @@ export function analyzeImpact(changes, graphs, context = {}) {
   return {
     schemaVersion: 1, mode: "shadow", execution: "full", context, changes,
     recommendation: kinds.size === 1 ? [...kinds][0] : "mixed",
-    reasons: ["advisory-only-not-a-skip-decision"], directGoModules: allGoModules.filter((module) => direct.has(module)),
+    reasons: ["advisory-only-not-a-skip-decision"], directGoModules: groups.filter((group) => direct.has(group)),
     affectedGoModules, detachedGoModules,
     affectedShards: Object.keys(shards).filter((shard) => shards[shard].some((module) => affectedGoModules.includes(module))),
-    typescript, checks: [...checks], coveragePolicy: "complete-15-module-union-required",
+    typescript, checks: [...checks], coveragePolicy,
   };
 }
 
@@ -142,7 +152,7 @@ export function impactSummary(plan) {
     `Advisory category: ${escape(plan.recommendation)}. Reasons: ${plan.reasons.map(escape).join(", ")}.\n\n` +
     `Focused Go candidates: ${plan.affectedGoModules.map(escape).join(", ") || "none"}.\n\n` +
     `Detached E2E candidates: ${plan.detachedGoModules.map(escape).join(", ") || "none"}.\n\n` +
-    `TypeScript candidate: ${plan.typescript ? "yes" : "no"}. Coverage still requires the complete 15-module union.\n\n` +
+    `TypeScript candidate: ${plan.typescript ? "yes" : "no"}. Coverage still requires all 15 package groups.\n\n` +
     `| Changed path (up to 60) | Status |\n| --- | --- |\n` +
     plan.changes.slice(0, 60).map((change) => `| ${escape(change.path)} | ${escape(change.status)} |\n`).join("") +
     `\nChanged files: ${plan.changes.length}. Full plan is in the JSON artifact; this is not a performance/skip guarantee.\n`;

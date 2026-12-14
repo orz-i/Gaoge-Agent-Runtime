@@ -4,7 +4,7 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpat
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { allGoModules, coverageProfileName, detachedModules, focusedRaceShards, modules, raceShards, selectModules, shards, validateLayout } from "./go-workspace-layout.mjs";
+import { allGoModules, coverageProfileName, detachedModules, focusedRaceShards, modules, packageGroups, raceShards, runtimeModule, selectTargets, shards, validateLayout, workspaceGroups } from "./go-workspace-layout.mjs";
 import { taskAgentFullRaceOnlyTests, taskAgentModule, taskAgentPackage, taskAgentRaceRuns, taskAgentRaceSeeds } from "./go-task-agent-shards.mjs";
 import { mergeGoCoverage } from "./merge-go-coverage.mjs";
 import { writeGoCoverageReport } from "./go-coverage-report.mjs";
@@ -15,17 +15,33 @@ const temporary = (t) => {
   return directory;
 };
 
-test("shards partition all 15 go.work modules exactly once, including the nested example and independent Transport", () => {
+test("each package discovered by the root module belongs to exactly one CI group", () => {
+  const result = spawnSync("go", ["list", "-find", "-mod=readonly", "./..."], {
+    cwd: new URL("../", import.meta.url), encoding: "utf8", env: { ...process.env, GOWORK: "off", GOFLAGS: "" },
+  });
+  assert.equal(result.status, 0, result.error?.message ?? result.stderr);
+  const prefixes = packageGroups.map((group) => `${runtimeModule}/${group}`);
+  for (const pkg of result.stdout.trim().split(/\r?\n/u)) {
+    const owners = prefixes.filter((prefix) => pkg === prefix || pkg.startsWith(`${prefix}/`));
+    assert.equal(owners.length, 1, `expected one root CI group for ${pkg}`);
+  }
+});
+
+test("six shards partition the 13 root package groups plus two independent modules exactly once", () => {
   validateLayout();
   const work = readFileSync(new URL("../go.work", import.meta.url), "utf8");
-  const listed = [...work.matchAll(/^\s+\.\/(go\/\S+)$/gmu)].map((match) => match[1]);
-  assert.deepEqual([...modules].sort(), listed.sort());
-  assert.equal(modules.length, 15);
-  assert.equal(new Set(modules.map(coverageProfileName)).size, 15);
+  const listed = [...work.matchAll(/^\s+(\.|\.\/\S+)$/gmu)].map((match) => match[1] === "." ? "." : match[1].slice(2));
+  assert.deepEqual(listed, [".", "go/agent-runtime-harness/examples/task-agent", "go/provider-transport"]);
+  assert.doesNotMatch(work, /^\s*replace\b/mu);
+  assert.deepEqual(modules, listed);
+  assert.deepEqual(workspaceGroups, [...packageGroups, taskAgentModule, "go/provider-transport"]);
+  assert.equal(packageGroups.length, 13);
+  assert.equal(new Set(workspaceGroups.map(coverageProfileName)).size, 15);
+  assert.deepEqual(Object.keys(shards), ["core", "sqlite", "harness-sqlite", "task-agent", "harness", "adapters"]);
   assert.deepEqual(detachedModules, ["integration/continuation-e2e", "integration/otel-e2e"]);
-  assert.deepEqual(selectModules("tidy-check", []).selected, [...modules, ...detachedModules]);
-  assert.equal(new Set(allGoModules).size, 17);
-  assert.throws(() => validateLayout({ ...shards, extra: [modules[0]] }), /exactly once/u);
+  assert.deepEqual(selectTargets("tidy-check", []).selected, [...modules, ...detachedModules]);
+  assert.equal(new Set(allGoModules).size, 5);
+  assert.throws(() => validateLayout({ ...shards, extra: [workspaceGroups[0]] }), /exactly once/u);
   assert.throws(() => validateLayout({ ...shards, sqlite: [] }), /exactly once/u);
   assert.throws(() => validateLayout({ ...shards, sqlite: ["go/unknown"] }), /exactly once/u);
   assert.deepEqual(shards.sqlite, ["go/agent-runtime-sqlite"]);
@@ -38,12 +54,12 @@ test("shards partition all 15 go.work modules exactly once, including the nested
   for (const label of Object.keys(taskAgentRaceSeeds)) assert.deepEqual(raceShards[label], [taskAgentModule]);
   validateLayout(focusedRaceShards);
   assert.deepEqual(focusedRaceShards["task-agent-focused"], [taskAgentModule]);
-  assert.deepEqual(selectModules("race", ["--shard=task-agent-focused"]), { selected: [taskAgentModule], shard: "task-agent-focused" });
+  assert.deepEqual(selectTargets("race", ["--shard=task-agent-focused"]), { selected: [taskAgentModule], shard: "task-agent-focused" });
   for (const mode of ["test", "race", "coverage"]) {
-    assert.deepEqual(selectModules(mode, []).selected, modules);
-    assert.equal(selectModules(mode, []).shard, null);
+    assert.deepEqual(selectTargets(mode, []).selected, workspaceGroups);
+    assert.equal(selectTargets(mode, []).shard, null);
     for (const [shard, selected] of Object.entries(mode === "race" ? raceShards : shards)) {
-      assert.deepEqual(selectModules(mode, [`--shard=${shard}`]), { selected, shard });
+      assert.deepEqual(selectTargets(mode, [`--shard=${shard}`]), { selected, shard });
     }
   }
   for (const [mode, args] of [["lint", ["--shard=core"]], ["coverage", ["--shard=missing"]],
@@ -51,7 +67,7 @@ test("shards partition all 15 go.work modules exactly once, including the nested
     ["race", ["--shard=task-agent"]], ["coverage", ["--shard=task-agent-command"]],
     ["coverage", ["--shard=task-agent-focused"]], ["test", ["--shard=task-agent-focused"]],
     ["test", ["--shard=task-agent-command"]], ["race", ["--shard=task-agent-command", "--run=small"]]]) {
-    assert.throws(() => selectModules(mode, args), /known --shard/u);
+    assert.throws(() => selectTargets(mode, args), /known --shard/u);
   }
 });
 
@@ -93,7 +109,7 @@ test("missing, extra, stale, wrongly assigned, or partial shards cannot pass the
     (f) => rmSync(path.join(f.core, "agent-runtime.out")),
     (f) => writeFileSync(path.join(f.core, "extra.out"), "mode: atomic\n"),
     (f) => writeFileSync(path.join(f.core, "manifest.json"), JSON.stringify({ schemaVersion: 1, shard: "core", commit: "older-sha", modules: shards.core })),
-    (f) => writeFileSync(path.join(f.core, "manifest.json"), JSON.stringify({ schemaVersion: 1, shard: "core", commit: "fixture-sha", modules: [modules[0]] })),
+    (f) => writeFileSync(path.join(f.core, "manifest.json"), JSON.stringify({ schemaVersion: 1, shard: "core", commit: "fixture-sha", modules: [workspaceGroups[0]] })),
     (f) => writeFileSync(path.join(f.core, "agent-runtime.out"), "mode: count\na.go:1.1,2.1 1 1\n"),
     (f) => writeFileSync(path.join(f.core, "agent-runtime.out"), "mode: atomic\ninvalid\n"),
   ]) {
@@ -123,21 +139,23 @@ test("the real workspace CLI runs complete test/race/atomic coverage argv and ne
     writeFileSync(path.join(directory, module, "go.mod"), "module example.com/fixture\n");
     writeFileSync(path.join(directory, module, "go.sum"), "fixture hash\n");
   }
-  writeFileSync(path.join(directory, "VERSION"), "0.1.0-beta.24\n");
   const bin = path.join(directory, "bin");
   mkdirSync(bin);
   writeFileSync(path.join(bin, "go"), `#!/usr/bin/env node
 const fs = require('node:fs');
 const path = require('node:path');
 const args = process.argv.slice(2);
-fs.appendFileSync(process.env.CALLS, JSON.stringify({ cwd: process.cwd(), args, gowork: process.env.GOWORK, goflags: process.env.GOFLAGS }) + '\\n');
-if (process.env.FAIL_MODULE === path.basename(process.cwd())) process.exit(9);
+const modfile = args.find(arg => arg.startsWith('-modfile='))?.slice('-modfile='.length);
+const mod = modfile && fs.readFileSync(modfile, 'utf8');
+const sum = modfile && fs.readFileSync(path.join(path.dirname(modfile), 'go.sum'), 'utf8');
+fs.appendFileSync(process.env.CALLS, JSON.stringify({ cwd: process.cwd(), args, mod, sum, gowork: process.env.GOWORK, goflags: process.env.GOFLAGS }) + '\\n');
+if (args.includes('./go/' + process.env.FAIL_MODULE + '/...')) process.exit(9);
 if (args[0] === 'mod' && args[1] === 'tidy' && process.env.DRIFT_MODULE === path.basename(process.cwd())) {
-  fs.appendFileSync('go.mod', '\\n// stale module\\n');
-  fs.appendFileSync('go.sum', 'new hash\\n');
+  console.error('diff go.mod and go.sum');
+  process.exit(1);
 }
 const profile = args.find(arg => arg.startsWith('-coverprofile='));
-if (profile) fs.writeFileSync(profile.slice('-coverprofile='.length), 'mode: atomic\\nfixture/' + path.basename(process.cwd()) + '.go:1.1,2.1 1 1\\n');
+if (profile) fs.writeFileSync(profile.slice('-coverprofile='.length), 'mode: atomic\\nfixture/' + path.basename(profile, '.out') + '.go:1.1,2.1 1 1\\n');
 if (args.includes('-json')) {
   let inventory = JSON.parse(process.env.INVENTORY);
   const emit = event => console.log(JSON.stringify(event));
@@ -190,23 +208,32 @@ if (args.includes('-json')) {
         GOFLAGS: "-tags=fixture", INVENTORY: JSON.stringify(inventory), INVENTORY_MODE: "", EXECUTION_MODE: "", ...extraEnv },
     });
   };
+  function assertCommands(mode, commands, selected) {
+    assert.equal(commands.length, selected.length);
+    for (const [index, { args, cwd }] of commands.entries()) {
+      const group = selected[index];
+      const separate = group === taskAgentModule || group === "go/provider-transport";
+      const pattern = separate ? "./..." : `./${group}/...`;
+      assert.equal(cwd, separate ? path.join(directory, group) : directory);
+      const expected = ["test", ...(mode === "race" ? ["-race"] : []), pattern, "-count=1"];
+      if (mode === "coverage") expected.push("-covermode=atomic", `-coverpkg=${pattern}`,
+        `-coverprofile=${path.join(directory, "coverage/go", coverageProfileName(group))}`);
+      assert.deepEqual(args, expected);
+    }
+  }
   for (const mode of ["test", "race", "coverage"]) {
     for (const [shard, selected] of Object.entries(mode === "race" ? { ...raceShards, ...focusedRaceShards } : shards)) {
       const result = run(mode, [`--shard=${shard}`]);
       assert.equal(result.status, 0, result.stderr);
       const commands = readFileSync(calls, "utf8").trim().split("\n").map(JSON.parse);
-      assert.deepEqual([...new Set(commands.map((command) => path.relative(directory, command.cwd).split(path.sep).join("/")))], selected);
       if (mode === "race" && shard.startsWith("task-agent-")) {
+        assert.ok(commands.every(({ cwd }) => cwd === path.join(directory, taskAgentModule)));
         assert.deepEqual(commands[0].args, ["test", "-race", "-list", ".", "-json", "./..."]);
         assert.deepEqual(commands.slice(1).map(({ args }) => args), taskAgentRaceRuns(inventory, shard).map(({ args }) => [...args, "-json"]));
         assert.ok(commands.every((command) => command.goflags === "-tags=fixture" && command.gowork === path.join(directory, "go.work")));
         continue;
       }
-      for (const { args } of commands) {
-        if (mode === "race") assert.deepEqual(args, ["test", "-race", "./...", "-count=1"]);
-        else if (mode === "test") assert.deepEqual(args, ["test", "./...", "-count=1"]);
-        else assert.deepEqual(args.slice(0, -1), ["test", "./...", "-count=1", "-covermode=atomic", "-coverpkg=./..."]);
-      }
+      assertCommands(mode, commands, selected);
       if (mode === "coverage") {
         const manifest = JSON.parse(readFileSync(path.join(directory, "coverage/go/manifest.json"), "utf8"));
         assert.deepEqual(manifest.modules, selected);
@@ -219,13 +246,7 @@ if (args.includes('-json')) {
     const result = run(mode);
     assert.equal(result.status, 0, result.stderr);
     const commands = readFileSync(calls, "utf8").trim().split("\n").map(JSON.parse);
-    assert.deepEqual(commands.map(({ cwd }) => path.relative(directory, cwd).split(path.sep).join("/")), modules);
-    for (const { args } of commands) {
-      assert.ok(!args.includes("-list") && !args.some((arg) => arg.startsWith("-run=")));
-      if (mode === "test") assert.deepEqual(args, ["test", "./...", "-count=1"]);
-      if (mode === "race") assert.deepEqual(args, ["test", "-race", "./...", "-count=1"]);
-      if (mode === "coverage") assert.deepEqual(args.slice(0, -1), ["test", "./...", "-count=1", "-covermode=atomic", "-coverpkg=./..."]);
-    }
+    assertCommands(mode, commands, workspaceGroups);
   }
   for (const inventoryMode of ["failed", "empty", "missing-seed", "duplicate"]) {
     const result = run("race", ["--shard=task-agent-command"], "", "", { INVENTORY_MODE: inventoryMode });
@@ -237,22 +258,26 @@ if (args.includes('-json')) {
     assert.equal(result.status, 1, result.stderr);
     assert.match(result.stderr, /complete shard exactly once|package did not pass/u);
   }
-  // Static dependency validation covers the same detached module identities
-  // used by impact analysis, but never changes their source replacements.
+  // Only the example gets an alternate manifest. Every tidy operation must
+  // detect drift, use the standalone graph, and preserve the checked-in files.
   const tidy = run("tidy-check");
   assert.equal(tidy.status, 0, tidy.stderr);
   const tidyCommands = readFileSync(calls, "utf8").trim().split("\n").map(JSON.parse);
-  assert.deepEqual(tidyCommands.filter(({ args }) => args.join(" ") === "mod tidy")
-    .map(({ cwd }) => path.relative(directory, cwd).split(path.sep).join("/")), allGoModules);
-  for (const module of detachedModules) {
-    assert.deepEqual(tidyCommands.filter(({ cwd }) => cwd === path.join(directory, module))
-      .map(({ args, gowork }) => ({ args, gowork })), [
-      { args: ["mod", "tidy"], gowork: "off" },
-      { args: ["mod", "edit", "-fmt"], gowork: "off" },
-    ]);
-    const result = run("tidy-check", [], "", path.basename(module));
+  assert.deepEqual(tidyCommands.map(({ cwd }) => cwd), allGoModules.map((module) => path.join(directory, module)));
+  for (const [index, module] of allGoModules.entries()) {
+    const { args, cwd, mod, sum, gowork } = tidyCommands[index];
+    assert.equal(gowork, "off");
+    if (module === taskAgentModule) {
+      assert.deepEqual(args.slice(0, 3), ["mod", "tidy", "-diff"]);
+      assert.equal(args.length, 4);
+      assert.match(args[3], /^-modfile=/u);
+      assert.equal(existsSync(args[3].slice("-modfile=".length)), false);
+      assert.equal(mod, "module example.com/fixture\n\nreplace github.com/orz-i/Gaoge-Agent-Runtime => ../../../..\n");
+      assert.equal(sum, "fixture hash\n");
+    } else assert.deepEqual(args, ["mod", "tidy", "-diff"]);
+    const result = run("tidy-check", [], "", path.basename(cwd));
     assert.equal(result.status, 1, result.stderr);
-    assert.ok(result.stderr.includes(`go mod tidy changed ${path.join(module, "go.mod")}, ${path.join(module, "go.sum")}`), result.stderr);
+    assert.match(result.stderr, /diff go.mod and go.sum/u);
     assert.equal(readFileSync(path.join(directory, module, "go.mod"), "utf8"), "module example.com/fixture\n");
     assert.equal(readFileSync(path.join(directory, module, "go.sum"), "utf8"), "fixture hash\n");
   }
@@ -290,6 +315,7 @@ test("matrix artifact names are distinct and build caches cannot multiply per PR
   const timing = readFileSync(new URL("../.github/actions/upload-ci-timings/action.yml", import.meta.url), "utf8");
   assert.match(timing, /github.job \}\}\$\{\{ inputs.suffix \}\}/u);
   assert.match(cache, /modules-key=\$base-modules-v2-\$DEPENDENCIES_HASH/u);
+  assert.match(cache, /hashFiles\('go.mod', 'go.sum', 'go.work', 'go.work.sum', '\*\*\/go.mod', '\*\*\/go.sum'\)/u);
   assert.doesNotMatch(cache, /modules-key=.*(?:SOURCE_SHA|CACHE_SCOPE)/u);
   assert.match(cache, /build-key=\$base-build-\$CACHE_SCOPE-v2-\$DEPENDENCIES_HASH-\$SOURCE_SHA/u);
   assert.match(cache, /build-fallback=\$base-build-\$CACHE_SCOPE-v2-/u);

@@ -16,7 +16,7 @@ function fixture(t) {
   writeFileSync(path.join(directory, "VERSION"), "0.1.0-beta.1\n");
   writeFileSync(path.join(directory, "README.md"), "Independent transport.\n");
   writeFileSync(path.join(directory, "LICENSE"), "Fixture license.\n");
-  writeFileSync(path.join(root, "agent-runtime-boundary.json"), JSON.stringify({ goModules: ["github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime"] }));
+  writeFileSync(path.join(root, "agent-runtime-boundary.json"), JSON.stringify({ goModules: ["github.com/orz-i/Gaoge-Agent-Runtime"] }));
   return root;
 }
 
@@ -43,6 +43,7 @@ test("wrong identity, local replace, old source and cohort coupling fail closed"
 
 test("resolved transitive package and module dependencies cannot hide SDK or product imports", () => {
   for (const dependency of [
+    "github.com/orz-i/Gaoge-Agent-Runtime v0.1.0-beta.27",
     "github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/model",
     "github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-harness v0.1.0-beta.24",
     "github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-provider/transport",
@@ -63,9 +64,12 @@ test("generated test-package exceptions cannot hide required modules", () => {
   }
 });
 
-test("independent module tags cannot join the Runtime synchronized publisher", () => {
+test("Transport keeps its own consumer and tags outside the root release", () => {
   const tags = execFileSync(process.execPath, [fileURLToPath(new URL("./release-tags.mjs", import.meta.url))], { encoding: "utf8" });
   assert.doesNotMatch(tags, /go\/provider-transport\//u);
+  const check = readFileSync(new URL("./check-provider-transport.mjs", import.meta.url), "utf8");
+  assert.match(check, /contracts\/consumers\/go\/provider-transport_test\.go/u);
+  assert.match(readFileSync(new URL("../go/provider-transport/go.mod", import.meta.url), "utf8"), /^module github\.com\/orz-i\/Gaoge-Agent-Runtime\/go\/provider-transport$/mu);
   const workflow = readFileSync(new URL("../.github/workflows/provider-transport.yml", import.meta.url), "utf8");
   assert.match(workflow, /go\/provider-transport\/v\*/u);
   assert.match(workflow, /check-provider-transport\.mjs --published/u);

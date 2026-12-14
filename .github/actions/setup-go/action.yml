@@ -18,7 +18,7 @@ runs:
       env:
         CACHE_SCOPE: ${{ inputs.cache-scope || github.job }}
         GO_VERSION: ${{ steps.go.outputs.go-version }}
-        DEPENDENCIES_HASH: ${{ hashFiles('go.work', 'go.work.sum', '**/go.mod', '**/go.sum') }}
+        DEPENDENCIES_HASH: ${{ hashFiles('go.mod', 'go.sum', 'go.work', 'go.work.sum', '**/go.mod', '**/go.sum') }}
         SOURCE_SHA: ${{ github.sha }}
         RUNNER_ARCH: ${{ runner.arch }}
       run: |

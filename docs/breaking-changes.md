@@ -1,5 +1,18 @@
 # Breaking changes (pre-stable Beta)
 
+## Go module convergence
+
+The 13 Beta Go modules become one root module under a single `vX.Y.Z-beta.N`
+tag. Choose a release containing this change. The existing `v0.1.0-beta.27`
+tag predates it.
+
+1. In `go.mod`, remove all `github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime*`
+   requirements, including indirect entries, and any corresponding replacements.
+2. Add `require github.com/orz-i/Gaoge-Agent-Runtime vX.Y.Z-beta.N` using the
+   selected version. Keeping old requirements can cause ambiguous imports.
+3. Run `go mod tidy` and `go test ./...`. All package directories and Go imports
+   stay the same. Provider Transport retains its own module and version.
+
 ## PR #164 Agent-centric runtime
 
 - Use `harness.OpenAgentSession` and `harness.AgentSessionOptions` for text,

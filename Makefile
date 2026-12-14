@@ -62,8 +62,8 @@ benchmark-agent-history:
 # Optional, report-only policy benchmark on two opposing workload shapes.
 # Not an ordinary CI gate: timing is meaningful only on a stable runner.
 benchmark-agent-policy:
-	cd go/agent-runtime && go test ./agent -run '^TestRepeatedToolPolicyMatchesIndependentNestedOracle$$' -count=1
-	cd go/agent-runtime && go test ./agent -run '^$$' -bench 'BenchmarkRepeatedToolPolicy(UniqueTranscript|LongTranscript)$$' -benchmem -benchtime=250ms -count=3
+	go test ./go/agent-runtime/agent -run '^TestRepeatedToolPolicyMatchesIndependentNestedOracle$$' -count=1
+	go test ./go/agent-runtime/agent -run '^$$' -bench 'BenchmarkRepeatedToolPolicy(UniqueTranscript|LongTranscript)$$' -benchmem -benchtime=250ms -count=3
 
 fmt-check:
 	node scripts/go-workspace.mjs fmt-check
@@ -113,14 +113,14 @@ security: go-vuln
 	pnpm audit --audit-level moderate
 
 eval:
-	cd go/agent-runtime && go test ./evaluation -run '^TestRuntimeScenarioCorpus$$' -count=1 -v
-	cd go/agent-runtime-a2a && go test -run '^TestA2ADeterministicScenarioCorpus$$' -count=1 -v
-	cd go/agent-runtime-mcp && go test -run '^TestMCPDeterministicScenarioCorpus$$' -count=1 -v
+	go test ./go/agent-runtime/evaluation -run '^TestRuntimeScenarioCorpus$$' -count=1 -v
+	go test ./go/agent-runtime-a2a -run '^TestA2ADeterministicScenarioCorpus$$' -count=1 -v
+	go test ./go/agent-runtime-mcp -run '^TestMCPDeterministicScenarioCorpus$$' -count=1 -v
 
 eval-smoke:
-	cd go/agent-runtime && go test ./evaluation -run '^TestRuntimeScenarioCorpus$$' -count=1
-	cd go/agent-runtime-a2a && go test -run '^TestA2ADeterministicScenarioCorpus$$' -count=1
-	cd go/agent-runtime-mcp && go test -run '^TestMCPDeterministicScenarioCorpus$$' -count=1
+	go test ./go/agent-runtime/evaluation -run '^TestRuntimeScenarioCorpus$$' -count=1
+	go test ./go/agent-runtime-a2a -run '^TestA2ADeterministicScenarioCorpus$$' -count=1
+	go test ./go/agent-runtime-mcp -run '^TestMCPDeterministicScenarioCorpus$$' -count=1
 
 benchmark:
 	node scripts/run-benchmarks.mjs --output=coverage/benchmarks/latest.json
@@ -152,7 +152,7 @@ benchmark-integration-test:
 otel-e2e-smoke:
 	cd integration/otel-e2e && GOWORK=off go test ./...
 
-# This E2E module uses GOWORK=off and local module replacements. Compile
+# This E2E module uses GOWORK=off and a local root replacement. Compile
 # it in ordinary CI too, not only after the expensive real-engine suites.
 # A removed SDK API must fail before a PostgreSQL/Redis integration run.
 integration-compile:
@@ -182,8 +182,7 @@ provider-transport-check:
 release-check:
 	node scripts/check-release.mjs
 
-# CI runs race tests on an isolated runner, never alongside tidy-check in the
-# same checkout (tidy-check temporarily edits module files).
+# CI runs the race shards on isolated runners.
 CHECK_STATIC_TARGETS := metadata agent-baseline-test fmt-check tidy-check ts-lint ts-typecheck integration-compile go-vet go-lint
 CHECK_EXECUTION_TARGETS := provider-transport-check go-test go-race ts-test ts-build eval-smoke benchmark-smoke otel-e2e-smoke a2a-product-check release-check
 CHECK_TARGETS := $(CHECK_STATIC_TARGETS) $(CHECK_EXECUTION_TARGETS)

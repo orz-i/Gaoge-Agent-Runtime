@@ -52,7 +52,9 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.work
-          cache-dependency-path: go/**/go.sum
+          cache-dependency-path: |
+            go.sum
+            go/**/go.sum
 
       - uses: pnpm/action-setup@v6
         with:
@@ -79,12 +81,6 @@ jobs:
           test "$release_sha" = "$ACCEPTED_SHA"
           git fetch --no-tags origin main:refs/remotes/origin/main
           git merge-base --is-ancestor "$release_sha" refs/remotes/origin/main
-          tags="$(node scripts/release-tags.mjs --version "$version" | grep '^go/')"
-          test -n "$tags"
-          while IFS= read -r tag; do
-            git show-ref --verify --quiet "refs/tags/$tag"
-            test "$(git rev-list -n 1 "refs/tags/$tag")" = "$release_sha"
-          done <<< "$tags"
 
       - name: Verify accepted candidate evidence
         env:
@@ -136,12 +132,10 @@ jobs:
       - name: Verify published Go module versions without local replacements
         run: node scripts/check-release.mjs --published
 
-      - name: Verify SQLite standalone module with published Core
+      - name: Verify both SQLite packages in the standalone root module
         run: |
-          cd go/agent-runtime-sqlite
-          GOWORK=off go mod download
-          GOWORK=off GOFLAGS=-mod=readonly go test ./... -count=1
-          git diff --exit-code -- go.mod
+          GOWORK=off GOFLAGS=-mod=readonly go test ./go/agent-runtime-sqlite/... ./go/agent-runtime-harness-sqlite/... -count=1
+          git diff --exit-code -- go.mod go.sum
 
       - name: Pack and verify TypeScript client
         run: node scripts/check-release.mjs --pack-ts=artifacts

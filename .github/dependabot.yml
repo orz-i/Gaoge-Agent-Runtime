@@ -2,21 +2,11 @@ version: 2
 updates:
   - package-ecosystem: gomod
     directories:
-      - /go/agent-runtime
-      - /go/agent-runtime-provider
-      - /go/agent-runtime-harness
-      - /go/agent-runtime-harness-postgres
-      - /go/agent-runtime-harness-sqlite
-      - /go/agent-runtime-http
-      - /go/agent-runtime-mcp
-      - /go/agent-runtime-otel
-      - /go/agent-runtime-a2a
-      - /go/agent-runtime-postgres
-      - /go/agent-runtime-sqlite
-      - /go/agent-runtime-redis
+      - /
+      - /go/provider-transport
     schedule:
       interval: weekly
-    # The modules are released together and depend on sibling prerelease tags.
+    # The Runtime uses one root release tag; other Go modules remain independent.
     # Coordinate routine Go upgrades through the full workspace gate while
     # retaining Dependabot security updates and vulnerability alerts.
     open-pull-requests-limit: 0

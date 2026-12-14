@@ -19,11 +19,9 @@ Gaoge Agent Runtime is a framework-neutral runtime SDK for durable, tool-using
 agents. It separates the deterministic run state machine from optional agent,
 harness, HTTP, protocol, and persistence capabilities.
 
-This repository is the canonical public source. The current development
-cohort targets **v0.1.0-beta.26** (candidate). The beta.24 tags are immutable,
-but its release gate did not pass; the last completed prerelease is **v0.1.0-beta.23**.
-See [beta.24 upgrade notes](docs/releases/v0.1.0-beta.24.md) and
-[beta.25 notes](docs/releases/v0.1.0-beta.26.md).
+This repository is the canonical public source. The single-module layout is
+unreleased. The existing [beta.27 tag](docs/releases/v0.1.0-beta.27.md) still
+uses separate Go modules.
 
 ## Packages
 
@@ -36,10 +34,12 @@ See [beta.24 upgrade notes](docs/releases/v0.1.0-beta.24.md) and
 | `go/agent-runtime-postgres` | Kernel and run-relation stores | Supported |
 | `go/agent-runtime-sqlite` | Experimental embedded SQLite Kernel / RunRelation Store | experimental; production/device NO-GO |
 | `go/agent-runtime-harness-postgres` | Harness and Context V2 store | Supported |
+| `go/agent-runtime-harness-sqlite` | Embedded Harness and context store | Experimental |
 | `go/agent-runtime-redis` | Durable continuation queue and run feed | Supported |
 | `go/agent-runtime-mcp` | MCP client, registry, and transport adapters | Supported |
 | `go/agent-runtime-otel` | Content-safe OpenTelemetry tracing and metrics adapter | Supported |
 | `go/agent-runtime-a2a` | Explicit A2A v1 plugin, client/server edge, and durable shadow runs | Supported in Beta.2 |
+| `go/agent-runtime-acp` | Agent Client Protocol v1 adapter | Beta |
 | `ts/agent-runtime-client` | Dependency-free TypeScript HTTP v1 client | Supported |
 | `contracts/agent-runtime/v1` | OpenAPI and capability contracts | Supported |
 
@@ -55,14 +55,26 @@ See [the extraction decision](docs/adr/0019-independent-provider-transport.md).
 
 ## Install
 
+For a release containing the single root module, set `VERSION` to the published
+Beta version without the leading `v` and install the matching client archive.
+
 ```bash
-go get github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime@v0.1.0-beta.23
-pnpm add https://github.com/orz-i/Gaoge-Agent-Runtime/releases/download/v0.1.0-beta.23/orz-i-agent-runtime-client-0.1.0-beta.23.tgz
+go get "github.com/orz-i/Gaoge-Agent-Runtime@v${VERSION}"
+pnpm add "https://github.com/orz-i/Gaoge-Agent-Runtime/releases/download/v${VERSION}/orz-i-agent-runtime-client-${VERSION}.tgz"
 ```
 
 Prereleases are distributed through Go module tags and GitHub Release archives.
 The npm registry is reserved for stable releases; Beta publication does not
 require npm credentials.
+
+### Go module convergence
+
+The 13 Beta Go modules now share one root module and one `vX.Y.Z-beta.N` tag.
+To upgrade, replace all `github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime*`
+requirements in `go.mod` with one `github.com/orz-i/Gaoge-Agent-Runtime`
+requirement at the chosen version, then run `go mod tidy`. Keep every Go import
+path as written. The task-agent example and Provider Transport remain separate
+modules. See [the migration steps](docs/breaking-changes.md#go-module-convergence).
 
 ## Quickstart: a tool-using Agent Session
 
@@ -133,7 +145,7 @@ The [TypeScript client guide](ts/agent-runtime-client/README.md),
 
 ### OpenAI / Anthropic Model Providers
 
-The independent `go/agent-runtime-provider` module implements the existing `model.Client` contract
+The optional `go/agent-runtime-provider` package implements the existing `model.Client` contract
 against OpenAI Responses and Anthropic Messages. `provider.NewRouter` selects
 explicitly registered vendors using names such as `openai/gpt-4.1` or
 `anthropic/<model-id>` without changing Kernel or Agent state ownership.
@@ -194,7 +206,7 @@ or worker lifecycle orchestrator. See [quickstart](go/agent-runtime/examples/qui
 
 | Dependency | Tested baseline |
 | --- | --- |
-| Go SDK modules | 1.26.12+ on the 1.26 line, or 1.27.5+ on the 1.27 line |
+| Go SDK module | 1.26.12+ on the 1.26 line, or 1.27.5+ on the 1.27 line |
 | Go contributor workspace | 1.27.5+ (`go.work`, security-patched standard library) |
 | Node.js | 24 LTS or newer |
 | pnpm | 11.22 |

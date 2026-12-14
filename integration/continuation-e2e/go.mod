@@ -7,11 +7,7 @@ toolchain go1.27.5
 require (
 	github.com/go-redis/redis/v8 v8.11.5
 	github.com/google/uuid v1.6.0
-	github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime v0.1.0-beta.27
-	github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-harness v0.1.0-beta.27
-	github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-harness-postgres v0.1.0-beta.27
-	github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-postgres v0.1.0-beta.27
-	github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-redis v0.1.0-beta.27
+	github.com/orz-i/Gaoge-Agent-Runtime v0.1.0-beta.27
 	gorm.io/driver/postgres v1.6.0
 	gorm.io/gorm v1.31.1
 )
@@ -42,23 +38,9 @@ require (
 	github.com/jackc/puddle/v2 v2.2.2 // indirect
 	github.com/jinzhu/inflection v1.0.0 // indirect
 	github.com/jinzhu/now v1.1.5 // indirect
-	github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-a2a v0.1.0-beta.27
-	github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-sqlite v0.1.0-beta.27
 	github.com/santhosh-tekuri/jsonschema/v6 v6.0.3 // indirect
 	golang.org/x/sync v0.25.0 // indirect
 	golang.org/x/text v0.44.0 // indirect
 )
 
-replace github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime => ../../go/agent-runtime
-
-replace github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-harness => ../../go/agent-runtime-harness
-
-replace github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-harness-postgres => ../../go/agent-runtime-harness-postgres
-
-replace github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-postgres => ../../go/agent-runtime-postgres
-
-replace github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-redis => ../../go/agent-runtime-redis
-
-replace github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-a2a => ../../go/agent-runtime-a2a
-
-replace github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-sqlite => ../../go/agent-runtime-sqlite
+replace github.com/orz-i/Gaoge-Agent-Runtime => ../..

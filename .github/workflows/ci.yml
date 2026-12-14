@@ -267,7 +267,9 @@ jobs:
       - name: Run native SQLite Store and profile tests
         env:
           CGO_ENABLED: "0"
-        run: go test -count=1 ./go/agent-runtime-sqlite/... ./go/agent-runtime-harness-sqlite/...
+          GOWORK: "off"
+          GOFLAGS: -mod=readonly
+        run: go test ./go/agent-runtime-sqlite/... ./go/agent-runtime-harness-sqlite/... -count=1
 
   coverage-go:
     name: Go unit and coverage (${{ matrix.shard }})

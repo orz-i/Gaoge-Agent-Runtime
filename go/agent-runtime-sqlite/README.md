@@ -4,13 +4,10 @@ An opt-in local SQLite adapter for the current
 [Gaoge Agent Runtime](../agent-runtime) **six-state** Kernel API.
 
 This experimental desktop adapter implements the native Agent Store and the
-RunRelation Store. The Core and SQLite module versions must match.
-
-The current development cohort is **beta.24** (unreleased); source consumers
-must use matching Core and SQLite modules. The already published beta.23
-tags are immutable. This module remains experimental; its exact release
-and profile restrictions are described in the
-[beta.24 upgrade notes](../../docs/releases/v0.1.0-beta.26.md).
+RunRelation Store. Core and SQLite share the
+[Runtime root module](../../README.md#go-module-convergence). The adapter
+remains experimental. See the [upgrade notes](../../docs/breaking-changes.md)
+for release and profile restrictions.
 No production support is implied by `go.work`.
 
 **Schema v17:** initialize a fresh Profile. `OpenExisting` rejects earlier

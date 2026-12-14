@@ -41,8 +41,9 @@ function requireEnvironment() {
 
 function runSuites(env) {
   for (const [directory, pattern, detached] of (suite === undefined ? Object.values(suites) : [suites[suite]])) {
-    run("go", ["test", "-race", "./...", "-run", pattern, "-count=1", "-v"], path.join(root, directory), false,
-      detached ? { ...env, GOWORK: "off" } : env);
+    const packages = detached ? "./..." : `./${directory}/...`;
+    run("go", ["test", "-race", packages, "-run", pattern, "-count=1", "-v"],
+      detached ? path.join(root, directory) : root, false, detached ? { ...env, GOWORK: "off" } : env);
   }
 }
 

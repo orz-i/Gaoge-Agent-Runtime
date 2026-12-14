@@ -3,7 +3,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { collectImpact, impactContext } from "./ci-impact.mjs";
 import { ownerOf } from "./ci-impact-policy.mjs";
-import { modules } from "./go-workspace-layout.mjs";
+import { runtimeModule, workspaceGroups } from "./go-workspace-layout.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const core = "go/agent-runtime";
@@ -11,15 +11,15 @@ const harness = "go/agent-runtime-harness";
 const stores = [core + "/memory", core + "-sqlite", core + "-postgres"];
 const hostStores = [harness + "-sqlite", harness + "-postgres"];
 const covered = new Set([core, harness, ...stores.slice(1), ...hostStores]);
-const prefix = "github.com/orz-i/Gaoge-Agent-Runtime/";
-const goPath = (module) => "./" + module;
+const prefix = `${runtimeModule}/`;
+const goPath = (group) => "./" + group;
 
 // The Fast profile is deliberately not the Full coverage union. For a scoped
 // change, add its reverse consumers; on conservative Full fallback, add known
-// directly touched optional modules. The fixed native floor is never skipped.
+// directly touched package groups. The fixed native floor is never skipped.
 export function additionalFastModules(plan) {
   const selected = plan.recommendation === "full" ? plan.changes.map(({ path: file }) => ownerOf(file)) : plan.affectedGoModules;
-  return modules.filter((module) => selected.includes(module) && !covered.has(module));
+  return workspaceGroups.filter((group) => selected.includes(group) && !covered.has(group));
 }
 
 // A successful go test with no matching tests, or a skipped real-engine test,
@@ -68,7 +68,7 @@ export function runFast(plan, profile = "all") {
         [harness, "TestFirstPartyLifecycleNamedApprovalInputsAndBudget/approve_returned-cut"],
         [harness, "TestNativeInteractionReceiptCutReplaysOnlyVerifiedOutcome"]], false);
     const additional = additionalFastModules(plan);
-    if (additional.length) go(["test", "-count=1", ...additional.map((module) => goPath(module) + "/...")]);
+    if (additional.length) go(["test", "-count=1", ...additional.map((group) => goPath(group) + "/...")]);
   }
   if (profile !== "core") {
     const effectSuites = ["TestNativeEffectConformance", "TestNativeEffectConformance", "TestRealPostgresNativeEffectConformance"];

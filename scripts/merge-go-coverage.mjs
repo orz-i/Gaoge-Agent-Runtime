@@ -1,7 +1,7 @@
 import { copyFileSync, mkdirSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { coverageProfileName, modules, selectModules, shards, validateLayout } from "./go-workspace-layout.mjs";
+import { coverageProfileName, selectTargets, shards, validateLayout, workspaceGroups } from "./go-workspace-layout.mjs";
 import { writeGoCoverageReport } from "./go-coverage-report.mjs";
 
 export function mergeGoCoverage(source, output, { commit = process.env.GITHUB_SHA ?? null, minimum } = {}) {
@@ -15,7 +15,7 @@ export function mergeGoCoverage(source, output, { commit = process.env.GITHUB_SH
   const profiles = [];
   for (const shard of Object.keys(shards)) {
     const directory = path.join(source, `go-coverage-${shard}`);
-    const selected = selectModules("coverage", [`--shard=${shard}`]).selected;
+    const selected = selectTargets("coverage", [`--shard=${shard}`]).selected;
     const files = readdirSync(directory, { withFileTypes: true });
     const expectedFiles = ["manifest.json", ...selected.map(coverageProfileName)].sort();
     if (files.some((entry) => !entry.isFile()) ||
@@ -25,17 +25,17 @@ export function mergeGoCoverage(source, output, { commit = process.env.GITHUB_SH
     const manifest = JSON.parse(readFileSync(path.join(directory, "manifest.json"), "utf8"));
     if (manifest.schemaVersion !== 1 || manifest.shard !== shard || manifest.commit !== commit ||
         JSON.stringify(manifest.modules) !== JSON.stringify(selected)) {
-      throw new Error(`${shard}: coverage manifest does not match the current commit and complete module set`);
+      throw new Error(`${shard}: coverage manifest does not match the current commit and complete package group set`);
     }
-    for (const module of selected) {
-      const name = coverageProfileName(module);
+    for (const group of selected) {
+      const name = coverageProfileName(group);
       const contents = readFileSync(path.join(directory, name), "utf8");
       if (!/^mode: atomic\r?\n/u.test(contents)) throw new Error(`${name}: expected atomic coverage`);
       profiles.push({ name, contents, source: path.join(directory, name) });
     }
   }
-  if (profiles.length !== modules.length || new Set(profiles.map((profile) => profile.name)).size !== modules.length) {
-    throw new Error("coverage must contain one profile for every workspace module");
+  if (profiles.length !== workspaceGroups.length || new Set(profiles.map((profile) => profile.name)).size !== workspaceGroups.length) {
+    throw new Error("coverage must contain one profile for every workspace package group");
   }
   // Only task-owned report output is replaced; source artifacts remain intact.
   rmSync(output, { recursive: true, force: true });

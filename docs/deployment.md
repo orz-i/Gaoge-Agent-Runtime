@@ -53,8 +53,8 @@ effects against a different target. See the
 ## Containerized hosts
 
 Containerized applications should build the **host executable** in the host
-repository, not wrap this SDK in a generic image. Pin every Agent Runtime Go
-module to the same release cohort, run migrations from a host-controlled
+repository, not wrap this SDK in a generic image. Pin the Agent Runtime root Go
+module to one release, run migrations from a host-controlled
 migration job, and keep old/new workers from processing the same durable work
 unless that mixed-version topology has explicit compatibility evidence.
 

@@ -1,17 +1,22 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { mkdtempSync, writeFileSync, chmodSync, rmSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, writeFileSync, chmodSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
-import { fileURLToPath } from "node:url";
 import { additionalFastModules, missingRequiredPasses } from "./ci-fast.mjs";
 import { fullImpact } from "./ci-impact-policy.mjs";
 
-test("Fast only adds scoped/direct optional modules; Full fallback cannot suppress the fixed native floor", () => {
+test("Fast adds scoped package groups and standalone modules while keeping the native floor", () => {
   assert.deepEqual(additionalFastModules({recommendation:"go",affectedGoModules:["go/agent-runtime","go/agent-runtime-provider","go/agent-runtime-harness-postgres"]}),["go/agent-runtime-provider"]);
   assert.deepEqual(additionalFastModules(fullImpact("risk",[{path:"go/agent-runtime/agent/agent.go"},{path:"go/agent-runtime-acp/adapter.go"}])),["go/agent-runtime-acp"]);
   assert.deepEqual(additionalFastModules(fullImpact("unavailable")),[]);
+  const example = "go/agent-runtime-harness/examples/task-agent";
+  const transport = "go/provider-transport";
+  assert.deepEqual(additionalFastModules(fullImpact("risk", ["go.mod", `${example}/main.go`, `${transport}/request.go`,
+    "integration/otel-e2e/go.mod"].map((path) => ({ path })))), [example, transport]);
+  assert.deepEqual(additionalFastModules({ recommendation: "go", affectedGoModules: ["go/agent-runtime-provider", example] }),
+    ["go/agent-runtime-provider", example]);
 });
 test("real-engine anchors need actual pass events, not empty selection, skips or foreign package names", () => {
   const expected=[["go/agent-runtime-postgres","TestRequired/callback-entry"]];
@@ -23,13 +28,23 @@ test("real-engine anchors need actual pass events, not empty selection, skips or
   assert.deepEqual(missingRequiredPasses([{Action:"pass",Package,Test}],expected),[]);
 });
 
-test("Full integration shards partition the exact original suite commands; default still runs all", (t) => {
+test("Full integration shards partition all four suites with only continuation detached", (t) => {
   const directory = mkdtempSync(path.join(tmpdir(), "ci-integration-plan-"));
   t.after(() => rmSync(directory,{recursive:true,force:true}));
   const go = path.join(directory,"go");
   writeFileSync(go, '#!/usr/bin/env node\nconsole.log(JSON.stringify({cwd:process.cwd(),args:process.argv.slice(2),work:process.env.GOWORK}));\n');
   chmodSync(go,0o700);
-  const script=fileURLToPath(new URL("./run-integration.mjs",import.meta.url));
+  const script = path.join(directory, "scripts", "run-integration.mjs");
+  const detached = path.join(directory, "integration/continuation-e2e");
+  mkdirSync(path.dirname(script));
+  mkdirSync(detached, { recursive: true });
+  copyFileSync(new URL("./run-integration.mjs", import.meta.url), script);
+  if (process.platform === "win32") {
+    copyFileSync(process.execPath, path.join(directory, "go.exe"));
+    for (const cwd of [directory, detached]) {
+      writeFileSync(path.join(cwd, "test"), `process.argv.splice(2, 0, 'test'); require(${JSON.stringify(go)});`);
+    }
+  }
   const env={...process.env,PATH:directory+path.delimiter+process.env.PATH,TEST_POSTGRES_DSN:"fixture",TEST_REDIS_ADDR:"fixture",GOWORK:"auto"};
   const run=(...args)=>spawnSync(process.execPath,[script,"--external-services",...args],{env,encoding:"utf8"});
   const parse=(result)=>{assert.equal(result.status,0,result.stderr);return result.stdout.trim().split("\n").map(JSON.parse);};
@@ -37,7 +52,9 @@ test("Full integration shards partition the exact original suite commands; defau
   assert.equal(full.length,4);
   const shards=["kernel","harness","redis","continuation"].flatMap(suite=>parse(run("--suite="+suite)));
   assert.deepEqual(shards,full);
-  assert.deepEqual(full.map(row=>row.args),["^TestRealPostgres","^TestRealPostgres","^TestRealRedis","^(TestRealPostgres|TestPR151)"].map(pattern=>["test","-race","./...","-run",pattern,"-count=1","-v"]));
-  assert.equal(full.at(-1).work,"off");
+  const patterns = ["./go/agent-runtime-postgres/...", "./go/agent-runtime-harness-postgres/...", "./go/agent-runtime-redis/...", "./..."];
+  assert.deepEqual(full.map(row=>row.args),["^TestRealPostgres","^TestRealPostgres","^TestRealRedis","^(TestRealPostgres|TestPR151)"].map((pattern,index)=>["test","-race",patterns[index],"-run",pattern,"-count=1","-v"]));
+  assert.deepEqual(full.map(row => row.cwd), [directory, directory, directory, detached]);
+  assert.deepEqual(full.map(row => row.work), ["auto", "auto", "auto", "off"]);
   for(const args of [["--suite=unknown"],["--suite=kernel","--suite=harness"],["--unknown"]]) assert.notEqual(run(...args).status,0);
 });

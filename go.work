@@ -1,31 +1,7 @@
 go 1.27.5
 
 use (
-	./go/agent-runtime
-	./go/agent-runtime-a2a
-	./go/agent-runtime-acp
-	./go/agent-runtime-harness
-	./go/agent-runtime-harness-postgres
-	./go/agent-runtime-harness-sqlite
+	.
 	./go/agent-runtime-harness/examples/task-agent
-	./go/agent-runtime-http
-	./go/agent-runtime-mcp
-	./go/agent-runtime-otel
-	./go/agent-runtime-postgres
-	./go/agent-runtime-provider
-	./go/agent-runtime-redis
-	./go/agent-runtime-sqlite
 	./go/provider-transport
 )
-
-replace github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime v0.1.0-beta.27 => ./go/agent-runtime
-
-replace github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-harness-postgres v0.1.0-beta.27 => ./go/agent-runtime-harness-postgres
-
-replace github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-harness v0.1.0-beta.27 => ./go/agent-runtime-harness
-
-replace github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-provider v0.1.0-beta.27 => ./go/agent-runtime-provider
-
-replace github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-postgres v0.1.0-beta.27 => ./go/agent-runtime-postgres
-
-replace github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-sqlite v0.1.0-beta.27 => ./go/agent-runtime-sqlite

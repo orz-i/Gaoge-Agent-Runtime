@@ -79,7 +79,7 @@ test("CRLF profiles and mode-only zero-statement profiles retain existing empty 
 test("workspace gate instruments all local packages and preserves its 70 percent contract", () => {
   const workspace = readFileSync(new URL("./go-workspace.mjs", import.meta.url), "utf8");
   const report = readFileSync(new URL("./go-coverage-report.mjs", import.meta.url), "utf8");
-  assert.match(workspace, /"-coverpkg=\.\/\.\.\."/);
+  assert.ok(workspace.includes('"test", pattern, "-count=1", "-covermode=atomic", `-coverpkg=${pattern}`'));
   assert.match(report, /GO_COVERAGE_MIN \?\? "70"/);
   assert.match(report, /if \(percent < minimum\)/);
   assert.match(report, /summarizeGoCoverage\(profiles\)/);
