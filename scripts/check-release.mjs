@@ -1,18 +1,16 @@
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { run } from "./release-command.mjs";
 import { runPublishedGoCommand } from "./published-go-command.mjs";
+import { packageGroups, runtimeModule } from "./go-workspace-layout.mjs";
+import { checkConsumerPackages, consumerGoMod } from "./go-consumer-policy.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const version = readFileSync(path.join(root, "VERSION"), "utf8").trim();
 const temporary = mkdtempSync(path.join(tmpdir(), "gaoge-agent-runtime-release-"));
-// The accepted Beta boundary is the single authoritative Go release cohort.
-// A tagged release must also pass --published, which removes ALL local Go
-// replacements and actually resolves the immutable versioned module graph.
-const boundary = JSON.parse(readFileSync(path.join(root, "agent-runtime-boundary.json"), "utf8"));
-const modules = boundary.goModules.map((name) => name.split("/").at(-1));
+const consumerNames = packageGroups.map((group) => path.basename(group));
 const argument = process.argv[2];
 const published = argument === "--published";
 const packDirectory = argument?.startsWith("--pack-ts=") && argument.slice("--pack-ts=".length);
@@ -26,11 +24,21 @@ try {
     checkTypeScriptConsumer(path.resolve(root, packDirectory));
     console.log(`Agent Runtime ${version} packed TypeScript consumer gate passed`);
   } else {
-    for (const name of modules) await checkGoConsumer(name);
+    const boundary = JSON.parse(readFileSync(path.join(root, "agent-runtime-boundary.json"), "utf8"));
+    if (boundary.goModules.length !== 1 || boundary.goModules[0] !== runtimeModule) {
+      throw new Error("expected the single Runtime root module in the release boundary");
+    }
+    const fixtureNames = readdirSync(path.join(consumers, "go"))
+      .filter((file) => file.endsWith("_test.go") && file !== "provider-transport_test.go")
+      .map((file) => file.slice(0, -"_test.go".length)).sort();
+    if (JSON.stringify(fixtureNames) !== JSON.stringify([...consumerNames].sort())) {
+      throw new Error("the isolated Go consumer fixture set changed");
+    }
+    for (const name of consumerNames) await checkGoConsumer(name);
     if (!published) checkTypeScriptConsumer(temporary);
     console.log(published
       ? `Agent Runtime ${version} published Go consumer gate passed (no replaces)`
-      : `Agent Runtime ${version} clean-consumer local-cohort gate passed`);
+      : `Agent Runtime ${version} local Go and packed TypeScript consumers passed`);
   }
 } finally {
   rmSync(temporary, { recursive: true, force: true });
@@ -40,23 +48,20 @@ async function checkGoConsumer(name) {
   const consumer = path.join(temporary, name);
   mkdirSync(consumer);
   const runGo = published ? runPublishedGoCommand : run;
-  const replacements = published ? "" : modules
-    .map((moduleName) => `replace github.com/orz-i/Gaoge-Agent-Runtime/go/${moduleName} => ${JSON.stringify(path.join(root, "go", moduleName).replaceAll("\\", "/"))}`)
-    .join("\n");
-  writeFileSync(path.join(consumer, "go.mod"), `module example.com/${name}-consumer\n\ngo 1.26\n\nrequire github.com/orz-i/Gaoge-Agent-Runtime/go/${name} v${version}\n\n${replacements}\n`);
+  const env = { ...process.env, GOWORK: "off", GOFLAGS: "" };
+  writeFileSync(path.join(consumer, "go.mod"), consumerGoMod(name, version, published ? null : root));
   writeFileSync(path.join(consumer, "runtime_test.go"), readFileSync(path.join(consumers, "go", `${name}_test.go`)));
-  await runGo("go", ["mod", "tidy"], consumer, { ...process.env, GOWORK: "off" });
-  await runGo("go", ["test", "./..."], consumer, { ...process.env, GOWORK: "off" });
-  const dependencies = await runGo("go", ["list", "-deps", "-test", "./..."], consumer, { ...process.env, GOWORK: "off" }, true);
-  if (dependencies.includes("github.com/orz-i/Gaoge/backend")) {
-    throw new Error(`${name} external consumer unexpectedly depends on the Gaoge host`);
+  await runGo("go", ["mod", "tidy"], consumer, env);
+  // Tidy can discover older submodules when a published root is incomplete.
+  const mod = JSON.parse(await runGo("go", ["mod", "edit", "-json"], consumer, env, true));
+  const sdk = mod.Require.filter(({ Path }) => Path === runtimeModule || Path.startsWith(`${runtimeModule}/`));
+  if (sdk.length !== 1 || sdk[0].Path !== runtimeModule || sdk[0].Version !== `v${version}` ||
+      (mod.Replace?.length ?? 0) !== (published ? 0 : 1)) {
+    throw new Error(`${name} consumer did not resolve the single ${runtimeModule}@v${version} release`);
   }
-  if (name === "agent-runtime-harness-postgres") {
-    const depSqlite = dependencies.split(/\r?\n/u).filter((pkg) => /sqlite/iu.test(pkg));
-    if (depSqlite.length) throw new Error(`${name} consumer compiled sqlite packages: ${depSqlite.join(", ")}`);
-    const modText = readFileSync(path.join(root, "go", name, "go.mod"), "utf8");
-    if (/sqlite/iu.test(modText)) throw new Error(`${name}/go.mod must not require sqlite`);
-  }
+  await runGo("go", ["test", "./..."], consumer, env);
+  const dependencies = await runGo("go", ["list", "-deps", "-test", "./..."], consumer, env, true);
+  checkConsumerPackages(name, dependencies);
 }
 
 function checkTypeScriptConsumer(archiveDirectory) {

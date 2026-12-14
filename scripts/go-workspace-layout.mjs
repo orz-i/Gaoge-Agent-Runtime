@@ -1,8 +1,15 @@
-export const modules = [
+import { taskAgentModule } from "./go-task-agent-shards.mjs";
+
+export const runtimeModule = "github.com/orz-i/Gaoge-Agent-Runtime";
+export const modules = [".", taskAgentModule, "go/provider-transport"];
+export const detachedModules = ["integration/continuation-e2e", "integration/otel-e2e"];
+export const allGoModules = [...modules, ...detachedModules];
+
+// Keep one coverage profile and one isolated consumer per root package group.
+export const packageGroups = [
   "go/agent-runtime",
   "go/agent-runtime-provider",
   "go/agent-runtime-harness",
-  "go/agent-runtime-harness/examples/task-agent",
   "go/agent-runtime-harness-postgres",
   "go/agent-runtime-harness-sqlite",
   "go/agent-runtime-mcp",
@@ -13,30 +20,24 @@ export const modules = [
   "go/agent-runtime-sqlite",
   "go/agent-runtime-redis",
   "go/agent-runtime-http",
-  // Independent module: validated, but not part of the Runtime tag cohort.
-  "go/provider-transport",
 ];
 
-// Detached source consumers intentionally use GOWORK=off and permanent
-// local replaces. They share static dependency validation, not coverage
-// shards or the published Runtime cohort.
-export const detachedModules = ["integration/continuation-e2e", "integration/otel-e2e"];
-export const allGoModules = [...modules, ...detachedModules];
+export const workspaceGroups = [...packageGroups, ...modules.slice(1)];
 
-// Coverage and ordinary test shards retain complete module assignments.
+// The same six CI shards cover distinct package groups. The root package glob
+// is narrowed to each group, avoiding redundant all-package builds and keeping
+// coverage ownership non-overlapping.
 export const shards = {
   core: ["go/agent-runtime", "go/agent-runtime-postgres"],
   sqlite: ["go/agent-runtime-sqlite"],
   "harness-sqlite": ["go/agent-runtime-harness-sqlite"],
-  "task-agent": ["go/agent-runtime-harness/examples/task-agent"],
+  "task-agent": [taskAgentModule],
   harness: ["go/agent-runtime-harness", "go/agent-runtime-harness-postgres"],
   adapters: ["go/agent-runtime-provider", "go/agent-runtime-mcp", "go/agent-runtime-otel",
     "go/agent-runtime-a2a", "go/agent-runtime-acp", "go/agent-runtime-redis",
     "go/agent-runtime-http", "go/provider-transport"],
 };
 
-// Only task-agent race jobs partition tests; every other module keeps its
-// original assignment and complete test command.
 export const raceShards = Object.fromEntries(Object.entries(shards).flatMap(([name, selected]) =>
   name === "task-agent"
     ? ["command", "oracle", "navigation", "treatment"].map((suffix) => [`task-agent-${suffix}`, [...selected]])
@@ -46,23 +47,27 @@ export const focusedRaceShards = Object.fromEntries(Object.entries(shards).map((
 
 export function validateLayout(groups = shards) {
   const selected = Object.values(groups).flat();
-  if (new Set(selected).size !== modules.length || selected.length !== modules.length ||
-      modules.some((module) => !selected.includes(module)) ||
+  if (new Set(selected).size !== workspaceGroups.length || selected.length !== workspaceGroups.length ||
+      workspaceGroups.some((group) => !selected.includes(group)) ||
       Object.values(groups).some((group) => !Array.isArray(group) || !group.length)) {
-    throw new Error("Go shards must partition every workspace module exactly once");
+    throw new Error("Go shards must partition every workspace package group exactly once");
   }
 }
 
-export function selectModules(mode, args) {
+export function selectTargets(mode, args) {
   validateLayout();
-  if (!args.length) return { selected: mode === "tidy-check" ? allGoModules : modules, shard: null };
+  if (!args.length) {
+    if (mode === "tidy-check") return { selected: allGoModules, shard: null };
+    if (mode === "fmt-check") return { selected: ["go"], shard: null };
+    return { selected: workspaceGroups, shard: null };
+  }
   const groups = mode === "race" ? { ...raceShards, ...focusedRaceShards } : shards;
   const match = args.length === 1 && /^--shard=([a-z-]+)$/u.exec(args[0]);
   const shard = match?.[1];
   if (!["test", "race", "coverage"].includes(mode) || !Object.hasOwn(groups, shard ?? "")) {
     throw new Error("only test/race/coverage accept one known --shard value");
   }
-  return { selected: modules.filter((module) => groups[shard].includes(module)), shard };
+  return { selected: groups[shard], shard };
 }
 
-export const coverageProfileName = (module) => `${module.split("/").at(-1)}.out`;
+export const coverageProfileName = (group) => `${group.split("/").at(-1)}.out`;

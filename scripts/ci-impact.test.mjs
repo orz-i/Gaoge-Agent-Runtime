@@ -5,13 +5,16 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { allGoModules, analyzeImpact, dependencyGraph, impactSummary, reverseClosure } from "./ci-impact-policy.mjs";
+import { analyzeImpact, dependencyGraph, impactSummary, reverseClosure } from "./ci-impact-policy.mjs";
 import { collectImpact, impactContext, parseChangedFiles } from "./ci-impact.mjs";
-import { focusedRaceShards, raceShards, shards } from "./go-workspace-layout.mjs";
+import { allGoModules, detachedModules, focusedRaceShards, raceShards, runtimeModule, shards, workspaceGroups } from "./go-workspace-layout.mjs";
 import { raceMatrix } from "./ci-race-matrix.mjs";
 
 const readModule = (module) => readFileSync(new URL(`../${module}/go.mod`, import.meta.url), "utf8");
-const graph = dependencyGraph(readModule);
+const sourceLines = execFileSync("git", ["grep", "-z", "-F", "-e", "package ", "-e", `${runtimeModule}/`,
+  "--", "go/**/*.go", "integration/**/*.go"], { cwd: new URL("../", import.meta.url), encoding: "utf8" })
+  .trimEnd().split("\n").map((row) => row.split("\0"));
+const graph = dependencyGraph(readModule, sourceLines);
 const context = { event: "pull_request" };
 const change = (file, status = "M") => ({ path: file, status });
 const plan = (files) => analyzeImpact(files.map((file) => typeof file === "string" ? change(file) : file), [graph], context);
@@ -32,19 +35,23 @@ test("documentation/TypeScript/Transport suggestions never change actual full ex
     assert.equal(result.recommendation, recommendation);
     assert.equal(result.mode, "shadow");
     assert.equal(result.execution, "full");
-    assert.equal(result.coveragePolicy, "complete-15-module-union-required");
+    assert.equal(result.coveragePolicy, "complete-15-package-group-union-required");
     assert.ok(!Object.hasOwn(result, "skip") && !Object.hasOwn(result, "runJobs"));
     assert.ok(result.checks.includes("security") && result.checks.includes("codeql"));
   }
   assert.deepEqual(plan(["go/provider-transport/request.go"]).affectedGoModules, ["go/provider-transport"]);
 });
 
-test("the longest module owner wins and reverse dependencies include nested examples and detached E2E", () => {
+test("the longest package group wins and reverse dependencies include nested examples and detached E2E", () => {
+  assert.equal(Object.keys(graph).length, 17);
+  assert.deepEqual(graph["go/agent-runtime-harness"], ["go/agent-runtime"]);
+  assert.deepEqual(graph["go/provider-transport"], []);
   const nested = plan(["go/agent-runtime-harness/examples/task-agent/main.go"]);
   assert.deepEqual(nested.directGoModules, ["go/agent-runtime-harness/examples/task-agent"]);
   assert.deepEqual(nested.affectedGoModules, nested.directGoModules);
   const provider = plan(["go/agent-runtime-provider/openai/client.go"]);
   assert.deepEqual(provider.affectedGoModules, ["go/agent-runtime-provider", "go/agent-runtime-harness/examples/task-agent"]);
+  assert.deepEqual(provider.affectedShards, ["task-agent", "adapters"]);
   const harness = plan(["go/agent-runtime-harness/turn.go"]);
   for (const module of ["go/agent-runtime-harness", "go/agent-runtime-harness/examples/task-agent", "go/agent-runtime-harness-postgres", "go/agent-runtime-http"]) {
     assert.ok(harness.affectedGoModules.includes(module), module);
@@ -66,8 +73,13 @@ test("old and new graph edges are unioned; missing/unknown graph data cannot bec
   assert.equal(analyzeImpact([change("docs/readme.md")], [], context).recommendation, "full");
   assert.throws(() => reverseClosure(["go/unknown"], [graph]));
   assert.throws(() => reverseClosure([], [{ ...graph, "go/provider-transport": ["go/unknown"] }]));
-  assert.throws(() => dependencyGraph((module) => module === "go/provider-transport" ? "module unknown\n" : readModule(module)), /identity/u);
-  assert.throws(() => dependencyGraph((module) => readModule(module) + "\nrequire github.com/orz-i/Gaoge-Agent-Runtime/go/unknown v1.0.0\n"), /unknown internal/u);
+  for (const target of allGoModules) {
+    assert.throws(() => dependencyGraph((module) => module === target ? "module unknown\n" : readModule(module), sourceLines), /identity/u);
+  }
+  assert.throws(() => dependencyGraph((module) => readModule(module) + `\nrequire ${runtimeModule}/go/unknown v1.0.0\n`, sourceLines), /unknown internal/u);
+  assert.throws(() => dependencyGraph(readModule, []), /incomplete/u);
+  assert.throws(() => dependencyGraph(readModule, [["go/agent-runtime/a.go", `import \`${runtimeModule}/go/unknown\``]]), /unknown internal/u);
+  assert.throws(() => dependencyGraph(readModule, [["go/unknown/a.go", "package unknown"]]), /unknown Go source/u);
 });
 
 test("Core/persistence, CI/tooling, shared contracts, and dependency/release changes recommend full", () => {
@@ -80,7 +92,8 @@ test("Core/persistence, CI/tooling, shared contracts, and dependency/release cha
     "contracts/agent-runtime/v1/openapi.yaml", "contracts/consumers/go/agent-runtime_test.go",
     "docs/a2a.md", "docs/audits/fixtures/example/README.md", "docs/releases/v0.1.0-beta.24.md",
     "VERSION", "CHANGELOG.md", "agent-runtime-boundary.json", "go/provider-transport/VERSION",
-    "go/agent-runtime-provider/go.mod", "go/provider-transport/go.sum", "ts/agent-runtime-client/package.json",
+    "go.mod", "go.sum", "go/agent-runtime-provider/go.mod", "go/provider-transport/go.sum", "ts/agent-runtime-client/package.json",
+    "go/agent-runtime-harness/examples/task-agent/go.mod", "integration/otel-e2e/go.sum",
   ]) {
     const result = plan([file]);
     assert.equal(result.recommendation, "full", file);
@@ -117,7 +130,7 @@ test("NUL-delimited diffs are complete beyond API path limits and reject renames
   for (const text of ["M\0docs/a.md", "M\0", "R100\0old.md\0new.md\0", "M\0../outside.md\0"]) assert.throws(() => parseChangedFiles(text));
 });
 
-function collectorFixture({ diff = "M\0docs/notes.md\0", bases = `${sha("d")}\n`, brokenGraph = false } = {}) {
+function collectorFixture({ diff = "M\0docs/notes.md\0", bases = `${sha("d")}\n`, brokenGraph = false, truncatedSources = false } = {}) {
   const calls = [];
   const runGit = (args) => {
     calls.push(args);
@@ -126,7 +139,12 @@ function collectorFixture({ diff = "M\0docs/notes.md\0", bases = `${sha("d")}\n`
     if (args[0] === "diff") return diff;
     if (args[0] === "cat-file") {
       if (brokenGraph) throw new Error("private untrusted stderr must not enter the plan");
-      return readModule(args[2].split(":")[1].replace(/\/go\.mod$/u, ""));
+      return readModule(path.posix.dirname(args[2].split(":")[1]));
+    }
+    if (args[0] === "grep") {
+      const ref = args[args.indexOf("--") - 1];
+      if (truncatedSources) return `${ref}:go/agent-runtime/a.go\0package sample`;
+      return sourceLines.map(([file, line]) => `${ref}:${file}\0${line}\n`).join("");
     }
     throw new Error("unexpected Git call");
   };
@@ -149,7 +167,7 @@ test("only scoped PRs outside the task-agent dependency closure use the focused 
     "scripts/go-task-agent-shards.mjs", ".github/workflows/ci.yml", "unknown/file"]) {
     assert.deepEqual(matrix({ diff: `M\0docs/notes.md\0D\0${name}\0` }), full, name);
   }
-  for (const fallback of [{ diff: "" }, { bases: "" }, { diff: "M\0truncated" }, { brokenGraph: true }]) {
+  for (const fallback of [{ diff: "" }, { bases: "" }, { diff: "M\0truncated" }, { brokenGraph: true }, { truncatedSources: true }]) {
     assert.deepEqual(matrix(fallback), full);
   }
   for (const event of ["push", "workflow_dispatch", "pull_request", undefined]) {
@@ -167,6 +185,10 @@ test("collector uses exact SHAs, all merge/base/head/checkout graphs, and non-re
   for (const flag of ["--no-renames", "--no-ext-diff", "--no-textconv", "-z"]) assert.ok(diff.includes(flag));
   assert.equal(diff.at(-1), "--");
   assert.equal(fixture.calls.filter((args) => args[0] === "cat-file").length, allGoModules.length * 4);
+  for (const ref of result.context.graphRefs) {
+    assert.ok(fixture.calls.some((args) => args[0] === "cat-file" && args[2] === `${ref}:go.mod`));
+    assert.ok(fixture.calls.some((args) => args[0] === "grep" && args.includes(ref) && args.includes("--no-textconv")));
+  }
 });
 
 test("missing/ambiguous Git data, invalid SHA context and graph errors fail closed without exposing raw errors", () => {
@@ -195,29 +217,36 @@ test("event loading keeps only commit context and offers no skip/apply flag", ()
 
 test("real Git rename/deletion analysis includes both old and new owners", (t) => {
   const directory = temporary(t);
-  const git = (...args) => execFileSync("git", ["-c", "user.name=CI Fixture", "-c", "user.email=ci@example.invalid",
-    "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgSign=false", ...args],
-    { cwd: directory, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+  const git = (...args) => execFileSync("git", args, { cwd: directory, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
   git("init", "-q");
   for (const module of allGoModules) {
     mkdirSync(path.join(directory, module), { recursive: true });
     writeFileSync(path.join(directory, module, "go.mod"), readModule(module));
   }
+  for (const group of [...workspaceGroups, ...detachedModules]) {
+    mkdirSync(path.join(directory, group), { recursive: true });
+    writeFileSync(path.join(directory, group, "stub.go"), "package fixture\n");
+  }
+  const taskTest = path.join(directory, "go/agent-runtime-harness/examples/task-agent/example_test.go");
+  writeFileSync(taskTest, `package fixture\nimport _ "${runtimeModule}/go/agent-runtime-provider/openai"\n`);
   mkdirSync(path.join(directory, "docs"));
   writeFileSync(path.join(directory, "docs/old.md"), "document\n");
   writeFileSync(path.join(directory, "go/agent-runtime-provider/deleted_test.go"), "fixture\n");
-  git("add", "."); git("commit", "-qm", "base");
-  const base = git("rev-parse", "HEAD");
+  git("add", ".");
+  const base = git("write-tree").trim();
   mkdirSync(path.join(directory, "ts/agent-runtime-client"), { recursive: true });
   renameSync(path.join(directory, "docs/old.md"), path.join(directory, "ts/agent-runtime-client/README.md"));
   rmSync(path.join(directory, "go/agent-runtime-provider/deleted_test.go"));
-  git("add", "-A"); git("commit", "-qm", "rename and delete");
-  const head = git("rev-parse", "HEAD");
-  const result = collectImpact({ event: "pull_request", base, head, checkout: head }, { cwd: directory });
+  git("add", "-A");
+  const head = git("write-tree").trim();
+  // The two fixture trees provide real diffs, manifests and Go source blobs.
+  const runGit = (args) => args[0] === "rev-parse" ? head : args[0] === "merge-base" ? base : git(...args);
+  const result = collectImpact({ event: "pull_request", base, head, checkout: head }, { runGit });
   assert.equal(result.recommendation, "mixed");
   assert.ok(result.changes.some((entry) => entry.path === "docs/old.md" && entry.status === "D"));
   assert.ok(result.changes.some((entry) => entry.path === "ts/agent-runtime-client/README.md" && entry.status === "A"));
   assert.ok(result.affectedGoModules.includes("go/agent-runtime-harness/examples/task-agent"));
+  assert.ok(!result.affectedGoModules.includes("go/agent-runtime-harness"));
 });
 
 test("CLI persists an explicit full fallback on missing context, without reading secrets or enabling skips", (t) => {

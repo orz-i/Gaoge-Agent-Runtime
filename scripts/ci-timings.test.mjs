@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { modules } from "./go-workspace-layout.mjs";
+import { modules, workspaceGroups } from "./go-workspace-layout.mjs";
 import { measureCI, timingSummary } from "./ci-timings.mjs";
 import { runCITargets } from "./run-ci-targets.mjs";
 
@@ -106,7 +106,7 @@ test("summary CLI writes the GitHub step summary without creating a fake timing 
   assert.equal(existsSync(path.join(directory, "test-job.jsonl")), false);
 });
 
-test("workspace timing preserves every module and test/race flag, and records module failures before stopping", (t) => {
+test("workspace timing preserves each package group and test/race flag, and records failures before stopping", (t) => {
   for (const mode of ["test", "race"]) {
     for (const fail of [false, true]) {
       const { directory, env, records } = fixture(t);
@@ -119,7 +119,7 @@ test("workspace timing preserves every module and test/race flag, and records mo
 const fs = require('node:fs');
 const path = require('node:path');
 fs.appendFileSync(process.env.CALLS, process.cwd() + '|' + process.argv.slice(2).join(' ') + '\\n');
-if (process.env.FAIL_MODULE === '1' && path.basename(process.cwd()) === 'agent-runtime-provider') process.exit(9);
+if (process.env.FAIL_MODULE === '1' && process.argv.includes('./go/agent-runtime-provider/...')) process.exit(9);
 `, { mode: 0o755 });
       if (process.platform === "win32") copyFileSync(process.execPath, path.join(bin, "go.exe"));
       for (const module of modules) {
@@ -133,16 +133,18 @@ if (process.env.FAIL_MODULE === '1' && path.basename(process.cwd()) === 'agent-r
       });
       assert.equal(result.status, fail ? 1 : 0, result.stderr);
       const rows = records();
-      assert.equal(rows.length, fail ? 2 : modules.length);
+      assert.deepEqual(rows.map((row) => row.name), fail ? workspaceGroups.slice(0, 2) : workspaceGroups);
       assert.ok(rows.every((row) => row.kind === "go-module" && row.mode === mode));
       assert.equal(rows.at(-1).exitCode, fail ? 9 : 0);
       if (!fail) {
         assert.ok(rows.some((row) => row.name === "go/agent-runtime-harness/examples/task-agent"));
         assert.equal(rows.at(-1).name, "go/provider-transport");
       }
-      for (const line of readFileSync(calls, "utf8").trim().split("\n")) {
+      for (const [index, line] of readFileSync(calls, "utf8").trim().split("\n").entries()) {
         const [cwd, args] = line.split("|");
-        const base = mode === "race" ? "test -race ./... -count=1" : "test ./... -count=1";
+        const group = workspaceGroups[index];
+        const pattern = modules.includes(group) ? "./..." : `./${group}/...`;
+        const base = `test ${mode === "race" ? "-race " : ""}${pattern} -count=1`;
         assert.equal(args, base + (path.basename(cwd) === "task-agent" ? " -json" : ""));
       }
     }
@@ -159,5 +161,5 @@ test("CI target lists retain all checks and every measured job publishes even af
   const action = read(".github/actions/upload-ci-timings/action.yml");
   assert.match(action, /retention-days: 7/u);
   assert.match(action, /github\.run_attempt/u);
-  assert.match(read("scripts/go-workspace.mjs"), /measureCI\(\{ kind: "go-module", name: modulePath, mode \}/u);
+  assert.match(read("scripts/go-workspace.mjs"), /measureCI\(\{ kind: "go-module", name: target, mode \}/u);
 });

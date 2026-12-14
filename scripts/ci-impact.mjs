@@ -3,6 +3,7 @@ import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { analyzeImpact, dependencyGraph, fullImpact, impactSummary, validChangedPath } from "./ci-impact-policy.mjs";
+import { runtimeModule } from "./go-workspace-layout.mjs";
 
 const validSha = (value) => typeof value === "string" && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u.test(value);
 
@@ -26,6 +27,20 @@ function git(args, cwd) {
     stdio: ["ignore", "pipe", "pipe"] });
 }
 
+function graphAt(ref, runGit) {
+  // Read the tree directly, without a checkout or running PR code. Keep the
+  // filename with each match so nested modules get their own package edges.
+  const matches = runGit(["grep", "--no-color", "--no-textconv", "-z", "-F", "-e", "package ", "-e", `${runtimeModule}/`,
+    ref, "--", "go/**/*.go", "integration/**/*.go"]);
+  if (!matches.endsWith("\n")) throw new Error("incomplete Go source matches");
+  const lines = matches.slice(0, -1).split("\n").map((row) => {
+    const [name, line, extra] = row.split("\0");
+    if (!name.startsWith(`${ref}:`) || !line || extra !== undefined) throw new Error("invalid Git source match");
+    return [name.slice(ref.length + 1), line];
+  });
+  return dependencyGraph((module) => runGit(["cat-file", "blob", `${ref}:${path.posix.join(module, "go.mod")}`]), lines);
+}
+
 export function collectImpact({ event, base, head, checkout }, { cwd = process.cwd(), runGit = (args) => git(args, cwd) } = {}) {
   const context = { event, base: validSha(base) ? base : null, head: validSha(head) ? head : null,
     checkout: validSha(checkout) ? checkout : null };
@@ -42,7 +57,7 @@ export function collectImpact({ event, base, head, checkout }, { cwd = process.c
     context.mergeBase = bases[0];
     changes = parseChangedFiles(runGit(["diff", "--name-status", "--no-renames", "--no-ext-diff", "--no-textconv", "-z", bases[0], head, "--"]));
     const refs = [...new Set([bases[0], base, head, checkout])];
-    const graphs = refs.map((ref) => dependencyGraph((module) => runGit(["cat-file", "blob", `${ref}:${module}/go.mod`])));
+    const graphs = refs.map((ref) => graphAt(ref, runGit));
     context.graphRefs = refs;
     return analyzeImpact(changes, graphs, context);
   } catch {

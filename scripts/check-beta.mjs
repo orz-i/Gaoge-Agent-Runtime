@@ -7,21 +7,7 @@ const self = path.resolve(fileURLToPath(import.meta.url));
 const version = read("VERSION").trim();
 const boundary = JSON.parse(read("agent-runtime-boundary.json"));
 const packageJSON = JSON.parse(read("ts/agent-runtime-client/package.json"));
-const expectedModules = [
-  "github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime",
-  "github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-provider",
-  "github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-harness",
-  "github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-harness-postgres",
-  "github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-harness-sqlite",
-  "github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-mcp",
-  "github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-otel",
-  "github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-a2a",
-  "github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-acp",
-  "github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-postgres",
-  "github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-sqlite",
-  "github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-redis",
-  "github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-http",
-];
+const expectedModules = ["github.com/orz-i/Gaoge-Agent-Runtime"];
 const violations = [];
 const historicalPlanPath = (relative) =>
   relative === "CHANGELOG.md" || relative.startsWith("docs/releases/");
@@ -47,24 +33,13 @@ if (boundary.openAPI !== "contracts/agent-runtime/v1/openapi.yaml") {
   violations.push("boundary OpenAPI path is not repository-relative");
 }
 
-for (const modulePath of expectedModules) {
-  const relative = modulePath.replace("github.com/orz-i/Gaoge-Agent-Runtime/", "");
-  const moduleFile = path.join(relative, "go.mod");
-  if (!existsSync(path.join(root, moduleFile))) {
-    violations.push(`missing ${moduleFile}`);
-    continue;
-  }
-  const contents = read(moduleFile);
-  const declaration = contents.match(/^module\s+(\S+)/mu)?.[1];
-  if (declaration !== modulePath) violations.push(`${moduleFile} declares ${declaration ?? "nothing"}`);
-  // A standalone public module must never depend on a mixed old Core release
-  // or carry a local filesystem replacement. A source consumer validates the
-  // pending cohort, and the release workflow validates published tag contents.
-  if (/^replace(?:\s|\()/mu.test(contents)) violations.push(`${moduleFile} contains release-unsafe replace`);
-  for (const [, dependency, requiredVersion] of contents.matchAll(/^\s*(github\.com\/orz-i\/Gaoge-Agent-Runtime\/go\/[a-z-]+)\s+(v[^\s]+)/gmu)) {
-    if (!expectedModules.includes(dependency)) violations.push(`${moduleFile} requires unknown cohort member ${dependency}`);
-    if (requiredVersion !== `v${version}`) violations.push(`${moduleFile} requires ${dependency}@${requiredVersion} (expected v${version})`);
-  }
+const rootGoMod = existsSync(path.join(root, "go.mod")) ? read("go.mod") : "";
+if (rootGoMod.match(/^module\s+(\S+)/mu)?.[1] !== expectedModules[0]) {
+  violations.push("root go.mod does not declare the canonical Runtime module");
+}
+if (/^\s*replace(?:\s|\()/mu.test(rootGoMod)) violations.push("root go.mod contains a release-unsafe replace");
+if (rootGoMod.includes(`${expectedModules[0]}/go/`)) {
+  violations.push("root go.mod must not depend on nested Go modules");
 }
 
 if (packageJSON.name !== boundary.typescriptPackage || packageJSON.version !== version) {
@@ -97,6 +72,9 @@ for (const required of [
 for (const file of walk(root)) {
   const relative = path.relative(root, file).replaceAll("\\", "/");
   if (path.resolve(file) === self) continue;
+  if (/^go\/agent-runtime[^/]*\/go\.(?:mod|sum)$/u.test(relative)) {
+    violations.push(`retired nested module file returned: ${relative}`);
+  }
   const source = readFileSync(file, "utf8");
   if (source.includes("github.com/orz-i/Gaoge/sdk/go/")) violations.push(`${relative} contains retired Go module identity`);
   if (source.includes("@gaoge/agent-runtime-client")) violations.push(`${relative} contains retired TypeScript package identity`);

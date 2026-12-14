@@ -10,9 +10,16 @@ test("Beta releases never publish to the npm registry or request publication cre
   assert.doesNotMatch(workflow, /NPM_TOKEN|NODE_AUTH_TOKEN|registry-url|id-token\s*:\s*write/u);
 });
 
-test("Beta releases retain immutable tags, reviewed notes, and a TypeScript archive", () => {
+test("Beta releases verify the single immutable root tag, reviewed notes, and a TypeScript archive", () => {
   assert.match(workflow, /workflow_dispatch:/u);
   assert.doesNotMatch(workflow, /push:\s*tags:/u);
+  assert.ok(workflow.includes('test "$RELEASE_TAG" = "v$version"'));
+  assert.ok(workflow.includes('git show-ref --verify --quiet "refs/tags/$RELEASE_TAG"'));
+  assert.ok(workflow.includes('release_sha="$(git rev-list -n 1 "refs/tags/$RELEASE_TAG")"'));
+  assert.ok(workflow.includes('test "$release_sha" = "$(git rev-parse HEAD)"'));
+  assert.ok(workflow.includes('test "$release_sha" = "$ACCEPTED_SHA"'));
+  assert.doesNotMatch(workflow, /grep '\^go\/|refs\/tags\/\$tag\b|while IFS=/u);
+  assert.match(workflow, /cache-dependency-path: \|\s+go\.sum\s+go\/\*\*\/go\.sum/u);
   assert.match(workflow, /node scripts\/check-release\.mjs --pack-ts=artifacts/u);
   assert.match(workflow, /gh release create "\$RELEASE_TAG" artifacts\/\*\.tgz --prerelease --verify-tag/u);
   assert.match(workflow, /cat "docs\/releases\/\$RELEASE_TAG\.md"/u);

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -7,6 +7,15 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 
 const script = fileURLToPath(new URL("../.github/actions/setup-sqlite/ensure-sqlite.sh", import.meta.url));
+const bash = process.platform !== "win32" ? "bash" : (() => {
+  const candidates = [process.env.GIT_BASH_PATH];
+  try {
+    candidates.push(path.resolve(execFileSync("git", ["--exec-path"], { encoding: "utf8" }).trim(), "..", "..", "..", "bin", "bash.exe"));
+  } catch {
+    // The ordinary PATH lookup below remains the fallback on Windows runners.
+  }
+  return candidates.find((candidate) => candidate && existsSync(candidate)) ?? "bash";
+})();
 const releaseWorkflow = readFileSync(new URL("../.github/workflows/release.yml", import.meta.url), "utf8");
 const releaseBootstrap = releaseWorkflow.split("      - name: Ensure SQLite development dependencies\n        shell: bash\n        run: |\n")[1]
   ?.split("\n      - name: Install dependencies")[0].split("\n").map((line) => line.slice(10)).join("\n").trim();
@@ -34,7 +43,7 @@ esac
 `, { mode: 0o755 });
   const setup = source === undefined ? script : path.join(directory, "workflow-bootstrap.sh");
   if (source !== undefined) writeFileSync(setup, source);
-  const result = spawnSync("bash", [setup], {
+  const result = spawnSync(bash, [setup], {
     cwd: directory, encoding: "utf8",
     env: { ...process.env, PATH: `${directory}${path.delimiter}${process.env.PATH}`, STATE: state, CALLS: calls,
       FAIL_COMMAND: failCommand, INSTALL_LEAVES_MISSING: installLeavesMissing ? "1" : "0", QUERY_FAILS: queryFails ? "1" : "0" },
