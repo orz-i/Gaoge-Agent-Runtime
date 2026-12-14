@@ -3,6 +3,13 @@
 All notable changes are documented here. This project follows Semantic
 Versioning once it reaches `v1.0.0`; prereleases use SemVer prerelease labels.
 
+## [0.1.0-beta.27] — candidate
+
+- **Safe `PauseTurn` on `TurnAccepted` roots:** `harness.Runner.PauseTurn` now safely pauses accepted turns whose root Kernel Run is already `running` (immediate pause, deferred frontier pause, and clean `ErrConflict` for undispatched roots while preserving subsequent `Cancel`).
+- **Native transactional Postgres `EraseScope` APIs:** Added `postgres.EraseScope` / `postgres.EraseTables` (7 Kernel/Budget tables, permanently retaining `agent_kernel_run_identities`) and `harnesspostgres.EraseScope` / `harnesspostgres.EraseTables` (9 Harness tables), enabling downstream hosts to drop hardcoded GAR table lists.
+- **SQLite decoupling & core decomposition:** Removed all SQLite dependencies from `go/agent-runtime-harness-postgres`; decomposed `go/agent-runtime/agent/agent.go` (`2,738L -> 792L`) and `model_invocation.go` (`1,070L -> 759L`) into focused phase files while reducing ADR-0020 Core production LOC to `41,386 <= 41,461`.
+- **Diagnostics, contracts & repo hygiene:** Preserved pause/failure diagnostics, enforced UTF-8-safe truncation, generated all Harness TypeScript schemas with HTTP response validation, unified `runfeed` event constants and steering cursors, removed 94.5 MB of raw audit evidence logs from `docs/audits/evidence/`, and archived unreleased notes.
+
 ## [0.1.0-beta.26] — candidate
 
 - **First-class user pause/resume (`paused_user`) & deferred frontier pause:** Added `kernel.RunStatusPausedUser`, `kernel.ControlPause`, `kernel.ControlResume`, `agent.Runner.Pause`, and `agent.Runner.ResumePaused` (with optional `SteeringNote` / `SteeringID` buffered safely across tool batches). In-flight model/tool calls settle their original receipt cleanly before transitioning into `paused_user` at the next safe step boundary.
