@@ -7,7 +7,8 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { allGoModules, analyzeImpact, dependencyGraph, impactSummary, reverseClosure } from "./ci-impact-policy.mjs";
 import { collectImpact, impactContext, parseChangedFiles } from "./ci-impact.mjs";
-import { raceShards, shards } from "./go-workspace-layout.mjs";
+import { focusedRaceShards, raceShards, shards } from "./go-workspace-layout.mjs";
+import { raceMatrix } from "./ci-race-matrix.mjs";
 
 const readModule = (module) => readFileSync(new URL(`../${module}/go.mod`, import.meta.url), "utf8");
 const graph = dependencyGraph(readModule);
@@ -132,6 +133,30 @@ function collectorFixture({ diff = "M\0docs/notes.md\0", bases = `${sha("d")}\n`
   return { calls, runGit, context: { event: "pull_request", base: sha("a"), head: sha("b"), checkout: sha("c") } };
 }
 
+test("only scoped PRs outside the task-agent dependency closure use the focused race job", () => {
+  const full = Object.keys(raceShards);
+  const focused = Object.keys(focusedRaceShards);
+  assert.deepEqual(focused, ["core", "sqlite", "harness-sqlite", "task-agent-focused", "harness", "adapters"]);
+  const matrix = (options) => {
+    const fixture = collectorFixture(options);
+    return raceMatrix(fixture.context, fixture);
+  };
+  for (const name of ["docs/notes.md", "ts/agent-runtime-client/src/client.ts", "go/agent-runtime-otel/trace.go"]) {
+    assert.deepEqual(matrix({ diff: `M\0${name}\0` }), focused, name);
+  }
+  for (const name of ["go/agent-runtime/agent/drive.go", "go/agent-runtime-harness/examples/task-agent/main.go",
+    "go/agent-runtime-harness/turn.go", "go/agent-runtime-provider/openai/client.go", "go.work", "VERSION",
+    "scripts/go-task-agent-shards.mjs", ".github/workflows/ci.yml", "unknown/file"]) {
+    assert.deepEqual(matrix({ diff: `M\0docs/notes.md\0D\0${name}\0` }), full, name);
+  }
+  for (const fallback of [{ diff: "" }, { bases: "" }, { diff: "M\0truncated" }, { brokenGraph: true }]) {
+    assert.deepEqual(matrix(fallback), full);
+  }
+  for (const event of ["push", "workflow_dispatch", "pull_request", undefined]) {
+    assert.deepEqual(raceMatrix({ event }), full);
+  }
+});
+
 test("collector uses exact SHAs, all merge/base/head/checkout graphs, and non-renaming safe Git argv", () => {
   const fixture = collectorFixture();
   const result = collectImpact(fixture.context, fixture);
@@ -225,7 +250,7 @@ test("shadow CI publishes evidence but has no outputs or validation-job consumer
   assert.match(ci, /needs: \[quality-main, race,/u);
   assert.doesNotMatch(ci, /needs: \[[^\]]*\bimpact\b/u);
   assert.deepEqual([...ci.matchAll(/shard: \[([^\]]+)\]/gu)].map((match) => match[1].split(", ")),
-    [Object.keys(raceShards), Object.keys(shards)]);
+    [Object.keys(shards)]);
   assert.match(ci, /merge-go-coverage\.mjs coverage\/go-shards/u);
   const makefile = readFileSync(new URL("../Makefile", import.meta.url), "utf8");
   assert.match(makefile, /node --test[^\n]*scripts\/ci-impact\.test\.mjs/u);

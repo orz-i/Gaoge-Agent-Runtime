@@ -51,6 +51,12 @@ test("workflow keeps exact protected contexts, distinct milestone names and non-
   assert.deepEqual(jobs.sort(),[...requiredJobs].sort());
   const needs=(job)=>blocks[job].match(/needs: \[([^\]]+)\]/u)[1].split(",").map(name=>name.trim()).sort();
   assert.deepEqual(needs("quality"),[...requiredJobs].sort());
+  assert.deepEqual(needs("race"),["race-plan"]);
+  assert.match(blocks["race-plan"], /fetch-depth: 0/u);
+  assert.match(blocks["race-plan"], /run: node scripts\/ci-race-matrix\.mjs/u);
+  assert.match(blocks["race-plan"], /shards: \$\{\{ steps\.plan\.outputs\.shards \}\}/u);
+  assert.doesNotMatch(blocks["race-plan"], /continue-on-error/u);
+  assert.match(blocks.race, /shard: \$\{\{ fromJSON\(needs\.race-plan\.outputs\.shards\) \}\}/u);
   assert.deepEqual(needs("fast"),[...fastJobs].sort());
   assert.deepEqual(needs("integration"),["integration-shards"]);
   assert.match(blocks.quality,/name: .*'Full CI \(milestone, non-merge\)'.*'Unit, race, lint, and release consumers'/u);
@@ -60,7 +66,7 @@ test("workflow keeps exact protected contexts, distinct milestone names and non-
   assert.match(blocks.quality,/CI_GATE: .*'milestone'.*'full'/u);
   assert.match(blocks.integration,/INTEGRATION_RESULT: .*needs.integration-shards.result/u);
   assert.match(blocks.integration,/exit 1/u);
-  for(const job of ["race","release-commands-windows","sqlite-windows","coverage-go","coverage","integration-shards"]) {
+  for(const job of ["race-plan","race","release-commands-windows","sqlite-windows","coverage-go","coverage","integration-shards"]) {
     assert.match(blocks[job],/github.event_name != 'pull_request' \|\| github.event.pull_request.draft == false/u);
   }
   assert.match(workflow,/converted_to_draft/u);

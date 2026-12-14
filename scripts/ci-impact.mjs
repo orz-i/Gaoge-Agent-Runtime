@@ -78,7 +78,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     writeFileSync(path.join(directory, "plan.json"), `${JSON.stringify(plan, null, 2)}\n`);
     writeFileSync(path.join(directory, "summary.md"), summary);
     if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, summary);
-    console.log(`Shadow impact: ${plan.recommendation}; actual execution: full; changed files: ${plan.changes.length}`);
+    console.log(`Shadow impact: ${plan.recommendation}, changed files: ${plan.changes.length}`);
   } catch (error) {
     console.error(error.message);
     process.exitCode = 1;

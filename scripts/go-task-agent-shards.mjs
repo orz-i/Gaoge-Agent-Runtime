@@ -8,26 +8,29 @@ export const taskAgentRaceSeeds = {
   "task-agent-treatment": "TestGenericTreatmentPreservesAgentToolContextRecovery",
 };
 
-// Spread the measured Acceptance costs, then round-robin the remaining tests.
-// These are optional scheduling hints: the compiled inventory owns membership.
+// Keep consumers of the same immutable fixture output in one test binary.
+// Candidate navigation has its own expensive 24-case loop.
 const heavyTests = {
   "task-agent-command": [
+    "TestAcceptanceCommandRunsDistinctArtifactOracles",
+    "TestAcceptanceReportRejectsPlannedProcessedAndOutcomeTampering",
     "TestAcceptanceStartedFailureCanStopBeforeArtifactOracle",
-    "TestAcceptancePublicTestsMustCoverFinalSavedSource",
+    "TestAcceptanceStopsAfterFirstFailedOutcomeAndKeepsOriginalDenominator",
   ],
   "task-agent-oracle": [
-    "TestAcceptanceCommandRunsDistinctArtifactOracles",
     "TestQualityCandidatesRecoverAllDistractorsViaRealAgentAndRecovery",
   ],
   "task-agent-navigation": [
-    "TestAcceptanceStopsAfterFirstFailedOutcomeAndKeepsOriginalDenominator",
     "TestAcceptanceCodeOracleRejectsPublicTestOverfit",
+    "TestAcceptancePublicTestsMustCoverFinalSavedSource",
   ],
   "task-agent-treatment": [
-    "TestAcceptanceReportRejectsPlannedProcessedAndOutcomeTampering",
     "TestAcceptanceTaskVariantsHaveDifferentFrozenIdentities",
   ],
 };
+
+export const taskAgentPackage = `github.com/orz-i/Gaoge-Agent-Runtime/${taskAgentModule}`;
+export const taskAgentFullRaceOnlyTests = [...Object.values(taskAgentRaceSeeds), ...Object.values(heavyTests).flat()];
 
 const identity = ({ package: pkg, test }) => JSON.stringify([pkg, test]);
 const compare = (left, right) => identity(left) < identity(right) ? -1 : identity(left) > identity(right) ? 1 : 0;
@@ -121,11 +124,24 @@ export function partitionTaskAgentRaceTests(inventory) {
   return groups;
 }
 
+function focusedTests(inventory) {
+  const available = inventoryKeys(inventory);
+  const ordered = [...inventory].sort(compare);
+  const deferred = new Set(taskAgentFullRaceOnlyTests.map((test) => identity({ package: taskAgentPackage, test })));
+  if ([...deferred].some((key) => !available.has(key))) {
+    console.warn("Reviewed task-agent test inventory changed, running the complete race inventory");
+    return ordered;
+  }
+  const selected = ordered.filter((entry) => !deferred.has(identity(entry)));
+  if (!selected.length) throw new Error("empty focused task-agent race inventory");
+  return selected;
+}
+
 export function taskAgentRaceRuns(inventory, shard) {
-  const groups = partitionTaskAgentRaceTests(inventory);
-  if (!Object.hasOwn(groups, shard)) throw new Error(`unknown Go task-agent race shard: ${shard}`);
+  const selected = shard === "task-agent-focused" ? focusedTests(inventory) : partitionTaskAgentRaceTests(inventory)[shard];
+  if (!Array.isArray(selected)) throw new Error(`unknown Go task-agent race shard: ${shard}`);
   const packages = new Map();
-  for (const entry of groups[shard]) {
+  for (const entry of selected) {
     if (!packages.has(entry.package)) packages.set(entry.package, []);
     packages.get(entry.package).push(entry);
   }

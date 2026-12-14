@@ -24,7 +24,7 @@ jobs:
   quality:
     name: ${{ github.event_name == 'workflow_dispatch' && 'Full CI (milestone, non-merge)' || 'Unit, race, lint, and release consumers' }}
     if: ${{ always() }}
-    needs: [quality-main, race, release-commands-windows, sqlite-windows, coverage-go, coverage, security, integration-shards, integration, observability]
+    needs: [quality-main, race, race-plan, release-commands-windows, sqlite-windows, coverage-go, coverage, security, integration-shards, integration, observability]
     runs-on: ubuntu-26.04
     timeout-minutes: 3
     steps:
@@ -188,15 +188,33 @@ jobs:
           CI_GATE: fast
         run: node scripts/check-ci-results.mjs
 
+  race-plan:
+    name: Select Go race shards
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.draft == false }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 3
+    outputs:
+      shards: ${{ steps.plan.outputs.shards }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - id: plan
+        run: node scripts/ci-race-matrix.mjs
+
   race:
     name: Go race detector (${{ matrix.shard }})
+    needs: [race-plan]
     if: ${{ github.event_name != 'pull_request' || github.event.pull_request.draft == false }}
     runs-on: ubuntu-26.04
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        shard: [core, sqlite, harness-sqlite, task-agent-command, task-agent-oracle, task-agent-navigation, task-agent-treatment, harness, adapters]
+        shard: ${{ fromJSON(needs.race-plan.outputs.shards) }}
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/setup-go
@@ -206,7 +224,7 @@ jobs:
         with:
           node-version: 24
       - uses: ./.github/actions/setup-sqlite
-      - name: Run complete Go race shard
+      - name: Run Go race shard
         run: node scripts/ci-timings.mjs --run go-race-${{ matrix.shard }} -- node scripts/go-workspace.mjs race --shard=${{ matrix.shard }}
       - name: Publish CI timing baseline
         if: always()
