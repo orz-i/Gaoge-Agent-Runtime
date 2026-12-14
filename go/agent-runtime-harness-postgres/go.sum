@@ -17,10 +17,6 @@ github.com/jinzhu/inflection v1.0.0 h1:K317FqzuhWc8YvSVlFMCCUb36O/S9MCKRDI7QkRKD
 github.com/jinzhu/inflection v1.0.0/go.mod h1:h+uFLlag+Qp1Va5pdKtLDYj+kHp5pxUVkryuEj+Srlc=
 github.com/jinzhu/now v1.1.5 h1:/o9tlHleP7gOFmsnYNz3RGnqzefHA47wQpKrrdTIwXQ=
 github.com/jinzhu/now v1.1.5/go.mod h1:d3SSVoowX0Lcu0IBviAWJpolVfI5UJVZZ7cO71lE/z8=
-github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime v0.1.0-beta.26 h1:WMkRXKHeieu1Y3jas9wuxS+C6oBfGB2XcAjTJcmIuTc=
-github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime v0.1.0-beta.26/go.mod h1:xRcfLnSISuXiSlXPMDPesnxtwsE81fmzs+YlFgoXuWw=
-github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-harness v0.1.0-beta.26 h1:rxM3RGx+T+pzVCmuBIa5KFv2W0LYptm78rtmOTC06Do=
-github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-harness v0.1.0-beta.26/go.mod h1:ADWQxyZd2xRXchGXC3alnegE9DtFlktaKWzqm9HaGoQ=
 github.com/pmezard/go-difflib v1.0.0 h1:4DBwDE0NGyQoBHbLQYPwSUPoCMWR5BEzIk/f1lZbAQM=
 github.com/pmezard/go-difflib v1.0.0/go.mod h1:iKH77koFhYxTK1pcRnkKkqfTogsbg7gZNVY4sRDYZ/4=
 github.com/santhosh-tekuri/jsonschema/v6 v6.0.3 h1:1EYB5IzjZawrrnELUi78f9fPu57HuXjmddZPjrls/28=

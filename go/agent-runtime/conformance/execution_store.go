@@ -18,6 +18,17 @@ type ExecutionStoreFactory func(*testing.T) kernel.Store
 // contract. Time is Store-owned; no user-supplied Now participates in fencing.
 func RunKernelExecutionSuite(t *testing.T, factory ExecutionStoreFactory) {
 	t.Helper()
+	// Keep positive authority checks independent of CI scheduling and durable I/O.
+	// Renew to a short lease only when the next assertion requires expiry.
+	const liveLease = 30 * time.Second
+	const expiryLease = 50 * time.Millisecond
+	expire := func(t *testing.T, runtime *kernel.Runtime, lease kernel.ExecutionLease) {
+		t.Helper()
+		if _, err := runtime.RenewExecution(t.Context(), kernel.ExecutionRenewRequest{Lease: lease, LeaseDuration: expiryLease}); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(expiryLease + 40*time.Millisecond)
+	}
 	t.Run("execution-mode-frozen-at-create", func(t *testing.T) {
 		ctx := t.Context()
 		store := factory(t)
@@ -94,9 +105,6 @@ func RunKernelExecutionSuite(t *testing.T, factory ExecutionStoreFactory) {
 			}
 			return lease
 		}
-		// Positive writes exercise live authority across multiple durable commits.
-		// Give them a live lease independent of filesystem and CI scheduling latency.
-		const liveLease = 30 * time.Second
 		first := acquire("owner-A", liveLease)
 		if first.Epoch != 2 || first.LeaseID == "" {
 			t.Fatalf("initial lease invalid: %+v", first)
@@ -149,11 +157,7 @@ func RunKernelExecutionSuite(t *testing.T, factory ExecutionStoreFactory) {
 		}
 		// Start the short expiry window only after the last positive write.
 		// Expired A must be fenced even before B reclaims the lease.
-		const expiryLease = 50 * time.Millisecond
-		if _, err = runtime.RenewExecution(ctx, kernel.ExecutionRenewRequest{Lease: renewed, LeaseDuration: expiryLease}); err != nil {
-			t.Fatal(err)
-		}
-		time.Sleep(expiryLease + 40*time.Millisecond)
+		expire(t, runtime, renewed)
 		if _, err = bound.Apply(ctx, created.Run.ID, current.Run.Revision, mutation(current, "expired")); !errors.Is(err, kernel.ErrExecutionConflict) {
 			t.Fatalf("expired owner without B committed: %v", err)
 		}
@@ -423,7 +427,7 @@ func RunKernelExecutionSuite(t *testing.T, factory ExecutionStoreFactory) {
 			t.Fatalf("reserved fenced Run allowed unbound dispatch: %v", err)
 		}
 		first, err := runtime.AcquireExecution(ctx, kernel.ExecutionAcquireRequest{
-			RunID: created.Run.ID, OwnerID: "worker-1", LeaseDuration: 60 * time.Millisecond,
+			RunID: created.Run.ID, OwnerID: "worker-1", LeaseDuration: liveLease,
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -438,9 +442,9 @@ func RunKernelExecutionSuite(t *testing.T, factory ExecutionStoreFactory) {
 		if err = owner.RequireExecution(ctx, created.Run.ID); err != nil {
 			t.Fatalf("valid owner denied: %v", err)
 		}
+		expire(t, runtime, first)
 		forged := first
 		forged.ExpiresAt = time.Now().UTC().Add(8 * time.Hour).Truncate(time.Millisecond)
-		time.Sleep(95 * time.Millisecond)
 		expired, err := runtime.WithExecution(forged)
 		if err != nil {
 			t.Fatal(err)
@@ -449,7 +453,7 @@ func RunKernelExecutionSuite(t *testing.T, factory ExecutionStoreFactory) {
 			t.Fatalf("spoofed caller expiry reached model/tool: %v", err)
 		}
 		replacement, err := runtime.AcquireExecution(ctx, kernel.ExecutionAcquireRequest{
-			RunID: created.Run.ID, OwnerID: "worker-2", LeaseDuration: time.Second,
+			RunID: created.Run.ID, OwnerID: "worker-2", LeaseDuration: liveLease,
 		})
 		if err != nil {
 			t.Fatal(err)
