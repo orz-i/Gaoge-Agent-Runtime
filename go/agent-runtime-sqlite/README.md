@@ -1,21 +1,19 @@
 # Embedded SQLite Kernel Store — experimental
 
 An opt-in local SQLite adapter for the current
-[Gaoge Agent Runtime](../agent-runtime) **six-state** Kernel API.
+[Gaoge Agent Runtime](../agent-runtime) Kernel API.
 
 This experimental desktop adapter implements the native Agent Store and the
 RunRelation Store. The Core and SQLite module versions must match.
 
-The current development cohort is **beta.24** (unreleased); source consumers
-must use matching Core and SQLite modules. The already published beta.23
-tags are immutable. This module remains experimental; its exact release
-and profile restrictions are described in the
-[beta.24 upgrade notes](../../docs/releases/v0.1.0-beta.26.md).
+The current development cohort is [beta.27](../../docs/releases/v0.1.0-beta.27.md).
+For profile restrictions and migration from earlier layouts, see the
+[beta.24 upgrade notes](../../docs/releases/v0.1.0-beta.24.md).
 No production support is implied by `go.work`.
 
-**Schema v17:** initialize a fresh Profile. `OpenExisting` rejects earlier
-layouts without rewriting them. Stop the previous writer only after draining
-or quarantining its original obligations; retain or export its existing data.
+**Schema v18** requires a fresh Profile when upgrading from an earlier layout.
+`OpenExisting` rejects older layouts without rewriting them. Drain or quarantine
+outstanding work before stopping the previous writer. Retain or export its data.
 Do not mix writers. There is no in-place upgrade in this pre-stable cohort.
 
 ## Minimal desktop example

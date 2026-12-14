@@ -3,6 +3,12 @@
 All notable changes are documented here. This project follows Semantic
 Versioning once it reaches `v1.0.0`; prereleases use SemVer prerelease labels.
 
+## [0.1.0-beta.27] — candidate
+
+- Harness can pause an accepted Turn once its root Run is running. An in-flight step settles before the pause takes effect. A missing root returns `ErrConflict` and the Turn can still be cancelled.
+- The PostgreSQL Kernel and Harness adapters expose `EraseScope` and `EraseTables` for caller-owned transactions. Permanent Run identities survive erasure. The PostgreSQL Harness module no longer depends on SQLite.
+- HTTP POST handlers enforce strict JSON and the 8 MiB body limit. OpenAPI now supplies the Harness TypeScript types and feed schemas. Pause and failure diagnostics preserve valid UTF-8. See the [upgrade notes](docs/releases/v0.1.0-beta.27.md) for removed Go constants and response changes.
+
 ## [0.1.0-beta.26] — candidate
 
 - **First-class user pause/resume (`paused_user`) & deferred frontier pause:** Added `kernel.RunStatusPausedUser`, `kernel.ControlPause`, `kernel.ControlResume`, `agent.Runner.Pause`, and `agent.Runner.ResumePaused` (with optional `SteeringNote` / `SteeringID` buffered safely across tool batches). In-flight model/tool calls settle their original receipt cleanly before transitioning into `paused_user` at the next safe step boundary.

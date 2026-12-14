@@ -1,4 +1,4 @@
-# Architecture — Agent/SubAgent runtime (beta.26 candidate)
+# Architecture — Agent/SubAgent runtime (beta.27 candidate)
 
 Gaoge Agent Runtime is a statically composed SDK for durable tool-using Agents.
 **Agent/SubAgent delegation is its only first-party multi-agent orchestration.**
