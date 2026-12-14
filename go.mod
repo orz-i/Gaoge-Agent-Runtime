@@ -7,6 +7,7 @@ toolchain go1.27.5
 // Exclude generated trees and fixtures compiled by separate runners.
 ignore (
 	./artifacts
+	./benchmarks
 	./contracts/consumers/go
 	./coverage
 	./docs/audits/fixtures

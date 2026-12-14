@@ -4,7 +4,7 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpat
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { allGoModules, coverageProfileName, detachedModules, focusedRaceShards, modules, packageGroups, raceShards, selectTargets, shards, validateLayout, workspaceGroups } from "./go-workspace-layout.mjs";
+import { allGoModules, coverageProfileName, detachedModules, focusedRaceShards, modules, packageGroups, raceShards, runtimeModule, selectTargets, shards, validateLayout, workspaceGroups } from "./go-workspace-layout.mjs";
 import { taskAgentFullRaceOnlyTests, taskAgentModule, taskAgentPackage, taskAgentRaceRuns, taskAgentRaceSeeds } from "./go-task-agent-shards.mjs";
 import { mergeGoCoverage } from "./merge-go-coverage.mjs";
 import { writeGoCoverageReport } from "./go-coverage-report.mjs";
@@ -14,6 +14,18 @@ const temporary = (t) => {
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   return directory;
 };
+
+test("each package discovered by the root module belongs to exactly one CI group", () => {
+  const result = spawnSync("go", ["list", "-find", "-mod=readonly", "./..."], {
+    cwd: new URL("../", import.meta.url), encoding: "utf8", env: { ...process.env, GOWORK: "off", GOFLAGS: "" },
+  });
+  assert.equal(result.status, 0, result.error?.message ?? result.stderr);
+  const prefixes = packageGroups.map((group) => `${runtimeModule}/${group}`);
+  for (const pkg of result.stdout.trim().split(/\r?\n/u)) {
+    const owners = prefixes.filter((prefix) => pkg === prefix || pkg.startsWith(`${prefix}/`));
+    assert.equal(owners.length, 1, `expected one root CI group for ${pkg}`);
+  }
+});
 
 test("six shards partition the 13 root package groups plus two independent modules exactly once", () => {
   validateLayout();

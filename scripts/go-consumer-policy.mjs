@@ -16,8 +16,10 @@ export function checkConsumerPackages(name, dependencies) {
     if (name === "agent-runtime-harness-postgres") return /sqlite/iu.test(pkg);
     if (name !== "agent-runtime" && name !== "agent-runtime-harness") return false;
     if (/sqlite|(?:^|\/)(?:gorm|gin)(?:[./-]|$)/iu.test(pkg)) return true;
-    if (name === "agent-runtime-harness") return uses(pkg, `${core}-provider`);
-    return pkg.startsWith(`${runtimeModule}/go/`) && !uses(pkg, core);
+    if (uses(pkg, "github.com/go-redis/redis") || uses(pkg, "github.com/redis/go-redis") ||
+        uses(pkg, "github.com/jackc/pgx")) return true;
+    if (!pkg.startsWith(`${runtimeModule}/go/`) || uses(pkg, core)) return false;
+    return name !== "agent-runtime-harness" || !uses(pkg, `${core}-harness`);
   });
   if (violations.length) throw new Error(`${name} consumer compiled forbidden packages: ${violations.join(", ")}`);
   if (!packages.some((pkg) => uses(pkg, `${runtimeModule}/go/${name}`))) {

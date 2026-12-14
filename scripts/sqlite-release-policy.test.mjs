@@ -69,7 +69,8 @@ test("compiled Core and Harness stay vendor-neutral and Harness Postgres rejects
     const dependencies = [`${core}/kernel`, target, "context", "testing"];
     const forbidden = [...sqlite];
     if (name === "agent-runtime-harness-postgres") dependencies.push("gorm.io/gorm", "gorm.io/driver/postgres");
-    else forbidden.push(`${core}-provider/openai`, "gorm.io/driver/postgres", "gorm.io/gorm", "github.com/gin-gonic/gin");
+    else forbidden.push(`${core}-provider/openai`, `${core}-redis`, `${core}-postgres`, `${core}-harness-postgres`,
+      "github.com/go-redis/redis/v8", "github.com/jackc/pgx/v5/pgconn", "gorm.io/driver/postgres", "gorm.io/gorm", "github.com/gin-gonic/gin");
     if (name === "agent-runtime") forbidden.push(...packageGroups.slice(1).map((group) => `${rootModule}/${group}`));
     checkConsumerPackages(name, dependencies.join("\n"));
     for (const pkg of forbidden) {
