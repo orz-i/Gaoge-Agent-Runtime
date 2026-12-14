@@ -353,7 +353,7 @@ Offline fixtures reproduce and cover that defect, including the task's Context
 and recovery path. A historical failed report without the original response
 cannot establish whether that defect occurred in that particular live request.
 Do not infer gateway behavior or a model's general capability from the failure
-code alone. See the [adapter upgrade note](releases/unreleased-openai-response-phases.md).
+code alone. See the [adapter upgrade note](releases/archive/unreleased-openai-response-phases.md).
 
 For this small task, start with the default 1,024 output-token budget rather than
 copying the model's maximum supported output capacity. Keep the same task output

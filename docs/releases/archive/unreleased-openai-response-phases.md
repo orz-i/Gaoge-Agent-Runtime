@@ -192,5 +192,5 @@ observation before claiming live compatibility.
 References:
 
 - [OpenAI reasoning guide: preserving assistant phases](https://developers.openai.com/api/docs/guides/reasoning)
-- [Provider adapter contract](../provider-adapters.md)
-- [Real-model baseline guide](../agent-model-baseline.md)
+- [Provider adapter contract](../../provider-adapters.md)
+- [Real-model baseline guide](../../agent-model-baseline.md)

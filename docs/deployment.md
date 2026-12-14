@@ -48,7 +48,7 @@ Hosts still own endpoint authorization, DNS/IP validation, TLS, proxies and
 network egress. Resolve any endpoint change through that policy before creating
 new work; do not silently replace a frozen A2A binding or replay uncertain Tool
 effects against a different target. See the
-[protocol redirect upgrade note](releases/unreleased-protocol-redirect-safety.md).
+[protocol redirect upgrade note](releases/archive/unreleased-protocol-redirect-safety.md).
 
 ## Containerized hosts
 

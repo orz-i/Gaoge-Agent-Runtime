@@ -63,7 +63,7 @@ and contain safely removable history. Eager Tool/runtime tails, read-only or
 Handoff contexts, unsupported replay/media, insufficient input/call allowance,
 and unrepresentable WorkingState provenance do not create a summary call.
 The current v3 recipe requires a lossless source Checkpoint and preserves JSON number
-literals in its [archives](releases/unreleased-context-archive-fidelity.md).
+literals in its [archives](releases/archive/unreleased-context-archive-fidelity.md).
 The same recipe and Checkpoint encoding are used when recovery reconstructs
 an already admitted summary.
 

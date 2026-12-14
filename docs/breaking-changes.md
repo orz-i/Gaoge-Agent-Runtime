@@ -1065,7 +1065,7 @@ remain a record of *superseded pre-stable behavior*, not current support.
 
 ## Unreleased — atomic Root-owned retirement
 
-Custom Root Store adapters must implement or forward `kernel.OwnedRetirementStore` on the same transactional backend as native execution and owned scope storage. Missing capability is rejected before dispatch; no unsafe legacy fallback remains. Built-in Memory, SQLite and PostgreSQL are upgraded together; default and borrowed-lease configurations remain supported. See [the migration and acknowledgement boundary](releases/unreleased-owned-retirement-ack.md).
+Custom Root Store adapters must implement or forward `kernel.OwnedRetirementStore` on the same transactional backend as native execution and owned scope storage. Missing capability is rejected before dispatch; no unsafe legacy fallback remains. Built-in Memory, SQLite and PostgreSQL are upgraded together; default and borrowed-lease configurations remain supported. See [the migration and acknowledgement boundary](releases/archive/unreleased-owned-retirement-ack.md).
 
 **Policy:** Before a stable release, incompatible architecture/contract changes are permitted when explicitly decided. They must remove old shims/fallbacks rather than retain parallel protocols, document deleted symbols and persistence impact, and pass SDK consumer and recovery tests. A published Beta tag is immutable; publish changes in a new prerelease.
 
@@ -3421,9 +3421,9 @@ The continuation-claim Item is now separate from a persisted completion Item, wr
 
 **API and persistence:** No public Go symbols, HTTP fields, SQL migration, or schema-version change. Phased completed text turns can now carry the existing optional `ProviderReplay` envelope. Native streaming deltas remain progress; terminal `Response.Content` is the final-answer contract. Historical benchmark reports remain unchanged and readable.
 
-**Release admission:** Stop old workers and inventory *all* nonterminal Agent Runs in the actual PostgreSQL/SQLite Kernel Store before cutover. Drain or explicitly quarantine affected work and reconcile old Host transcripts separately; lost phases cannot be inferred from normalized text. Read-only queries and the required operator sequence appear in the [phase upgrade note](releases/unreleased-openai-response-phases.md). Do not automatically migrate, rehash or replay effects. Streaming encrypted reasoning is retained from an exact-matching completed `response.output_item.done` item when the terminal response omits it; no partial or invented ciphertext is allowed.
+**Release admission:** Stop old workers and inventory *all* nonterminal Agent Runs in the actual PostgreSQL/SQLite Kernel Store before cutover. Drain or explicitly quarantine affected work and reconcile old Host transcripts separately; lost phases cannot be inferred from normalized text. Read-only queries and the required operator sequence appear in the [phase upgrade note](releases/archive/unreleased-openai-response-phases.md). Do not automatically migrate, rehash or replay effects. Streaming encrypted reasoning is retained from an exact-matching completed `response.output_item.done` item when the terminal response omits it; no partial or invented ciphertext is allowed.
 
-**Reference:** [OpenAI response phase upgrade note](releases/unreleased-openai-response-phases.md). Publish only in a new immutable prerelease.
+**Reference:** [OpenAI response phase upgrade note](releases/archive/unreleased-openai-response-phases.md). Publish only in a new immutable prerelease.
 
 ## 2026-10-24 — MCP/A2A redirects fail closed
 
@@ -3433,7 +3433,7 @@ The continuation-claim Item is now separate from a persisted completion Item, wr
 
 **API and persistence:** No exported symbols, Kernel states, database schemas, or persisted records change. Existing in-flight work can fail if its frozen endpoint depends on a redirect; reconcile or restart it with an explicitly authorized final binding instead of silently retargeting that work.
 
-**Reference:** [Protocol redirect safety upgrade note](releases/unreleased-protocol-redirect-safety.md). Publish only in a new immutable prerelease.
+**Reference:** [Protocol redirect safety upgrade note](releases/archive/unreleased-protocol-redirect-safety.md). Publish only in a new immutable prerelease.
 
 ## 2026-10-23 — ModelInvocation retry/claim boundary (ADR 0011)
 

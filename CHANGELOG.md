@@ -139,7 +139,7 @@ Versioning once it reaches `v1.0.0`; prereleases use SemVer prerelease labels.
 - **Exact Context archive numbers:** Preserve original JSON number literals in
   new archives and reject ambiguous JSON. Only archives that need the new
   representation use a versioned encoding; compatible and previously stored
-  artifacts keep their IDs and hashes. See `docs/releases/unreleased-context-archive-fidelity.md`.
+  artifacts keep their IDs and hashes. See `docs/releases/archive/unreleased-context-archive-fidelity.md`.
 - **Breaking Session and Checkpoint cut:** Use `harness.OpenAgentSession` with
   paired `LocalTools`, a verified model window, and a positive output cap.
   Remove `OpenToolAgentSession`, `OpenTextAgentSession`, their options, and the
@@ -180,7 +180,7 @@ Versioning once it reaches `v1.0.0`; prereleases use SemVer prerelease labels.
   dedicated native summary recovery. The v2 automatic summary recipe preserves
   exact JSON number literals from its source through archive and recovery.
   Shared-budget and the older managed-Context combination remain rejected. See
-  `docs/releases/unreleased-automatic-working-state.md`.
+  `docs/releases/archive/unreleased-automatic-working-state.md`.
 
 - **Explicit WorkingState and frozen Context admission (2026-11-20):** Add
   bounded Host-authored task state with exact checkpoint provenance, branch-local
@@ -192,7 +192,7 @@ Versioning once it reaches `v1.0.0`; prereleases use SemVer prerelease labels.
   or base binding fails closed if a newly selected base would supply WorkingState.
   Upgrade readers before handling the new Config/checkpoint fields; no Store
   method or SQL schema migration is required. See
-  `docs/releases/unreleased-working-state.md` for upgrade and validation limits.
+  `docs/releases/archive/unreleased-working-state.md` for upgrade and validation limits.
 
 - **Agent Session and frozen per-call output ceilings (2026-11-20):** Add
   `harness.OpenAgentSession` for explicitly selected local Tools, bounded
@@ -250,7 +250,7 @@ Versioning once it reaches `v1.0.0`; prereleases use SemVer prerelease labels.
   The offline `agent-quality-regression` gate and baseline `review-quality`
   command separate task/Oracle outcomes from recovery proof, sampling coverage,
   latency and known Usage without new Provider calls or changed report schemas.
-  See `docs/releases/unreleased-agent-quality-governance.md`.
+  See `docs/releases/archive/unreleased-agent-quality-governance.md`.
 
 - **Breaking package boundary (2026-11-17):** Physically move
   `go/agent-runtime-provider/transport` into the independently versioned
@@ -1501,17 +1501,17 @@ Versioning once it reaches `v1.0.0`; prereleases use SemVer prerelease labels.
 
 - Diagnose failed OpenAI strict-schema probes at the same HTTP request/response boundary with bounded, content-free wire observations. Keep native-schema pass/fail unchanged, distinguish incomplete evidence from a negative finding, and add `run-agent-baseline.py retry <report.json>` to reuse public settings with a fresh hidden key and new report.
 
-- Select OpenAI Responses `final_answer` separately from `commentary`, preserve original assistant phases during stateless continuation, and use the same projection for replay identity checks. Retain private replay evidence in Agent completion and bounded completion-repair history. Reject ambiguous phase combinations without extracting or repairing JSON. Review persisted transcripts before upgrade; see the [phase upgrade note](docs/releases/unreleased-openai-response-phases.md).
+- Select OpenAI Responses `final_answer` separately from `commentary`, preserve original assistant phases during stateless continuation, and use the same projection for replay identity checks. Retain private replay evidence in Agent completion and bounded completion-repair history. Reject ambiguous phase combinations without extracting or repairing JSON. Review persisted transcripts before upgrade; see the [phase upgrade note](docs/releases/archive/unreleased-openai-response-phases.md).
 - Explain strict-schema baseline failures with safe JSON shape/type, required-field and continuation diagnostics while retaining the native strict contract and historical reports. The `schemaCheck` summary excludes response content and credentials; failed-response text is available separately through redacted `responseDebug`.
 - Revise the example baseline service input ceiling from 6,144 to 8,192 after native phase/replay fixtures exceeded the former allowance; retain actual archival/retrieval and recovery checks. Record the changed policy in the profile/dataset hash, read historical reports under their own budgets, and reject score comparisons across the two profiles.
 
 - Resolve recognizable root and `/v1` base URLs at interactive baseline input, displaying the final protocol endpoint before key entry. Explain preflight failures with safe observed HTTP metadata and actionable hints, preserve historical endpoint values, and distinguish the task output budget from model capacity.
 
-- Add an interactive real-model Agent baseline with hidden key input, explicit endpoint/model budgets, native-schema preflight, repeated fixed evidence/recovery tasks, failure-preserving reports and compatible-report comparison. Keep offline protocol tests separate from real-model observations; Python 3.9+ is required for the new launcher tests in `make check`. See the [baseline note](docs/releases/unreleased-agent-model-baseline.md).
+- Add an interactive real-model Agent baseline with hidden key input, explicit endpoint/model budgets, native-schema preflight, repeated fixed evidence/recovery tasks, failure-preserving reports and compatible-report comparison. Keep offline protocol tests separate from real-model observations; Python 3.9+ is required for the new launcher tests in `make check`. See the [baseline note](docs/releases/archive/unreleased-agent-model-baseline.md).
 
-- Add explicit `Runner.ResumeTurn` and `SessionClient.Resume` for an existing direct-Agent Turn, restoring persisted Context while retaining Agent revision, execution-claim, retry, approval, budget and uncertain-Tool guards. Allow transcript-free Session read/recovery handles. See the [single-Agent task recovery note](docs/releases/unreleased-agent-task-recovery.md).
+- Add explicit `Runner.ResumeTurn` and `SessionClient.Resume` for an existing direct-Agent Turn, restoring persisted Context while retaining Agent revision, execution-claim, retry, approval, budget and uncertain-Tool guards. Allow transcript-free Session read/recovery handles. See the [single-Agent task recovery note](docs/releases/archive/unreleased-agent-task-recovery.md).
 - Make the offline quickstart execute an Agent and Tool, and add a task-oriented Context/recovery example with an output oracle plus real PostgreSQL process-recovery coverage. Pin the standalone integration test toolchain to patched Go 1.27.3. Keep deterministic execution evidence separate from optional live-model quality checks.
-- Reject every HTTP redirect in MCP and A2A clients, including same-origin redirects, before another request can forward endpoint-scoped authentication or bypass endpoint validation. Preserve host redirect rejections without mutating the supplied HTTP client. Hosts must configure final protocol URLs directly; see the [breaking upgrade note](docs/releases/unreleased-protocol-redirect-safety.md).
+- Reject every HTTP redirect in MCP and A2A clients, including same-origin redirects, before another request can forward endpoint-scoped authentication or bypass endpoint validation. Preserve host redirect rejections without mutating the supplied HTTP client. Hosts must configure final protocol URLs directly; see the [breaking upgrade note](docs/releases/archive/unreleased-protocol-redirect-safety.md).
 
 - Freeze optional host-prepared Group Chat selector input before its pending invocation, retaining the exact request across restarts and shared-budget receipt replay. Reject preparer changes to logical authority and strip private prepared input from public views and HTTP diagnostics; selectors without preparation remain unchanged.
 

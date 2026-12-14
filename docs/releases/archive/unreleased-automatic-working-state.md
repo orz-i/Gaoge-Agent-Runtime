@@ -5,8 +5,8 @@ summary invocation before its first business model call. The original Agent
 Run owns its pending/completed/consumed lifecycle, Provider binding, execution
 lease, cumulative limits and per-call cap. This is an additional model call,
 not a Provider call hidden inside Context preparation or transcript loading.
-See the [integration guide](../automatic-working-state.md) and
-[design/acceptance plan](../plans/working-state-auto-summary-stage4.md).
+See the [integration guide](../../automatic-working-state.md) and
+[design/acceptance plan](../../plans/working-state-auto-summary-stage4.md).
 
 ## Supported composition
 
@@ -85,7 +85,7 @@ not a lower total-cost or task-quality claim. Offline fixtures and local
 PostgreSQL are the implementation gates; paid live-model quality evaluation
 requires a separately authorized run.
 
-The [Windows SQLite baseline failure](../audits/2026-11-20-agent-session-stage01-review.md)
+The [Windows SQLite baseline failure](../../audits/2026-11-20-agent-session-stage01-review.md)
 remains documented: directory `Sync()` returned `Access is denied` for both
 baseline and worktree in the pinned Windows environment. SQLite publication and
 fsync behavior are unchanged. The SQLite managed safe-point validator shares the new
@@ -93,5 +93,5 @@ finite lifecycle/event check with Memory and PostgreSQL; this does not change
 directory synchronization. Scoped Context/Agent/PostgreSQL passes do not mark
 the complete Windows SQLite integration/release gate green.
 
-See the [Stage 4 acceptance record](../audits/2026-11-20-automatic-working-state-stage4.md)
+See the [Stage 4 acceptance record](../../audits/2026-11-20-automatic-working-state-stage4.md)
 for the actual hard-crash matrix, compatibility proof and paired costs.

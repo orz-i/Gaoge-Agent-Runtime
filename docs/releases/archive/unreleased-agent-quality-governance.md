@@ -41,7 +41,7 @@ not a measured real-model quality improvement.
 
 ## Recommended composition
 
-Use [`OpenAgentSession`](../agent-session.md) with paired `LocalTools`,
+Use [`OpenAgentSession`](../../agent-session.md) with paired `LocalTools`,
 `Context.ReadArtifacts` and `ExploreReads` for bounded local-Tool Sessions.
 The Host supplies the Stores and Tool policies explicitly.
 
@@ -53,7 +53,7 @@ strictly validated historical quality reports without launching another run.
 It separates task/Oracle success, demonstrated recovery, attempted/planned
 coverage, latency/calls and known Usage. It does not change schema-v1 reports,
 comparison eligibility or historical evidence. Pilots receive no full score;
-unknown Usage is not zero. See [task-outcome governance](../agent-quality-governance.md).
+unknown Usage is not zero. See [task-outcome governance](../../agent-quality-governance.md).
 
 ## Running-task inputs and long-history projection
 
@@ -65,9 +65,9 @@ the original source for recovery. Old Runs stay disabled. Do not run older or
 mixed-version workers on input-enabled Runs. The Memory implementation does
 not survive process loss; queued-but-unapplied input at completion needs an
 explicit next Host Turn. After retention, the Host can release the terminal
-Run's capacity with `MemoryRunInputs.ReleaseRun`. See [the boundary guide](../run-inputs-and-parallel-reads.md).
+Run's capacity with `MemoryRunInputs.ReleaseRun`. See [the boundary guide](../../run-inputs-and-parallel-reads.md).
 
 The public-history optimization preserves the existing persisted state and
 private replay, but stops cloning replay that public projection immediately
 removes. The report-only benchmark and limitations are recorded in
-[the allocation audit](../audits/2026-11-19-long-history-projection.md).
+[the allocation audit](../../audits/2026-11-19-long-history-projection.md).

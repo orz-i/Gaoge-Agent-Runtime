@@ -30,8 +30,8 @@ Agent continues to reject invalid frozen requests or changed Tool authority.
 Persist both Kernel Run state and Harness/Context state for process recovery.
 Memory-only composition is an offline demonstration, not durable storage.
 
-See the [single-Agent task guide](../agent-task-workflow.md) and the runnable
-[task-agent example](../../go/agent-runtime-harness/examples/task-agent/README.md).
+See the [single-Agent task guide](../../agent-task-workflow.md) and the runnable
+[task-agent example](../../../go/agent-runtime-harness/examples/task-agent/README.md).
 The quickstart now executes an Agent and Tool instead of only creating a Kernel
 Run record. Core documentation also corrects its obsolete statement that a
 non-fenced Resume could ignore durable model retry due times.

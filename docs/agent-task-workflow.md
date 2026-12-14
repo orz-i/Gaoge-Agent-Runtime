@@ -158,4 +158,4 @@ retain a task after its process exits.
 
 See [Session and Context ownership](session-context-governance.md),
 [durability rules](architecture.md), and
-[upgrade notes](releases/unreleased-agent-task-recovery.md).
+[upgrade notes](releases/archive/unreleased-agent-task-recovery.md).

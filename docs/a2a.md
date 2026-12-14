@@ -91,7 +91,7 @@ request time without changing a frozen public discovery revision.
   `CheckRedirect` rejections are preserved; a host allow decision cannot enable
   following a redirect. The supplied HTTP client is not mutated. Configure final
   discovery/interface URLs directly; see the
-  [breaking upgrade note](releases/unreleased-protocol-redirect-safety.md).
+  [breaking upgrade note](releases/archive/unreleased-protocol-redirect-safety.md).
 - Reserved protocol headers cannot be supplied as arbitrary credentials.
 - Production hosting requires HTTPS, an authenticator, a durable task store and
   declared Agent Card security schemes/requirements.

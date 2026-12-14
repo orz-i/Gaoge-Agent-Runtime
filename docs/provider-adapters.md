@@ -558,7 +558,7 @@ is permitted. See the [P1 frame audit](audits/2026-11-03-pr87-anthropic-sse-reje
   it. Conservative Context estimates account for opaque replay as well as the
   normalized transcript; the adapter sends verified original items only once.
   See the
-  [phase upgrade note](releases/unreleased-openai-response-phases.md) before
+  [phase upgrade note](releases/archive/unreleased-openai-response-phases.md) before
   resuming older persisted transcripts.
 - Anthropic signed `thinking`/`redacted_thinking` blocks are preserved in an
   optional provider-neutral `model.ProviderReplay` envelope for tool-call

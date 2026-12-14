@@ -103,4 +103,4 @@ before preparing PRs.
 No real-model result is bundled or implied by offline tests. The live task uses
 in-memory stores and a controlled lease clock, as before; real process recovery
 continues to be established by the separate durable-store integration suite.
-See the [baseline guide](../agent-model-baseline.md).
+See the [baseline guide](../../agent-model-baseline.md).
