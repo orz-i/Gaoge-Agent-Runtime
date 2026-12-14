@@ -173,13 +173,14 @@ CI_TIMING_DIRECTORY="$PWD/artifacts/ci-timings" node scripts/ci-timings.mjs --su
 
 ## P1: complete suites and coverage
 
-`scripts/go-workspace-layout.mjs` partitions all 15 workspace modules exactly
-once in the full coverage matrix, with `fail-fast: false` and isolated runners.
-The race matrix uses the same module ownership. Only the nested task-agent
-example has two race profiles. SQLite and Harness SQLite retain independent
-jobs. Core and independent Transport remain mandatory.
+`scripts/go-workspace-layout.mjs` partitions the 13 root-module package groups
+plus the nested task-agent and independent Transport modules exactly once in
+the full coverage matrix, with `fail-fast: false` and isolated runners. The
+race matrix uses the same package ownership. Only the nested task-agent
+example has multiple race profiles. SQLite and Harness SQLite retain
+independent jobs. Core and independent Transport remain mandatory.
 
-| Shard | Modules |
+| Shard | Package groups/modules |
 | --- | --- |
 | core | Core, Postgres |
 | sqlite | Kernel SQLite |
@@ -219,10 +220,13 @@ Coverage execution replaces the extra plain Go pass; Vitest coverage
 replaces the extra TS pass. `ci-consumers` retains build, isolated/packed
 consumers, eval/benchmark/A2A smoke. Full static, detached E2E compile, real-engine,
 security, and local/release `make check`/`make coverage` scope is unchanged.
-Never run tidy alongside tests in one checkout: it edits module files temporarily.
+`tidy-check` runs `GOWORK=off go mod tidy -diff` for the three workspace modules
+and both detached E2Es. Only task-agent uses a temporary alternate manifest
+with a local root replacement. Use this check to preserve the example's explicit
+root requirement, which `go work sync` can drop.
 
-Successful coverage shards upload exact module/commit manifests. The final gate
-requires this run's six artifacts and 15 profiles, rejects stale/incomplete/
+Successful coverage shards upload exact package-group/commit manifests. The
+final gate requires this run's six artifacts and 15 profiles, rejects stale/incomplete/
 unexpected/malformed data, then computes the existing source-block union and
 **70% statement floor**. Duplicate blocks count once; zero-execution statements
 stay in the denominator; shard percentages are never averaged. TS floors are
@@ -265,9 +269,10 @@ Main always recommends full. A candidate is not proof an unexecuted test passes.
 
 The collector validates full SHAs/checkout and a unique merge base, then reads a
 NUL-delimited `--no-renames` diff: old/new rename paths and deletions are retained,
-without API file-count caps. Declared internal require/replace graphs cover all
-workspace modules and both detached E2Es across base/merge-base/head/checkout;
-old edges remain in the reverse closure, and the longest module path owns a file.
+without API file-count caps. For each base, merge base, head and checkout, the
+collector validates the five module identities and reads Go package references
+including tests and platform-specific files. The longest directory path owns a
+file. Both old and new dependencies contribute to the reverse closure.
 Incomplete/unknown/ambiguous data falls back to full. No PR body, source contents,
 raw Git error, environment or credentials are reported. This over-approximation
 is not a whole-program or cross-language contract proof.

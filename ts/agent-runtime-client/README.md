@@ -12,9 +12,9 @@ Use the last published coordinated beta.23 archive:
 pnpm add https://github.com/orz-i/Gaoge-Agent-Runtime/releases/download/v0.1.0-beta.23/orz-i-agent-runtime-client-0.1.0-beta.23.tgz
 ```
 
-The beta.24 archive is a development candidate and must not be installed
-until the root and all eleven module tags are published on the same commit,
-with the release workflow and no-replace consumers verified. Beta packages
+The current Beta archive is a development candidate and must not be installed
+until the single root Go module tag is published with the release workflow and
+no-replace consumers verified. Beta packages
 are GitHub Release archives, not npm registry releases.
 
 The package declares Node.js >=20 for consumers. The contributor and release

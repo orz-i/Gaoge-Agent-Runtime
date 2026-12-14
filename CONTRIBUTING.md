@@ -89,7 +89,7 @@ test pass.
 ## Commits and releases
 
 Use Conventional Commits and keep commits focused so behavior, tests, and
-release metadata can be reviewed independently. Beta releases are coordinated
-version cohorts: all released Go modules and the TypeScript archive move
-together. See [docs/releasing.md](docs/releasing.md) for the tag and release
-workflow.
+release metadata can be reviewed independently. Beta releases use one root Go
+module tag with the TypeScript archive. The task-agent example and Provider
+Transport have separate module lifecycles. See [docs/releasing.md](docs/releasing.md)
+for the tag and release workflow.

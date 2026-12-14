@@ -1,7 +1,8 @@
 # Releasing a Beta
 
-The repository uses one root release tag plus one Go module tag per module. All
-tags for a release must point to the same accepted commit.
+The Runtime Beta cohort uses one root Go module and one root release tag. The
+developer-only task-agent example, Provider Transport, and detached integration
+consumers remain separate modules and are not additional Runtime release tags.
 
 ## Pull request description quality
 
@@ -39,13 +40,14 @@ avoid vague summaries and unrelated promotion.
 
 ## Preconditions
 
-1. Update `VERSION`, package metadata, internal Go requirements, and the
-   changelog in one pull request.
+1. Update `VERSION`, release metadata, the TypeScript package version, notes
+   and changelog in one pull request. The root module has no sibling version
+   pins. The development example and detached consumers use local source.
 2. Run `pnpm install --frozen-lockfile`, then `make beta` on one fixed candidate. It runs the complete static and consumer checks, race, coverage (ordinary tests execute here once), security, real PostgreSQL/Redis, and OpenTelemetry Collector gates. The full task-agent corpus remains in race and coverage. Keep actual results, SHA/tree and an independent acceptance decision; failed or unavailable checks are not passes. If the pinned Collector is unreachable, preload it or use an approved mirror/digest rather than skipping it.
 3. Merge the accepted candidate to protected `main` and compare the resulting Git tree to the tested candidate tree. A squash commit may have a different SHA but must have the same tree. If the tree differs, requalify the final tree before tagging.
 4. Keep npm registry publication disabled for all prereleases. Beta artifacts
-   are Go module tags and the TypeScript archive attached to GitHub Releases;
-   no npm publication credentials are required.
+   are the root Go tag and the TypeScript archive attached to GitHub Releases.
+   No npm publication credentials are required.
 
 On Windows, add an existing POSIX shell (for example Git's `bin` directory) to
 `PATH` and run `make SHELL=sh beta`; the Makefile includes POSIX environment
@@ -60,17 +62,21 @@ the Go/OpenAPI wire tests and the clean Go/packed TypeScript consumer gate;
 `make integration` checks populated-store migration reapplication on real
 PostgreSQL. These checks do not establish compatibility with older releases.
 
-## Create and push tags
+## Create and push the root tag
 
 ```bash
 # Run ONLY after the release candidate is reviewed and merged to main.
 node scripts/release-tags.mjs --version "$(cat VERSION)"
 node scripts/release-tags.mjs --version "$(cat VERSION)" --create
-# Use the full atomic git push command printed by release-tags.mjs.
+# Use the git push command printed by release-tags.mjs.
 # NEVER move existing immutable tags.
 ```
 
-The canonical module list lives in `agent-runtime-boundary.json` (currently 13 coordinated Go modules, excluding the independent Provider Transport and developer-only task-agent). The root and every module tag must point to the same accepted merge commit. Go and TypeScript source consumers are checked during candidate acceptance; published Go consumers must resolve the actual public versions with no replacements and checksum verification enabled.
+The canonical module list lives in `agent-runtime-boundary.json` and contains
+`github.com/orz-i/Gaoge-Agent-Runtime`. The single `vX.Y.Z-beta.N` tag must point
+to the accepted merge commit. Go and TypeScript source consumers are checked
+during candidate acceptance; published Go consumers must resolve the actual
+public version with no replacements and checksum verification enabled.
 
 ## Publish the accepted commit
 
@@ -103,9 +109,9 @@ gh workflow run release.yml --ref main \
   -f acceptance_comment="<comment ID>"
 ```
 
-The publisher verifies the immutable tag set and accepted tree before installing
-build dependencies. It runs the public no-replace Go consumer gate, resolves
-standalone SQLite with public checksums, builds and verifies the actual packed
+The publisher verifies the immutable root tag and accepted tree before installing
+build dependencies. It runs all 13 public Go consumers without replacements,
+tests both SQLite packages with `GOWORK=off`, builds and verifies the packed
 TypeScript archive, then creates the GitHub prerelease with the reviewed notes
 and acceptance link. It does not rerun the complete local candidate matrix or
 start database services. Full candidate acceptance and publication are separate

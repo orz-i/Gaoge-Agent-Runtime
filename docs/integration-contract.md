@@ -8,11 +8,12 @@ prereleases and supports only the latest Beta.
 
 ## Choose one release
 
-Pin every consumed Go module to the same exact prerelease tag and the TypeScript
-client to that release's GitHub archive. The server's HTTP adapter, Go Runtime,
-Harness and persistence modules belong to that same release cohort. Do not
-combine client, worker and schema versions based only on their shared HTTP
-`v1` path. Mixed-release rolling upgrades are not currently covered by the gate.
+Pin `github.com/orz-i/Gaoge-Agent-Runtime` to one exact prerelease tag and the
+TypeScript client to that release's GitHub archive. Runtime, Harness, HTTP,
+protocol and persistence packages share this root module without changing
+their import paths. Do not combine client, worker and schema versions based
+only on their shared HTTP `v1` path. Mixed-release rolling upgrades are not
+currently covered by the gate.
 
 Use the root README's tested toolchain for release validation. The TypeScript
 package's Node.js >=20 engine declaration is a consumer minimum; the workspace
@@ -43,8 +44,8 @@ that count is unavailable. Text-only fallback is restricted to the
 canonical typed request.
 
 The checked external consumers live in [contracts/consumers/go](../contracts/consumers/go).
-They pin constructor signatures for all nine Go modules in the current Beta.11 release cohort and explicitly spell
-out the Kernel Store, Harness Store, model, tool, worker and Run-authorizer
+The 13 Runtime consumers pin constructor signatures across the root module and
+explicitly spell out the Kernel Store, Harness Store, model, tool, worker and Run-authorizer
 interfaces. Required port methods cannot be added silently behind an embedded
 SDK interface. The core consumer also runs a complete Agent with a local model
 adapter, and the HTTP consumer mounts and calls the Run route.
@@ -87,7 +88,7 @@ they do not introduce a separate public TypeScript DTO.
 
 ## PR #164 persistence cutover
 
-1. Pin all modules and client artifacts to the same candidate. Rehearse the
+1. Pin the root module and client archive to the same candidate. Rehearse the
    cutover with the previous writer and a recoverable backup, including its
    waiting Runs, unresolved external operations, product projections and queue.
 2. Stop admitting work to the previous profile. Drain or quarantine original
