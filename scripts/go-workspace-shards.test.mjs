@@ -4,8 +4,8 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpat
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { allGoModules, coverageProfileName, detachedModules, modules, raceShards, selectModules, shards, validateLayout } from "./go-workspace-layout.mjs";
-import { taskAgentModule, taskAgentRaceRuns, taskAgentRaceSeeds } from "./go-task-agent-shards.mjs";
+import { allGoModules, coverageProfileName, detachedModules, focusedRaceShards, modules, raceShards, selectModules, shards, validateLayout } from "./go-workspace-layout.mjs";
+import { taskAgentFullRaceOnlyTests, taskAgentModule, taskAgentPackage, taskAgentRaceRuns, taskAgentRaceSeeds } from "./go-task-agent-shards.mjs";
 import { mergeGoCoverage } from "./merge-go-coverage.mjs";
 import { writeGoCoverageReport } from "./go-coverage-report.mjs";
 
@@ -36,6 +36,9 @@ test("shards partition all 15 go.work modules exactly once, including the nested
     if (label !== "task-agent") assert.deepEqual(raceShards[label], selected);
   }
   for (const label of Object.keys(taskAgentRaceSeeds)) assert.deepEqual(raceShards[label], [taskAgentModule]);
+  validateLayout(focusedRaceShards);
+  assert.deepEqual(focusedRaceShards["task-agent-focused"], [taskAgentModule]);
+  assert.deepEqual(selectModules("race", ["--shard=task-agent-focused"]), { selected: [taskAgentModule], shard: "task-agent-focused" });
   for (const mode of ["test", "race", "coverage"]) {
     assert.deepEqual(selectModules(mode, []).selected, modules);
     assert.equal(selectModules(mode, []).shard, null);
@@ -46,6 +49,7 @@ test("shards partition all 15 go.work modules exactly once, including the nested
   for (const [mode, args] of [["lint", ["--shard=core"]], ["coverage", ["--shard=missing"]],
     ["race", ["--shard="]], ["race", ["--shard=core", "--shard=sqlite"]], ["test", ["--run=small"]],
     ["race", ["--shard=task-agent"]], ["coverage", ["--shard=task-agent-command"]],
+    ["coverage", ["--shard=task-agent-focused"]], ["test", ["--shard=task-agent-focused"]],
     ["test", ["--shard=task-agent-command"]], ["race", ["--shard=task-agent-command", "--run=small"]]]) {
     assert.throws(() => selectModules(mode, args), /known --shard/u);
   }
@@ -144,7 +148,7 @@ if (args.includes('-json')) {
     if (process.env.INVENTORY_MODE === 'duplicate') inventory.push(inventory[0]);
     for (const entry of inventory) emit({ Action: 'output', Package: entry.package, Output: entry.test + '\\n' });
   } else {
-    const pkg = args.find(arg => arg.startsWith('example.com/'));
+    const pkg = args[2];
     const pattern = new RegExp(args.find(arg => arg.startsWith('-run=')).slice('-run='.length));
     let selected = inventory.filter(entry => entry.package === pkg && pattern.test(entry.test));
     if (process.env.EXECUTION_MODE === 'empty') selected = [];
@@ -174,7 +178,7 @@ if (args.includes('-json')) {
   }
   const calls = path.join(directory, "calls");
   const inventory = [
-    ...Object.values(taskAgentRaceSeeds).map((name) => ({ package: "example.com/task-agent", test: name })),
+    ...taskAgentFullRaceOnlyTests.map((name) => ({ package: taskAgentPackage, test: name })),
     ...Array.from({ length: 16 }, (_, index) => ({ package: "example.com/task-agent/extra", test: `TestExtra${index}` })),
     { package: "example.com/task-agent", test: "ExampleTask" }, { package: "example.com/task-agent", test: "FuzzTask" },
   ];
@@ -187,7 +191,7 @@ if (args.includes('-json')) {
     });
   };
   for (const mode of ["test", "race", "coverage"]) {
-    for (const [shard, selected] of Object.entries(mode === "race" ? raceShards : shards)) {
+    for (const [shard, selected] of Object.entries(mode === "race" ? { ...raceShards, ...focusedRaceShards } : shards)) {
       const result = run(mode, [`--shard=${shard}`]);
       assert.equal(result.status, 0, result.stderr);
       const commands = readFileSync(calls, "utf8").trim().split("\n").map(JSON.parse);
@@ -263,7 +267,8 @@ test("CI runs each full coverage/race shard, collects complete artifacts, and re
   const ci = read(".github/workflows/ci.yml");
   const makefile = read("Makefile");
   const matrixes = [...ci.matchAll(/shard: \[([^\]]+)\]/gu)].map((match) => match[1].split(", "));
-  assert.deepEqual(matrixes, [Object.keys(raceShards), Object.keys(shards)]);
+  assert.deepEqual(matrixes, [Object.keys(shards)]);
+  assert.ok(ci.includes("shard: ${{ fromJSON(needs.race-plan.outputs.shards) }}"));
   assert.equal([...ci.matchAll(/fail-fast: false/gu)].length, 4);
   assert.match(ci, /coverage --shard=\$\{\{ matrix.shard \}\}/u);
   assert.match(ci, /race --shard=\$\{\{ matrix.shard \}\}/u);

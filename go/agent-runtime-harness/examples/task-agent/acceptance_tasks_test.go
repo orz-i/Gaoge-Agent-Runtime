@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -15,17 +16,34 @@ import (
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/tools"
 )
 
-func TestAcceptanceCommandRunsDistinctArtifactOracles(t *testing.T) {
-	ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
+// Run the seven real fixtures once per test binary. Each report consumer
+// decodes its own maps and slices, including each individual tampering case.
+var acceptanceFixtureOutput = sync.OnceValues(func() ([]byte, int) {
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
 	var output bytes.Buffer
-	if code := runCommand(ctx, []string{"-mode=acceptance"}, nil, &output); code != 0 {
-		t.Fatalf("acceptance command failed: code=%d output=%s", code, output.String())
+	code := runCommand(ctx, []string{"-mode=acceptance"}, nil, &output)
+	return output.Bytes(), code
+})
+
+func fixtureReport(t *testing.T) acceptanceReport {
+	t.Helper()
+	output, code := acceptanceFixtureOutput()
+	if code != 0 {
+		t.Fatalf("acceptance command failed: code=%d output=%s", code, output)
 	}
 	var report acceptanceReport
-	if err := json.Unmarshal(output.Bytes(), &report); err != nil {
+	if err := json.Unmarshal(output, &report); err != nil {
 		t.Fatal(err)
 	}
+	if err := validateAcceptanceReport(report); err != nil {
+		t.Fatal(err)
+	}
+	return report
+}
+
+func TestAcceptanceCommandRunsDistinctArtifactOracles(t *testing.T) {
+	report := fixtureReport(t)
 	if report.Version != acceptanceVersion || !report.FixtureOnly || report.Mode != "fixture" || report.Requested != 7 || report.Attempted != 7 || report.Processed != 7 || report.Attempts != 1 || report.GoVersion == "" {
 		t.Fatalf("fixture tasks were mislabeled as model-quality evidence: %+v", report)
 	}
@@ -192,14 +210,6 @@ func TestAcceptanceUnsignedDocumentDistractorFailsTaskOutcome(t *testing.T) {
 }
 
 func TestAcceptanceReportRejectsPlannedProcessedAndOutcomeTampering(t *testing.T) {
-	var output bytes.Buffer
-	if code := runCommand(t.Context(), []string{"-mode=acceptance"}, nil, &output); code != 0 {
-		t.Fatalf("fixture report failed: %s", output.String())
-	}
-	var original acceptanceReport
-	if err := json.Unmarshal(output.Bytes(), &original); err != nil {
-		t.Fatal(err)
-	}
 	mutations := []struct {
 		name string
 		edit func(*acceptanceReport)
@@ -216,14 +226,9 @@ func TestAcceptanceReportRejectsPlannedProcessedAndOutcomeTampering(t *testing.T
 	}
 	for _, mutation := range mutations {
 		t.Run(mutation.name, func(t *testing.T) {
-			copy := original
-			copy.Cases = append([]string(nil), original.Cases...)
-			copy.TaskFamilyPlannedCounts = cloneIntCounts(original.TaskFamilyPlannedCounts)
-			copy.TaskFamilyProcessedCounts = cloneIntCounts(original.TaskFamilyProcessedCounts)
-			copy.Results = append([]acceptanceResult(nil), original.Results...)
-			copy.Results[0].Checks = cloneBoolChecks(original.Results[0].Checks)
-			mutation.edit(&copy)
-			if err := validateAcceptanceReport(copy); err == nil {
+			report := fixtureReport(t)
+			mutation.edit(&report)
+			if err := validateAcceptanceReport(report); err == nil {
 				t.Fatal("tampered acceptance report was accepted")
 			}
 		})
@@ -256,14 +261,7 @@ func TestAcceptancePartialReportPreservesUnrunFamilies(t *testing.T) {
 }
 
 func TestAcceptanceStartedFailureCanStopBeforeArtifactOracle(t *testing.T) {
-	var output bytes.Buffer
-	if code := runCommand(t.Context(), []string{"-mode=acceptance"}, nil, &output); code != 0 {
-		t.Fatalf("fixture acceptance run failed: %s", output.String())
-	}
-	var report acceptanceReport
-	if err := json.Unmarshal(output.Bytes(), &report); err != nil {
-		t.Fatal(err)
-	}
+	report := fixtureReport(t)
 	failed := report.Results[0]
 	failed.AgentCompleted = false
 	failed.OutcomePassed = false
@@ -283,14 +281,7 @@ func TestAcceptanceStartedFailureCanStopBeforeArtifactOracle(t *testing.T) {
 }
 
 func TestAcceptanceStopsAfterFirstFailedOutcomeAndKeepsOriginalDenominator(t *testing.T) {
-	var output bytes.Buffer
-	if code := runCommand(t.Context(), []string{"-mode=acceptance"}, nil, &output); code != 0 {
-		t.Fatalf("fixture report failed: %s", output.String())
-	}
-	var report acceptanceReport
-	if err := json.Unmarshal(output.Bytes(), &report); err != nil {
-		t.Fatal(err)
-	}
+	report := fixtureReport(t)
 	failed := report.Results[0]
 	failed.OutcomePassed = false
 	failed.Failure = "task_outcome_failed"
@@ -308,22 +299,6 @@ func TestAcceptanceStopsAfterFirstFailedOutcomeAndKeepsOriginalDenominator(t *te
 	if err := validateAcceptanceReport(partial); err == nil {
 		t.Fatal("report accepted work after the first failed case")
 	}
-}
-
-func cloneIntCounts(source map[string]int) map[string]int {
-	result := make(map[string]int, len(source))
-	for key, value := range source {
-		result[key] = value
-	}
-	return result
-}
-
-func cloneBoolChecks(source map[string]bool) map[string]bool {
-	result := make(map[string]bool, len(source))
-	for key, value := range source {
-		result[key] = value
-	}
-	return result
 }
 
 func TestAcceptanceLiveIsExplicitAndDoesNotChangeLegacyModes(t *testing.T) {

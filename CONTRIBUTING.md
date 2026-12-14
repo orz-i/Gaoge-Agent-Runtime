@@ -15,6 +15,7 @@ checks before submitting a change:
 
 ```bash
 make unit       # Go + TypeScript unit tests
+node scripts/go-workspace.mjs race --shard=task-agent-focused  # local task-agent feedback
 make check      # format/tidy/vet/test/race/lint/build/consumer contracts
 make coverage   # repository coverage floors
 make integration # real PostgreSQL and Redis recovery/concurrency suites
@@ -25,9 +26,14 @@ make security   # govulncheck + high/critical pnpm advisory gate
 npm advisory registry. A network failure is intentionally not treated as a
 successful security scan.
 
-CI reports static/consumer checks separately from complete Go coverage and race
-matrices. Ordinary CI unit validation is performed by coverage, without an extra
-plain test pass. `make beta` is the complete one-time local candidate gate: coverage replaces the separate ordinary test pass, and race, security, real backends and consumers remain required. The publisher verifies the accepted merged tree and public artifacts without repeating that gate. Timed entry points include `make ci-static` and `make ci-consumers`;
+CI runs all ordinary Go tests under coverage. Ready PRs with a known scope
+outside task-agent and its dependencies use one focused task-agent race job.
+Other Ready PRs, main pushes and manual milestones run all four task-agent
+race shards. Every other module always gets its full race suite in these runs.
+`make beta` runs complete candidate validation including full race, coverage,
+security, real backends and consumers. The publisher verifies the accepted
+merged tree and public artifacts. Timed entry points include `make ci-static`
+and `make ci-consumers`.
 `node scripts/go-workspace.mjs race --shard=sqlite` reproduces one complete shard.
 See [CI governance](docs/ci-governance.md) for coverage-union validation, cache
 scope, timing evidence, and the staged PR-description cutover. Run coverage

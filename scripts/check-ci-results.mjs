@@ -2,7 +2,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 export const requiredJobs = [
-  "quality-main", "race", "release-commands-windows", "sqlite-windows", "coverage-go", "coverage", "security", "integration-shards", "integration", "observability",
+  "quality-main", "race", "race-plan", "release-commands-windows", "sqlite-windows", "coverage-go", "coverage", "security", "integration-shards", "integration", "observability",
 ];
 export const fastJobs = ["quality-main", "security", "fast-native"];
 

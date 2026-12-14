@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   discoverTaskAgentRaceTests, parseTaskAgentRaceInventory, partitionTaskAgentRaceTests,
-  taskAgentRaceRuns, taskAgentRaceSeeds, validateTaskAgentRaceShards,
+  taskAgentFullRaceOnlyTests, taskAgentPackage, taskAgentRaceRuns, taskAgentRaceSeeds, validateTaskAgentRaceShards,
 } from "./go-task-agent-shards.mjs";
 
 const pkg = "example.com/task-agent";
@@ -70,23 +70,15 @@ test("race shards deterministically partition the full inventory with all four h
   }
 });
 
-test("measured Acceptance tests are explicitly spread across all four race shards", () => {
-  const heavy = [
-    ["TestAcceptanceStartedFailureCanStopBeforeArtifactOracle", 24.63],
-    ["TestAcceptanceCommandRunsDistinctArtifactOracles", 24.53],
-    ["TestAcceptanceStopsAfterFirstFailedOutcomeAndKeepsOriginalDenominator", 23.95],
-    ["TestAcceptanceReportRejectsPlannedProcessedAndOutcomeTampering", 23.56],
-    ["TestAcceptanceTaskVariantsHaveDifferentFrozenIdentities", 15.59],
-    ["TestAcceptanceCodeOracleRejectsPublicTestOverfit", 14.49],
-    ["TestAcceptancePublicTestsMustCoverFinalSavedSource", 7.18],
-    ["TestQualityCandidatesRecoverAllDistractorsViaRealAgentAndRecovery", 6.97],
-  ];
-  const groups = partitionTaskAgentRaceTests([...inventory, ...heavy.map(([name]) => ({ package: pkg, test: name }))]);
-  const costs = Object.values(groups).map((entries) => heavy.reduce((sum, [name, cost]) =>
-    sum + (entries.some((entry) => entry.test === name) ? cost : 0), 8.6));
-  assert.ok(Math.max(...costs) - Math.min(...costs) < 8, JSON.stringify(costs));
-  assert.equal(new Set(heavy.slice(0, 4).map(([name]) => Object.keys(groups).find((label) =>
-    groups[label].some((entry) => entry.test === name)))).size, 4);
+const reviewed = taskAgentFullRaceOnlyTests.map((test) => ({ package: taskAgentPackage, test }));
+
+test("full race executes the four report consumers in one test binary, separate from candidate navigation", () => {
+  const groups = partitionTaskAgentRaceTests(reviewed);
+  const consumers = ["TestAcceptanceCommandRunsDistinctArtifactOracles", "TestAcceptanceReportRejectsPlannedProcessedAndOutcomeTampering",
+    "TestAcceptanceStartedFailureCanStopBeforeArtifactOracle", "TestAcceptanceStopsAfterFirstFailedOutcomeAndKeepsOriginalDenominator"];
+  const reports = Object.values(groups).find((entries) => consumers.every((name) => entries.some((entry) => entry.test === name)));
+  assert.ok(reports);
+  assert.ok(!reports.some((entry) => entry.test === "TestQualityCandidatesRecoverAllDistractorsViaRealAgentAndRecovery"));
 });
 
 test("partition validation rejects missing seeds, unknown, duplicate, missing, and empty assignments", () => {
@@ -134,4 +126,22 @@ test("each package executes only anchored escaped top-level names, retaining all
     }
   }
   assert.throws(() => taskAgentRaceRuns(inventory, "task-agent"), /unknown/u);
+});
+
+test("focused race defers exactly 12 package-qualified identities, retaining new tests and namesakes", () => {
+  assert.equal(reviewed.length, 12);
+  const keep = [...inventory, { package: taskAgentPackage, test: "TestNewRegression" },
+    { package: taskAgentPackage, test: `${reviewed[0].test}Extended` }, { package: `${taskAgentPackage}/child`, test: reviewed[0].test }];
+  const all = [...reviewed, ...keep];
+  const runs = taskAgentRaceRuns(all, "task-agent-focused");
+  assert.deepEqual(runs, taskAgentRaceRuns([...all].reverse(), "task-agent-focused"));
+  assert.deepEqual(runs.flatMap(({ expectedTests }) => expectedTests).map(key).sort(), keep.map(key).sort());
+  for (const { args, expectedTests } of runs) {
+    const pattern = new RegExp(args[4].slice("-run=".length));
+    assert.deepEqual(all.filter((entry) => entry.package === args[2] && pattern.test(entry.test)).map(key).sort(), expectedTests.map(key).sort());
+  }
+  const drift = all.slice(1);
+  assert.deepEqual(taskAgentRaceRuns(drift, "task-agent-focused").flatMap(({ expectedTests }) => expectedTests).map(key).sort(), drift.map(key).sort());
+  assert.throws(() => taskAgentRaceRuns(reviewed, "task-agent-focused"), /empty focused/u);
+  assert.throws(() => taskAgentRaceRuns([...all, reviewed[0]], "task-agent-focused"), /duplicate/u);
 });

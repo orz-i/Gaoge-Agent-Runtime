@@ -41,6 +41,8 @@ export const raceShards = Object.fromEntries(Object.entries(shards).flatMap(([na
   name === "task-agent"
     ? ["command", "oracle", "navigation", "treatment"].map((suffix) => [`task-agent-${suffix}`, [...selected]])
     : [[name, selected]]));
+export const focusedRaceShards = Object.fromEntries(Object.entries(shards).map(([name, selected]) =>
+  [name === "task-agent" ? "task-agent-focused" : name, selected]));
 
 export function validateLayout(groups = shards) {
   const selected = Object.values(groups).flat();
@@ -54,7 +56,7 @@ export function validateLayout(groups = shards) {
 export function selectModules(mode, args) {
   validateLayout();
   if (!args.length) return { selected: mode === "tidy-check" ? allGoModules : modules, shard: null };
-  const groups = mode === "race" ? raceShards : shards;
+  const groups = mode === "race" ? { ...raceShards, ...focusedRaceShards } : shards;
   const match = args.length === 1 && /^--shard=([a-z-]+)$/u.exec(args[0]);
   const shard = match?.[1];
   if (!["test", "race", "coverage"].includes(mode) || !Object.hasOwn(groups, shard ?? "")) {

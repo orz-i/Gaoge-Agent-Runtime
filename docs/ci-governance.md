@@ -8,8 +8,8 @@ required check names and branch protection are unchanged.
 | Profile | Trigger | Evidence |
 | --- | --- | --- |
 | Fast | Draft PR | `Fast CI (Draft task feedback)`: shared static/consumer/security checks, TS tests, complete non-Memory Core tests, focused Harness and Memory/native SQLite/actual PostgreSQL contracts, targeted Race, additional affected optional modules |
-| Full | Ready PR and every main push | Both existing required CI aggregates, complete Go/Race matrices, coverage union and floor, all four real-engine suites, Windows, consumers and security; Collector additionally on main |
-| Full milestone | Explicit `workflow_dispatch` on the selected branch | Same full test scope as Ready PR, distinctly named **non-merge** aggregates; does not validate the PR merge context or replace required checks |
+| Full | Ready PR and every main push | Both required CI aggregates, all Go unit tests, the required race matrix below, coverage union and floor, all four real-engine suites, Windows, consumers and security. Main also runs Collector. |
+| Full milestone | Explicit `workflow_dispatch` on the selected branch | Complete race matrix and Ready PR suites with distinctly named **non-merge** aggregates. Only the PR workflow can satisfy the required merge checks. |
 | Release | Immutable Beta tags | Existing release gate, unchanged |
 
 Draft **intentionally leaves both required Full contexts non-success**. GitHub
@@ -128,7 +128,7 @@ CI trigger/validator only after restoring the independent required check.
 ## Required checks and advisory reports
 
 The existing **Unit, race, lint, and release consumers** name is unchanged. Its
-`always()` aggregator requires static/consumer, complete coverage/race matrices,
+`always()` aggregator requires static/consumer, complete coverage, the race plan and its entire matrix,
 coverage floors, vulnerability audit, Windows safety, and real-engine checks.
 Missing, failed, cancelled, unexpected skipped, or unknown dependencies block.
 Only Collector E2E may be skipped for non-main Full runs; it must pass on main pushes. Independent
@@ -175,9 +175,9 @@ CI_TIMING_DIRECTORY="$PWD/artifacts/ci-timings" node scripts/ci-timings.mjs --su
 
 `scripts/go-workspace-layout.mjs` partitions all 15 workspace modules exactly
 once in the full coverage matrix, with `fail-fast: false` and isolated runners.
-The race matrix uses the same module ownership, but divides nested task-agent
-tests across four independent jobs. Historically expensive SQLite and Harness
-SQLite retain independent jobs. Core and independent Transport remain mandatory.
+The race matrix uses the same module ownership. Only the nested task-agent
+example has two race profiles. SQLite and Harness SQLite retain independent
+jobs. Core and independent Transport remain mandatory.
 
 | Shard | Modules |
 | --- | --- |
@@ -185,22 +185,35 @@ SQLite retain independent jobs. Core and independent Transport remain mandatory.
 | sqlite | Kernel SQLite |
 | harness-sqlite | Harness SQLite |
 | task-agent (coverage) | complete nested task-agent module |
+| task-agent-focused (race) | one job for scoped Ready PRs outside the example and its dependencies |
 | task-agent-command/oracle/navigation/treatment (race) | disjoint complete top-level task-agent tests |
 | harness | Harness, Harness-Postgres |
 | adapters | Provider, MCP, OTel, A2A, ACP, Redis, HTTP, Transport |
 
-All retain `-count=1`, plus the original race or atomic `-coverpkg=./...`
-flags. Ordinary module shards use `./...`. Each task-agent race job discovers
-the compiled Test/Example/Fuzz inventory with race instrumentation, validates
-the union of all four assignments exactly once, then executes its complete
-top-level tests and every child using anchored per-package selectors. Missing
-seeds, duplicates, omissions, unknown identities, empty assignments, and a
-successful process that did not actually run/pass its assigned inventory fail
-validation. New tests enter the deterministic assignment automatically. The four
-40-case lifecycle matrices remain intact; Acceptance tests are spread across
-the jobs. The unsharded local/release race path and full-package task-agent
-coverage remain available and unchanged in scope. No test or assertion is
-removed, and Go's default package timeout is not raised.
+The required `race-plan` job runs `scripts/ci-race-matrix.mjs` against a fresh
+checkout with full history. It recomputes the PR diff and dependency graph.
+Only a scoped Ready PR whose affected modules exclude task-agent gets the
+six-job race matrix. Changes to the example, Core, Harness, Provider, persistence,
+CI, dependencies or release metadata get all nine jobs. Unknown paths, missing
+Git evidence, pushes and manual runs also select all nine. Failure of either
+the plan or the matrix blocks the quality aggregate.
+
+The focused job defers five offline quality matrices and seven fixture acceptance
+tests from race instrumentation. These 12 tests accounted for 89.5% of summed
+top-level task-agent race time in 11 timed runs through 2026-12-14. All 104
+top-level tests still run under atomic coverage. The focused job runs the
+remaining 92, including HTTP, response capture, cancellation, lease fencing
+and recovery. These counts describe the current inventory. Only exact package
+and test names qualify for deferral. New tests enter by default. A missing
+reviewed name restores the complete discovered inventory in that job.
+
+Both profiles discover the compiled Test/Example/Fuzz inventory under `-race`
+and use anchored per-package selectors with `-count=1`. Each selected top-level
+identity must start and pass exactly once, with package success. The four full
+shards partition the entire inventory. The four consumers of the same seven-case
+acceptance command share one binary and decode independent reports from its
+output. This also avoids three redundant fixture builds in ordinary coverage.
+`make go-race`, `make check` and `make beta` retain the complete local race suite.
 
 Coverage execution replaces the extra plain Go pass; Vitest coverage
 replaces the extra TS pass. `ci-consumers` retains build, isolated/packed
@@ -226,6 +239,7 @@ use separate worktrees):
 
 ```bash
 node scripts/go-workspace.mjs race --shard=sqlite
+node scripts/go-workspace.mjs race --shard=task-agent-focused
 CI_TIMING_DIRECTORY="$PWD/artifacts/ci-timings" node scripts/go-workspace.mjs race --shard=task-agent-command
 node scripts/go-workspace.mjs coverage --shard=core
 make ci-static
@@ -238,9 +252,9 @@ never just remove the coverage union/required dependencies.
 ## P2: advisory impact analysis
 
 The optional read-only shadow job publishes `plan.json` and a Markdown summary
-with seven-day retention. It exports **no outputs, skip flags or matrix**. Plans
-remain advisory for Full; the Fast script invokes the same collector directly
-to add optional-module tests to its fixed floor, never to waive Full checks.
+with seven-day retention. It exports **no outputs, skip flags or matrix**.
+The Fast script and required race planner each invoke the collector directly.
+The shadow report has no consumers in the validation jobs.
 
 Candidate scopes include ordinary docs, TS/packed-client README, independent
 Transport, Provider plus task-agent, Harness reverse consumers (including HTTP,

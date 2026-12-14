@@ -138,7 +138,7 @@ const escape = (value) => String(value).replaceAll("&", "&amp;").replaceAll("<",
 
 export function impactSummary(plan) {
   return `## CI impact analysis (shadow only)\n\n` +
-    `**Actual execution: full. No job or test is skipped by this report.**\n\n` +
+    `**No job or test is skipped by this report. The required race planner selects the task-agent profile independently.**\n\n` +
     `Advisory category: ${escape(plan.recommendation)}. Reasons: ${plan.reasons.map(escape).join(", ")}.\n\n` +
     `Focused Go candidates: ${plan.affectedGoModules.map(escape).join(", ") || "none"}.\n\n` +
     `Detached E2E candidates: ${plan.detachedGoModules.map(escape).join(", ") || "none"}.\n\n` +
