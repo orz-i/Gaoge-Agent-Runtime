@@ -2,7 +2,6 @@ package harnesspostgres_test
 
 import (
 	"errors"
-	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-harness-postgres/conformance"
 	"os"
 	"strings"
 	"testing"
@@ -10,6 +9,7 @@ import (
 
 	harness "github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-harness"
 	harnesspostgres "github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-harness-postgres"
+	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-harness-postgres/conformance"
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 )

@@ -1489,6 +1489,8 @@ func turnEventTypeForStatus(status TurnStatus) string {
 		return EventTurnFailed
 	case TurnCancelled:
 		return EventTurnCancelled
+	case TurnAccepted, TurnRunning:
+		return EventTurnStarted
 	default:
 		return EventTurnStarted
 	}
@@ -1626,6 +1628,8 @@ func itemStatusFromTurn(status TurnStatus) ItemStatus {
 		return ItemCancelled
 	case TurnWaitingInput, TurnPausedBudget, TurnPausedUser:
 		return ItemWaiting
+	case TurnAccepted, TurnRunning:
+		return ItemStarted
 	default:
 		return ItemStarted
 	}
