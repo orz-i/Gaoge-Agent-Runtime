@@ -1,9 +1,14 @@
 import type {
   CancelRunRequest,
+  ErrorResponseDTO,
+  GrantHarnessCallAllowanceRequest,
+  HarnessApprovalDecision,
   HarnessTurnFeedEventDTO,
   HarnessTurnSnapshotDTO,
   HarnessTurnStateDTO,
   HarnessTimelinePageDTO,
+  PauseHarnessTurnRequest,
+  ResumeHarnessTurnRequest,
   RunEventPageDTO,
   RunSnapshotDTO,
   RunFeedEventDTO,
@@ -199,8 +204,6 @@ function sseData(block: string): string {
     .trim();
 }
 
-type ErrorResponse = { error?: { code?: string; message?: string; requestID?: string } };
-
 export class RuntimeClient {
   readonly agent: ReturnType<typeof createAgentCapability>;
   readonly harness;
@@ -230,7 +233,7 @@ export class RuntimeClient {
         grantCallAllowance: (
           turnID: string,
           expectedTurnRevision: number,
-          increment: { modelCalls?: number; toolCalls?: number },
+          increment: Partial<Omit<GrantHarnessCallAllowanceRequest, "expectedTurnRevision">>,
           request?: RequestOptions,
         ) => this.request<HarnessTurnSnapshotDTO>(
           `/harness/turns/${pathPart(turnID)}/allowance`,
@@ -240,7 +243,7 @@ export class RuntimeClient {
         pause: (
           turnID: string,
           expectedTurnRevision: number,
-          options: { code?: string; reason?: string } = {},
+          options: Omit<PauseHarnessTurnRequest, "expectedTurnRevision"> = {},
           request?: RequestOptions,
         ) => this.request<HarnessTurnSnapshotDTO>(
           `/harness/turns/${pathPart(turnID)}/pause`,
@@ -250,7 +253,7 @@ export class RuntimeClient {
         resume: (
           turnID: string,
           expectedTurnRevision: number,
-          options: { steeringNote?: string; steeringID?: string } = {},
+          options: Omit<ResumeHarnessTurnRequest, "expectedTurnRevision"> = {},
           request?: RequestOptions,
         ) => this.request<HarnessTurnSnapshotDTO>(
           `/harness/turns/${pathPart(turnID)}/resume`,
@@ -260,7 +263,7 @@ export class RuntimeClient {
         resolveApproval: (
           turnID: string,
           checkpointID: string,
-          decision: "approve" | "reject",
+          decision: HarnessApprovalDecision,
           comment = "",
           request?: RequestOptions,
         ) => {
@@ -295,7 +298,7 @@ export class RuntimeClient {
           ),
         resolveSubtaskApproval: (
           turnID: string, subtaskID: string, checkpointID: string,
-          decision: "approve" | "reject", comment = "", request?: RequestOptions,
+          decision: HarnessApprovalDecision, comment = "", request?: RequestOptions,
         ) => this.request<HarnessTurnSnapshotDTO>(
           `/harness/turns/${pathPart(turnID)}/subtasks/${pathPart(subtaskID)}/approval`,
           { method: "POST", body: JSON.stringify({ checkpointID, decision, comment }) }, request,
@@ -469,9 +472,9 @@ export class RuntimeClient {
 }
 
 async function runtimeAPIError(response: Response): Promise<RuntimeAPIError> {
-  let payload: ErrorResponse = {};
+  let payload: Partial<ErrorResponseDTO> = {};
   try {
-    payload = await response.json() as ErrorResponse;
+    payload = await response.json() as ErrorResponseDTO;
   } catch {
     // Non-JSON failures use stable fallback values.
   }

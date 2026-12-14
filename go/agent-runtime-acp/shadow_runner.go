@@ -2,7 +2,6 @@ package acp
 
 import (
 	"context"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"strings"
@@ -71,11 +70,7 @@ func NewShadowRunner(deps ShadowDependencies) (*ShadowRunner, error) {
 	}
 	return &ShadowRunner{runtime: deps.Runtime, binding: deps.Binding, key: append([]byte(nil), deps.AttestationKey...)}, nil
 }
-func (r *ShadowRunner) signature(snapshot kernel.Snapshot, state remoteState, revision uint64,
-	status kernel.RunStatus, result *kernel.Result, cp *kernel.Checkpoint, code, detail string) ([]byte, error) {
-	state.Proof = ""
-	return handoff.RemoteProofMAC(r.key, proofDomain, snapshot, state, revision, status, result, cp, code, detail)
-}
+func (s *remoteState) SetRemoteProof(proof string) { s.Proof = proof }
 func (r *ShadowRunner) decodeState(snap kernel.Snapshot) (remoteState, error) {
 	var state remoteState
 	if r == nil || snap.Run.Kind != RunKind || decodeRemoteState(snap.State, &state) != nil ||
@@ -83,12 +78,9 @@ func (r *ShadowRunner) decodeState(snap kernel.Snapshot) (remoteState, error) {
 		state.Cwd != r.binding.Cwd {
 		return remoteState{}, ErrBindingChanged
 	}
-	proof := state.Proof
-	state.Proof = ""
-	if !handoff.VerifyRemoteProof(r.key, proofDomain, snap, state, proof) {
+	if !handoff.VerifyRemoteProof(r.key, proofDomain, snap, state, state.Proof) {
 		return remoteState{}, ErrBindingChanged
 	}
-	state.Proof = proof
 	if snap.Run.Status == kernel.RunStatusCompleted && (!state.PromptReturned || state.StopReason != "end_turn") ||
 		snap.Run.Status == kernel.RunStatusCancelled && (!state.PromptReturned || state.StopReason != "cancelled") ||
 		snap.Run.Status == kernel.RunStatusFailed && !state.PromptReturned ||
@@ -100,23 +92,7 @@ func (r *ShadowRunner) decodeState(snap kernel.Snapshot) (remoteState, error) {
 }
 func (r *ShadowRunner) apply(ctx context.Context, snap kernel.Snapshot, state remoteState,
 	mutation kernel.Mutation, start ...json.RawMessage) (kernel.Snapshot, error) {
-	mutation.ErrorCode = strings.TrimSpace(mutation.ErrorCode)
-	mutation.ErrorDetail = strings.TrimSpace(mutation.ErrorDetail)
-	proof, err := r.signature(snap, state, snap.Run.Revision+1, mutation.Status,
-		mutation.Result, mutation.Checkpoint, mutation.ErrorCode, mutation.ErrorDetail)
-	if err != nil {
-		return kernel.Snapshot{}, err
-	}
-	state.Proof = hex.EncodeToString(proof)
-	mutation.State, err = json.Marshal(state)
-	if err != nil {
-		return kernel.Snapshot{}, err
-	}
-	var input json.RawMessage
-	if len(start) == 1 {
-		input = start[0]
-	}
-	return handoff.CommitRemoteEffect(ctx, r.runtime, snap, mutation, r.key, proofDomain, input)
+	return handoff.ApplyRemoteShadow(ctx, r.runtime, r.key, proofDomain, snap, &state, mutation, start...)
 }
 
 func (r *ShadowRunner) RemoteRuntime() *kernel.Runtime {
@@ -134,7 +110,7 @@ func (r *ShadowRunner) MatchesRemoteDelegation(d handoff.Delegation) bool {
 // ObservesFrozenRemoteShadow provides the same read-only proof used by A2A.
 // It never accepts a same-ID native Run, a forged ACP Session or stale binding.
 func (r *ShadowRunner) ObservesFrozenRemoteShadow(rt *kernel.Runtime, d handoff.Delegation, child kernel.Snapshot) bool {
-	if r == nil || rt == nil || rt != r.runtime || !handoff.RemoteGoalOnly(d) ||
+	if r == nil || rt == nil || rt != r.runtime ||
 		child.Run.Kind != RunKind || child.Run.ID != d.ChildRunID ||
 		child.Run.Goal != strings.TrimSpace(d.Goal) ||
 		!r.MatchesRemoteDelegation(d) {
@@ -153,22 +129,9 @@ func (r *ShadowRunner) StartRun(ctx context.Context, req agent.StartRequest) (ke
 		TargetID: r.binding.TargetID, Revision: r.binding.Revision, Cwd: r.binding.Cwd,
 		Version: ProtocolVersion, OpenPending: true,
 	}
-	initial := kernel.Snapshot{Run: kernel.Run{ID: id, Kind: RunKind, Actor: req.Actor,
+	snap, err := handoff.CreateRemoteShadow(ctx, r.runtime, r.key, proofDomain, &state, kernel.CreateRequest{ID: id,
 		LogicalParentRunID: req.LogicalParentRunID,
-		Thread:             req.Thread, RequestID: strings.TrimSpace(req.RequestID), Goal: goal,
-		Revision: 1, Status: kernel.RunStatusRunning}}
-	proof, err := r.signature(initial, state, 1, kernel.RunStatusRunning, nil, nil, "", "")
-	if err != nil {
-		return kernel.Snapshot{}, err
-	}
-	state.Proof = hex.EncodeToString(proof)
-	encoded, err := json.Marshal(state)
-	if err != nil {
-		return kernel.Snapshot{}, err
-	}
-	snap, err := r.runtime.Create(ctx, kernel.CreateRequest{ID: id, Kind: RunKind,
-		LogicalParentRunID: req.LogicalParentRunID,
-		Actor:              req.Actor, Thread: req.Thread, RequestID: req.RequestID, Goal: goal, State: encoded,
+		Actor:              req.Actor, Thread: req.Thread, RequestID: req.RequestID, Goal: goal,
 		Events: []kernel.EventDraft{{Type: "acp.remote_started", Message: "ACP remote intent admitted"}}})
 	if err != nil {
 		return kernel.Snapshot{}, err

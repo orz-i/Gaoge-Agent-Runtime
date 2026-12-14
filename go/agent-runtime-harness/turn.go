@@ -72,24 +72,11 @@ func TurnID(sessionID string, hostTurn HostRef) (string, error) {
 }
 
 func turnStatusFromRuntime(status kernel.RunStatus) (TurnStatus, error) {
-	switch status {
-	case kernel.RunStatusRunning:
-		return TurnRunning, nil
-	case kernel.RunStatusWaitingInput:
-		return TurnWaitingInput, nil
-	case kernel.RunStatusPausedBudget:
-		return TurnPausedBudget, nil
-	case kernel.RunStatusPausedUser:
-		return TurnPausedUser, nil
-	case kernel.RunStatusCompleted:
-		return TurnCompleted, nil
-	case kernel.RunStatusFailed:
-		return TurnFailed, nil
-	case kernel.RunStatusCancelled:
-		return TurnCancelled, nil
-	default:
+	// Only the Harness has an accepted state before physical Run creation.
+	if TurnStatus(status) == TurnAccepted || !validTurnStatus(TurnStatus(status)) {
 		return "", ErrInvalidRequest
 	}
+	return TurnStatus(status), nil
 }
 
 func terminalTurnStatus(status TurnStatus) bool {

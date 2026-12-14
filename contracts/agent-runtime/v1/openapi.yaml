@@ -3,7 +3,7 @@ info:
   title: Agent Runtime API
   version: 1.0.0
   description: >-
-    Endpoints using the strict JSON request decoder accept at most 8 MiB
+    All POST endpoints use strict JSON and accept at most 8 MiB
     (8388608 bytes) of request body. A larger body returns HTTP 413 with
     error code request.body_too_large; malformed or invalid JSON returns 400.
 paths:
@@ -83,6 +83,7 @@ paths:
           content:
             text/event-stream:
               schema: {type: string}
+              x-event-schema: {$ref: '#/components/schemas/RunFeedEvent'}
         '409': {$ref: '#/components/responses/RunFeedCursorExpired'}
         default: {$ref: '#/components/responses/Error'}
   /harness/turns/{turnID}:
@@ -139,6 +140,7 @@ paths:
           content:
             text/event-stream:
               schema: {type: string}
+              x-event-schema: {$ref: '#/components/schemas/HarnessTurnFeedEvent'}
         '409': {$ref: '#/components/responses/HarnessFeedCursorExpired'}
         default: {$ref: '#/components/responses/Error'}
   /harness/turns/{turnID}/approval:
@@ -147,11 +149,13 @@ paths:
       parameters:
         - $ref: '#/components/parameters/HarnessTurnID'
       requestBody:
+        x-max-request-body-bytes: 8388608
         required: true
         content:
           application/json:
             schema: {$ref: '#/components/schemas/ResolveHarnessApprovalRequest'}
       responses:
+        '413': {$ref: '#/components/responses/RequestBodyTooLarge'}
         '200':
           description: Harness approval resolved on the same Turn
           content:
@@ -243,11 +247,13 @@ paths:
         - $ref: '#/components/parameters/HarnessTurnID'
         - $ref: '#/components/parameters/HarnessInteractionID'
       requestBody:
+        x-max-request-body-bytes: 8388608
         required: true
         content:
           application/json:
             schema: {$ref: '#/components/schemas/ResolveHarnessInteractionRequest'}
       responses:
+        '413': {$ref: '#/components/responses/RequestBodyTooLarge'}
         '200':
           description: Harness interaction response recorded on the same Turn
           content:
@@ -260,17 +266,13 @@ paths:
       parameters:
         - $ref: '#/components/parameters/HarnessTurnID'
       requestBody:
+        x-max-request-body-bytes: 8388608
         required: true
         content:
           application/json:
-            schema:
-              type: object
-              additionalProperties: false
-              required: [memberID, goal]
-              properties:
-                memberID: {type: string, minLength: 1, maxLength: 160}
-                goal: {type: string, minLength: 1, maxLength: 200000}
+            schema: {$ref: '#/components/schemas/CreateHarnessSubtaskRequest'}
       responses:
+        '413': {$ref: '#/components/responses/RequestBodyTooLarge'}
         '200':
           description: Updated durable Turn with the manually spawned subtask
           content:
@@ -287,15 +289,13 @@ paths:
           required: true
           schema: {type: string, minLength: 1}
       requestBody:
+        x-max-request-body-bytes: 8388608
         required: true
         content:
           application/json:
-            schema:
-              type: object
-              additionalProperties: false
-              properties:
-                reason: {type: string}
+            schema: {$ref: '#/components/schemas/CancelHarnessSubtaskRequest'}
       responses:
+        '413': {$ref: '#/components/responses/RequestBodyTooLarge'}
         '200':
           description: Updated durable Turn with authoritative subtask and budget projections
           content:
@@ -312,18 +312,13 @@ paths:
           required: true
           schema: {type: string, minLength: 1}
       requestBody:
+        x-max-request-body-bytes: 8388608
         required: true
         content:
           application/json:
-            schema:
-              type: object
-              additionalProperties: false
-              required: [checkpointID, decision]
-              properties:
-                checkpointID: {type: string, minLength: 1}
-                decision: {type: string, enum: [approve, reject]}
-                comment: {type: string}
+            schema: {$ref: '#/components/schemas/ResolveHarnessSubtaskApprovalRequest'}
       responses:
+        '413': {$ref: '#/components/responses/RequestBodyTooLarge'}
         '200':
           description: Updated durable Turn with authoritative subtask and budget projections
           content:
@@ -339,11 +334,6 @@ components:
       schema: {type: string, minLength: 1, maxLength: 128}
     HarnessInteractionID:
       name: interactionID
-      in: path
-      required: true
-      schema: {type: string, minLength: 1, maxLength: 128}
-    HarnessInvocationID:
-      name: invocationID
       in: path
       required: true
       schema: {type: string, minLength: 1, maxLength: 128}
@@ -447,12 +437,15 @@ components:
           type: array
           maxItems: 128
           items: {type: string, maxLength: 255}
+    HarnessApprovalDecision:
+      type: string
+      enum: [approve, reject]
     ResolveHarnessApprovalRequest:
       type: object
       additionalProperties: false
       required: [checkpointID, decision]
       properties:
-        decision: {type: string, enum: [approve, reject]}
+        decision: {$ref: '#/components/schemas/HarnessApprovalDecision'}
         comment: {type: string}
         checkpointID:
           type: string
@@ -494,6 +487,26 @@ components:
       required: [response]
       properties:
         response: {}
+    CreateHarnessSubtaskRequest:
+      type: object
+      additionalProperties: false
+      required: [memberID, goal]
+      properties:
+        memberID: {type: string, minLength: 1, maxLength: 160}
+        goal: {type: string, minLength: 1, maxLength: 200000}
+    CancelHarnessSubtaskRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        reason: {type: string, maxLength: 2000}
+    ResolveHarnessSubtaskApprovalRequest:
+      type: object
+      additionalProperties: false
+      required: [checkpointID, decision]
+      properties:
+        checkpointID: {type: string, minLength: 1, maxLength: 128}
+        decision: {$ref: '#/components/schemas/HarnessApprovalDecision'}
+        comment: {type: string, maxLength: 2000}
     CancelRunRequest:
       type: object
       additionalProperties: false
@@ -549,6 +562,9 @@ components:
         status: {type: string}
         terminal: {type: boolean}
         createdAt: {type: string, format: date-time}
+    HarnessTurnStatus:
+      type: string
+      enum: [accepted, running, waiting_input, paused_budget, paused_user, completed, failed, cancelled]
     HarnessTurn:
       type: object
       additionalProperties: false
@@ -556,12 +572,18 @@ components:
       properties:
         id: {type: string}
         hostTurn: {$ref: '#/components/schemas/HostRef'}
-        status: {type: string, enum: [accepted, running, waiting_input, paused_budget, paused_user, completed, failed, cancelled]}
+        status: {$ref: '#/components/schemas/HarnessTurnStatus'}
         revision: {type: integer, minimum: 1}
         errorCode: {type: string}
         errorDetail: {type: string}
         createdAt: {type: string, format: date-time}
         updatedAt: {type: string, format: date-time}
+    HarnessItemKind:
+      type: string
+      enum: [user_message, user_steering, agent_run, agent_message, tool, approval, delegation, agent_invocation, interaction, artifact, context, diagnostic, budget, subtask]
+    HarnessItemStatus:
+      type: string
+      enum: [started, waiting, completed, failed, cancelled]
     HarnessItem:
       type: object
       additionalProperties: false
@@ -570,10 +592,8 @@ components:
         id: {type: string}
         turnID: {type: string}
         seq: {type: integer, minimum: 1}
-        kind:
-          type: string
-          enum: [user_message, user_steering, agent_run, agent_message, tool, approval, delegation, agent_invocation, interaction, artifact, context, diagnostic, budget, subtask]
-        status: {type: string, enum: [started, waiting, completed, failed, cancelled]}
+        kind: {$ref: '#/components/schemas/HarnessItemKind'}
+        status: {$ref: '#/components/schemas/HarnessItemStatus'}
         hostRef: {$ref: '#/components/schemas/HostRef'}
         invocationID: {type: string}
         parentItemID: {type: string}
@@ -591,15 +611,15 @@ components:
           type: string
           enum: [turn.started, turn.waiting_input, turn.paused_budget, turn.paused_user, turn.completed, turn.failed, turn.cancelled, item.started, item.delta, item.completed]
         itemID: {type: string}
-        itemKind:
-          type: string
-          enum: [user_message, user_steering, agent_run, agent_message, tool, approval, delegation, agent_invocation, interaction, artifact, context, diagnostic, budget, subtask]
+        itemKind: {$ref: '#/components/schemas/HarnessItemKind'}
         delta: {type: string}
         message: {type: string}
         data: {}
         status: {type: string}
         terminal: {type: boolean}
         createdAt: {type: string, format: date-time}
+    HarnessInvocationStatus:
+      $ref: '#/components/schemas/HarnessTurnStatus'
     HarnessAgentInvocation:
       type: object
       additionalProperties: false
@@ -609,7 +629,7 @@ components:
         turnID: {type: string}
         parentItemID: {type: string}
         inputHash: {type: string}
-        status: {type: string, enum: [accepted, running, waiting_input, paused_budget, paused_user, completed, failed, cancelled]}
+        status: {$ref: '#/components/schemas/HarnessInvocationStatus'}
         attempt: {type: integer, minimum: 1}
         outputRefs:
           type: array
@@ -619,6 +639,12 @@ components:
         revision: {type: integer, minimum: 1}
         createdAt: {type: string, format: date-time}
         updatedAt: {type: string, format: date-time}
+    HarnessInteractionKind:
+      type: string
+      enum: [choice, confirmation, input]
+    HarnessInteractionStatus:
+      type: string
+      enum: [waiting, resolved]
     HarnessInteraction:
       type: object
       additionalProperties: false
@@ -628,11 +654,15 @@ components:
         turnID: {type: string}
         invocationID: {type: string}
         parentItemID: {type: string}
+        applicationRef: {$ref: '#/components/schemas/HostRef'}
+        artifactRefs:
+          type: array
+          items: {$ref: '#/components/schemas/HostRef'}
         key: {type: string}
-        kind: {type: string, enum: [choice, confirmation, input]}
+        kind: {$ref: '#/components/schemas/HarnessInteractionKind'}
         schema: {}
         presentation: {}
-        status: {type: string, enum: [waiting, resolved]}
+        status: {$ref: '#/components/schemas/HarnessInteractionStatus'}
         response: {}
         revision: {type: integer, minimum: 1}
         createdAt: {type: string, format: date-time}
@@ -678,11 +708,13 @@ components:
       properties:
         maxLLMCalls: {type: integer, minimum: 0}
         maxToolCalls: {type: integer, minimum: 0}
+        maxHostedToolCalls: {type: integer, minimum: 0}
         maxInputTokens: {type: integer, minimum: 0}
         maxOutputTokens: {type: integer, minimum: 0}
         maxTotalTokens: {type: integer, minimum: 0}
         maxChildRuns: {type: integer, minimum: 0}
         maxConcurrentRuns: {type: integer, minimum: 0}
+        maxConcurrentDescendants: {type: integer, minimum: 0}
         maxOutputBytes: {type: integer, minimum: 0}
         maxStateBytes: {type: integer, minimum: 0}
         maxCostUnits: {type: integer, minimum: 0}
@@ -692,6 +724,7 @@ components:
       properties:
         llmCalls: {type: integer, minimum: 0}
         toolCalls: {type: integer, minimum: 0}
+        hostedToolCalls: {type: integer, minimum: 0}
         inputTokens: {type: integer, minimum: 0}
         outputTokens: {type: integer, minimum: 0}
         totalTokens: {type: integer, minimum: 0}
@@ -715,6 +748,7 @@ components:
         remaining: {$ref: '#/components/schemas/RuntimeBudgetUsage'}
         activeRuns: {type: integer, minimum: 0}
         waitingRuns: {type: integer, minimum: 0}
+        unfinishedDescendants: {type: integer, minimum: 0}
         unknownUsage: {type: boolean}
         cancelled: {type: boolean}
     HarnessSubtask:
@@ -730,7 +764,7 @@ components:
         memberRevision: {type: string}
         goal: {type: string}
         model: {type: string}
-        status: {type: string, enum: [queued, created, running, waiting, waiting_input, waiting_budget, paused, completed, failed, cancelled]}
+        status: {type: string, enum: [queued, running, waiting_input, waiting_budget, paused_budget, paused_user, completed, failed, cancelled]}
         startedAt: {type: string, format: date-time}
         updatedAt: {type: string, format: date-time}
         endedAt: {type: string, format: date-time}

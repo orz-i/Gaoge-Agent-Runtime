@@ -60,13 +60,10 @@ func (shared *Shared) AuthorizedRun(
 type RunOperation string
 
 const (
-	RunOperationRead            RunOperation = "run.read"
-	RunOperationEventsRead      RunOperation = "run.events.read"
-	RunOperationCancel          RunOperation = "run.cancel"
-	RunOperationFeedRead        RunOperation = "run.feed.read"
-	RunOperationApprovalResolve RunOperation = "run.approval.resolve"
-	RunOperationWaitResolve     RunOperation = "run.wait.resolve"
-	RunOperationTraceRead       RunOperation = "run.trace.read"
+	RunOperationRead       RunOperation = "run.read"
+	RunOperationEventsRead RunOperation = "run.events.read"
+	RunOperationCancel     RunOperation = "run.cancel"
+	RunOperationFeedRead   RunOperation = "run.feed.read"
 )
 
 // RunLoader is the minimum authoritative Run source needed by the HTTP edge.

@@ -222,9 +222,7 @@ func (feed *TurnFeed) Subscribe(ctx context.Context, turnID string, afterSeq int
 }
 
 func translateTurnSubscription(
-	ctx context.Context,
-	inner *runfeed.Subscription,
-	events chan<- TurnEvent,
+	ctx context.Context, inner *runfeed.Subscription, events chan<- TurnEvent,
 	errorsChannel chan<- error,
 ) {
 	defer close(events)
@@ -363,12 +361,7 @@ func hostOutputLifecycleFinalized(items []Item, startedID string) bool {
 	return false
 }
 
-func appendItemFact(
-	ctx context.Context,
-	store Store,
-	feed *TurnFeed,
-	item Item,
-) (Item, error) {
+func appendItemFact(ctx context.Context, store Store, feed *TurnFeed, item Item) (Item, error) {
 	createdItem, _, err := appendItemFactWithAdmission(ctx, store, feed, item)
 	return createdItem, err
 }
@@ -376,12 +369,7 @@ func appendItemFact(
 // This Store-provided fresh bit is the sole authority for exactly-once
 // Start admission. A same-ID replay returns the original Item but can never
 // authorize a second physical child dispatch.
-func appendItemFactWithAdmission(
-	ctx context.Context,
-	store Store,
-	feed *TurnFeed,
-	item Item,
-) (Item, bool, error) {
+func appendItemFactWithAdmission(ctx context.Context, store Store, feed *TurnFeed, item Item) (Item, bool, error) {
 	createdItem, created, err := store.AppendItem(ctx, item)
 	if err != nil || !created || feed == nil {
 		return createdItem, created, err

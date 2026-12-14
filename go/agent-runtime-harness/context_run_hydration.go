@@ -171,20 +171,13 @@ func verifiedRunInvocation(ctx context.Context, store Store, executionRefID stri
 // same verified Run ancestry. Handoff isolation restricts Context/Artifact,
 // but descendants still participate in Supervisor shared budgeting.
 func resolveContextTurnForRun(
-	ctx context.Context,
-	store Store,
-	relations ContextRunRelationSource,
-	runID string,
+	ctx context.Context, store Store, relations ContextRunRelationSource, runID string,
 ) (Turn, ContextWindowAccess, error) {
 	turn, access, _, err := resolveContextRunAuthority(ctx, store, relations, runID)
 	return turn, access, err
 }
 
-func contextParentRunID(
-	ctx context.Context,
-	relations ContextRunRelationSource,
-	childRunID string,
-) (string, bool, error) {
+func contextParentRunID(ctx context.Context, relations ContextRunRelationSource, childRunID string) (string, bool, error) {
 	if relations == nil {
 		return "", false, nil
 	}
@@ -209,9 +202,7 @@ func contextParentRunID(
 }
 
 func (p boundedContextPorts) hydrateTurn(
-	ctx context.Context,
-	turnID string,
-	access ContextWindowAccess,
+	ctx context.Context, turnID string, access ContextWindowAccess,
 ) (context.Context, error) {
 	turn, err := loadVerifiedTurn(ctx, p.store, strings.TrimSpace(turnID))
 	if err != nil {

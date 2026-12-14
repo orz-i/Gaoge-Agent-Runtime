@@ -5,10 +5,11 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
-	"sort"
+	"slices"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -27,9 +28,9 @@ func main() {
 	must(yaml.Unmarshal(raw, &doc))
 	var out strings.Builder
 	out.WriteString("// Code generated from contracts/agent-runtime/v1/openapi.yaml; DO NOT EDIT.\n")
-	// Harness contracts are frozen and deliberately remain outside this cut.
-	for _, name := range []string{"ActorRef", "ThreadRef", "StartAgentRunRequest", "CancelRunRequest", "Run", "Event", "RunFeedEvent", "Checkpoint", "Result", "RunSnapshot", "PendingTool", "RunEventPage"} {
-		fmt.Fprintf(&out, "export type %s = %s;\n", typeName(name), ts(doc.Components.Schemas[name], doc.Components.Schemas))
+	schemas := doc.Components.Schemas
+	for _, name := range slices.Sorted(maps.Keys(schemas)) {
+		fmt.Fprintf(&out, "export type %s = %s;\n", typeName(name, schemas), ts(schemas[name], schemas))
 	}
 	out.WriteString("export type RuntimeKind = RunDTO[\"kind\"];\nexport type RunStatus = RunDTO[\"status\"];\n")
 	path := filepath.Join(root, "ts/agent-runtime-client/src/types.gen.ts")
@@ -47,18 +48,18 @@ func main() {
 	must(os.WriteFile(path, []byte(out.String()), 0644))
 }
 
-func typeName(name string) string {
-	if strings.HasSuffix(name, "Request") {
-		return name
+func typeName(name string, schemas map[string]map[string]any) string {
+	if schemas[name]["type"] == "object" && !strings.HasSuffix(name, "Request") {
+		return name + "DTO"
 	}
-	return name + "DTO"
+	return name
 }
 
 func ts(schema map[string]any, schemas map[string]map[string]any) string {
 	if schema == nil {
 		panic("missing edge schema")
 	}
-	for _, key := range []string{"oneOf", "anyOf", "allOf", "not"} {
+	for _, key := range []string{"oneOf", "allOf", "not"} {
 		if _, found := schema[key]; found {
 			panic("unsupported edge schema keyword: " + key)
 		}
@@ -69,10 +70,7 @@ func ts(schema map[string]any, schemas map[string]map[string]any) string {
 		if schemas[name] == nil {
 			panic("unknown schema reference: " + ref)
 		}
-		if name == "ThreadRequest" || name == "TextInputRequest" {
-			return ts(schemas[name], schemas)
-		}
-		return typeName(name)
+		return typeName(name, schemas)
 	}
 	if values, ok := schema["enum"].([]any); ok {
 		parts := make([]string, len(values))
@@ -90,21 +88,22 @@ func ts(schema map[string]any, schemas map[string]map[string]any) string {
 			result = "number"
 		case "array":
 			result = "Array<" + ts(schema["items"].(map[string]any), schemas) + ">"
-		case "object":
+		case "object", nil:
+			// OpenAPI anyOf branches can refine an enclosing object without
+			// repeating its type. A free-form schema ({}) stays unknown.
+			properties, _ := schema["properties"].(map[string]any)
+			if schema["type"] == nil && properties == nil {
+				result = "unknown"
+				break
+			}
 			required := map[string]bool{}
 			if fields, ok := schema["required"].([]any); ok {
 				for _, field := range fields {
 					required[field.(string)] = true
 				}
 			}
-			properties, _ := schema["properties"].(map[string]any)
-			keys := make([]string, 0, len(properties))
-			for key := range properties {
-				keys = append(keys, key)
-			}
-			sort.Strings(keys)
-			parts := make([]string, 0, len(keys))
-			for _, key := range keys {
+			parts := make([]string, 0, len(properties))
+			for _, key := range slices.Sorted(maps.Keys(properties)) {
 				optional := "?"
 				if required[key] {
 					optional = ""
@@ -112,10 +111,20 @@ func ts(schema map[string]any, schemas map[string]map[string]any) string {
 				parts = append(parts, "  "+key+optional+": "+strings.ReplaceAll(ts(properties[key].(map[string]any), schemas), "\n", "\n  ")+";")
 			}
 			result = "{\n" + strings.Join(parts, "\n") + "\n}"
-		case nil:
-			result = "unknown"
 		default:
 			panic(fmt.Sprintf("unsupported edge schema: %v", schema))
+		}
+	}
+	if branches, ok := schema["anyOf"].([]any); ok {
+		alternatives := make([]string, len(branches))
+		for i, branch := range branches {
+			alternatives[i] = ts(branch.(map[string]any), schemas)
+		}
+		union := strings.Join(alternatives, " | ")
+		if result == "unknown" {
+			result = union
+		} else {
+			result += " & (" + union + ")"
 		}
 	}
 	if schema["nullable"] == true {

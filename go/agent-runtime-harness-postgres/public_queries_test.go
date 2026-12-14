@@ -4,44 +4,42 @@ import (
 	"encoding/json"
 	"net/url"
 	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/google/uuid"
 	harness "github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-harness"
 	"gorm.io/driver/postgres"
-	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
 )
 
 func publicQueryStore(t *testing.T) (*Store, *gorm.DB) {
 	t.Helper()
-	dialector := sqlite.Open(filepath.Join(t.TempDir(), "queries.db"))
-	if dsn := os.Getenv("TEST_POSTGRES_DSN"); dsn != "" {
-		admin, err := gorm.Open(postgres.Open(dsn), &gorm.Config{})
-		if err != nil {
-			t.Fatal(err)
-		}
-		schema := "public_queries_" + strings.ReplaceAll(uuid.NewString(), "-", "")
-		if err = admin.Exec("CREATE SCHEMA " + schema).Error; err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() {
-			_ = admin.Exec("DROP SCHEMA " + schema + " CASCADE").Error
-			sqlDB, _ := admin.DB()
-			_ = sqlDB.Close()
-		})
-		parsed, err := url.Parse(dsn)
-		if err != nil {
-			t.Fatal(err)
-		}
-		q := parsed.Query()
-		q.Set("search_path", schema)
-		parsed.RawQuery = q.Encode()
-		dialector = postgres.Open(parsed.String())
+	dsn := strings.TrimSpace(os.Getenv("TEST_POSTGRES_DSN"))
+	if dsn == "" {
+		t.Skip("TEST_POSTGRES_DSN is not configured")
 	}
-	db, err := gorm.Open(dialector, &gorm.Config{})
+	admin, err := gorm.Open(postgres.Open(dsn), &gorm.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	schema := "public_queries_" + strings.ReplaceAll(uuid.NewString(), "-", "")
+	if err = admin.Exec("CREATE SCHEMA " + schema).Error; err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = admin.Exec("DROP SCHEMA " + schema + " CASCADE").Error
+		sqlDB, _ := admin.DB()
+		_ = sqlDB.Close()
+	})
+	parsed, err := url.Parse(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := parsed.Query()
+	q.Set("search_path", schema)
+	parsed.RawQuery = q.Encode()
+	db, err := gorm.Open(postgres.Open(parsed.String()), &gorm.Config{})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -1,0 +1,29 @@
+// Package conformance exercises retry and cancellation across Host and Kernel stores.
+package conformance
+
+import "testing"
+
+func (b Backend) Run(t *testing.T) {
+	t.Run("UnresolvedChildEffectFencesParentRetry", b.UnresolvedChildEffectFencesParentRetry)
+	t.Run("RetriedRootCancellationCleansItsDeferredChildren", b.RetriedRootCancellationCleansItsDeferredChildren)
+	t.Run("HistoricalHandoffDoesNotBlockReplacementTerminalLifecycle", b.HistoricalHandoffDoesNotBlockReplacementTerminalLifecycle)
+	t.Run("RepeatedRetryCancellationPreservesPriorChildReceipts", b.RepeatedRetryCancellationPreservesPriorChildReceipts)
+	t.Run("PreparedChildCancellationSurvivesLeaseOnlyEpochs", b.PreparedChildCancellationSurvivesLeaseOnlyEpochs)
+	t.Run("NativeRootCancellationReplaysEveryDurablePhase", b.NativeRootCancellationReplaysEveryDurablePhase)
+	t.Run("RootPhaseRecoveryReconstructsNativeController", b.RootPhaseRecoveryReconstructsNativeController)
+	t.Run("FailedRootRetryPreservesIndependentTerminalChildProjection", b.FailedRootRetryPreservesIndependentTerminalChildProjection)
+	t.Run("CancellationAdmissionCompetesWithExactRetryAttempt", b.CancellationAdmissionCompetesWithExactRetryAttempt)
+	t.Run("HistoricalChildControlsRejectBeforeIntentAdmission", b.HistoricalChildControlsRejectBeforeIntentAdmission)
+	t.Run("WaitingOnlyHistorySurvivesRetryAndNoRunCancellation", b.WaitingOnlyHistorySurvivesRetryAndNoRunCancellation)
+	t.Run("CancellationProtocolBeforeShadowCreateReturnsExactParentToolReceipt", b.CancellationProtocolBeforeShadowCreateReturnsExactParentToolReceipt)
+	t.Run("CancellationProtocolUnknownEffectsNeverReenterOrBorrowNativeProof", b.CancellationProtocolUnknownEffectsNeverReenterOrBorrowNativeProof)
+	t.Run("CancellationProtocolKernelTerminalDoesNotSignRemoteReceipt", b.CancellationProtocolKernelTerminalDoesNotSignRemoteReceipt)
+	t.Run("CancellationProtocolRootCannotRedispatchUnknownDescendant", b.CancellationProtocolRootCannotRedispatchUnknownDescendant)
+	t.Run("CancellationProtocolOriginalOwnerReconcilesWithoutRedispatch", b.CancellationProtocolOriginalOwnerReconcilesWithoutRedispatch)
+	t.Run("CancellationProtocolNativeDurableCutRecovery", b.CancellationProtocolNativeDurableCutRecovery)
+	t.Run("CancellationProtocolPublicAppendCannotMintClaimsOrReceipts", b.CancellationProtocolPublicAppendCannotMintClaimsOrReceipts)
+	t.Run("CancellationProtocolTerminalCompetesWithNativeAdmission", b.CancellationProtocolTerminalCompetesWithNativeAdmission)
+	t.Run("CancellationProtocolAdmittedCallbackBlocksTerminalUntilOriginalReturn", b.CancellationProtocolAdmittedCallbackBlocksTerminalUntilOriginalReturn)
+	t.Run("RootAgentNativeCancellation", b.RootAgentNativeCancellation)
+	t.Run("CancellationProtocolReopenKeepsOriginalOperation", b.CancellationProtocolReopenKeepsOriginalOperation)
+}

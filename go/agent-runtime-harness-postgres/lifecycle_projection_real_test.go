@@ -9,6 +9,7 @@ import (
 
 	harness "github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-harness"
 	harnesspostgres "github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-harness-postgres"
+	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-harness-postgres/conformance"
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 )
@@ -42,7 +43,7 @@ func TestRealPostgresTerminalInvocationFenceAcrossConnections(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Original native rejection is projected only by the public Runner.
-	r, _, _, _, req := newGenerationHarnessBackend(t, "memory", &generationModel{failFirst: true}, func(generationStore) generationStore { return first })
+	r, _, _, req := conformance.Backend(func(*testing.T) conformance.Fixture { return generationWithHost(first) }).RejectedRoot(t)
 	failed, startErr := r.StartAgentTurn(t.Context(), req)
 	settled, ok := harness.TopLevelInvocation(failed)
 	if !ok || startErr == nil || settled.Status != harness.InvocationFailed || failed.Turn.Status != harness.TurnFailed {

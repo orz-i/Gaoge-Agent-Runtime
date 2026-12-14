@@ -135,19 +135,14 @@ func (handler *ContextArtifactToolHandler) parseReadInput(request tools.Executio
 	return input, nil
 }
 
-func validContextArtifactExecutionRequest(
-	handler *ContextArtifactToolHandler,
-	request tools.ExecutionRequest,
-) bool {
+func validContextArtifactExecutionRequest(handler *ContextArtifactToolHandler, request tools.ExecutionRequest) bool {
 	return handler != nil && handler.store != nil && strings.TrimSpace(request.RunID) != "" &&
 		strings.TrimSpace(request.Call.ID) != "" && request.Call.ToolKey == ContextArtifactToolKey &&
 		json.Valid(request.Call.Arguments)
 }
 
 func (handler *ContextArtifactToolHandler) resolveReadableArtifact(
-	ctx context.Context,
-	runID string,
-	artifactID string,
+	ctx context.Context, runID string, artifactID string,
 ) (runtimecontext.Artifact, error) {
 	// The exact archive is part of the same Context isolation boundary as
 	// the active window. An isolated Specialist or its descendants may not
@@ -400,9 +395,7 @@ func contextArtifactMatchPreviews(runes []rune, positions []int) ([]contextArtif
 }
 
 func contextArtifactExecutionResult(
-	executionID string,
-	artifact runtimecontext.Artifact,
-	page contextArtifactPage,
+	executionID string, artifact runtimecontext.Artifact, page contextArtifactPage,
 ) (tools.ExecutionResult, error) {
 	encode := func() ([]byte, error) {
 		return json.Marshal(struct {

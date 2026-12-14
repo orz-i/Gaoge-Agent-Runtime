@@ -102,10 +102,8 @@ function checkTidy(cwd, modulePath) {
     const replaceProvider = temporaryReplaces && modulePath !== "go/agent-runtime" && modulePath !== "go/agent-runtime-provider";
     const tidyEnv = detached ? { ...process.env, GOWORK: "off" } : process.env;
     const replaceHarness = ["go/agent-runtime-harness-sqlite", "go/agent-runtime-harness-postgres", "go/agent-runtime-http", "go/agent-runtime-acp", "go/agent-runtime-harness/examples/task-agent"].includes(modulePath);
-    // Harness integration tests exercise this same source cohort's three
-    // Kernel Stores; tidy must not resolve unreleased adapters from old tags.
+    // Cross-store tests use local adapters in the detached integration suite.
     const sourceAdapters = {
-      "go/agent-runtime-harness-postgres": ["agent-runtime-postgres", "agent-runtime-sqlite"],
       "go/agent-runtime-harness-sqlite": ["agent-runtime-harness-postgres", "agent-runtime-sqlite", "agent-runtime-postgres"],
     };
     const adapterReplaces = (sourceAdapters[modulePath] ?? []).map((name) => `github.com/orz-i/Gaoge-Agent-Runtime/go/${name}`);

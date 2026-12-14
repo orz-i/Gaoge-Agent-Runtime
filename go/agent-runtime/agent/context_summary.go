@@ -343,10 +343,6 @@ func WorkingStateFromSummaryInvocation(invocation ModelInvocation, response mode
 	return result, nil
 }
 
-func summaryToolFree(request model.Request) bool {
-	return len(request.Tools) == 0 && len(request.HostedTools) == 0 && !request.RequireToolCall && request.HostedToolCallLimit != nil && *request.HostedToolCallLimit == 0
-}
-
 // Retained as a typed assertion in tests and consumption, without a generic
 // candidate callback that could issue another model request.
 func summarySameArtifacts(expected []ContextSummaryArtifactRef, actual []runtimecontext.Artifact) bool {

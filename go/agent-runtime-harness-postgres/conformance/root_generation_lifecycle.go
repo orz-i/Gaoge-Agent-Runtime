@@ -1,0 +1,399 @@
+package conformance
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"testing"
+	"time"
+
+	harness "github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-harness"
+	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/agent"
+	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/budget"
+	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/handoff"
+	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
+	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/model"
+	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/runrelation"
+	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/tools"
+)
+
+type generationModel struct {
+	calls             int
+	failFirst         bool
+	delegateEveryRoot bool
+	continueFirst     bool
+	unknownChild      bool
+}
+
+func (*generationModel) PlanTokenAdmission(context.Context, model.Request) (model.TokenAdmission, error) {
+	return model.TokenAdmission{InputUpperBound: 128, MaxOutputTokens: 64}, nil
+}
+func (m *generationModel) Generate(_ context.Context, req model.Request) (model.Response, error) {
+	m.calls++
+	if m.unknownChild && req.Model == "specialist-model" {
+		return model.Response{}, agent.ErrModelOutcomeUnknown
+	}
+	response := model.Response{Usage: &model.Usage{InputTokens: 20, OutputTokens: 10}}
+	if m.continueFirst && m.calls == 1 {
+		response.Content, response.Continue = "original continuation", true
+		return response, nil
+	}
+	if m.failFirst && m.calls == 1 {
+		return response, model.NewResponseRejectedError(model.NewClassifiedError(errors.New("known refusal"), "model.upstream_request_invalid"))
+	}
+	if (m.calls == 1 || m.delegateEveryRoot) && req.Model != "specialist-model" {
+		response.ToolCalls = []tools.Call{{ID: "delegate", ToolKey: harness.DelegationToolKey, Arguments: json.RawMessage(`{"memberID":"researcher","goal":"Find evidence"}`)}}
+		return response, nil
+	}
+	response.Content = "completed retry"
+	return response, nil
+}
+
+type generationStore interface {
+	harness.Store
+}
+type generationClock struct{}
+
+func (generationClock) Now() time.Time { return time.Date(2026, 11, 19, 0, 0, 0, 0, time.UTC) }
+
+type generationPolicy struct{}
+
+func (generationPolicy) PrepareDelegation(_ context.Context, _ tools.ExecutionRequest, req harness.DelegateRequest) (harness.DelegateRequest, error) {
+	if req.MemberID != "researcher" {
+		return harness.DelegateRequest{}, harness.ErrInvalidRequest
+	}
+	req.MemberRevision = "v3"
+	req.Agent = agent.StartRequest{Model: "specialist-model", Limits: budget.Limits{MaxLLMCalls: 2}}
+	return req, nil
+}
+
+// Backend creates independent stores for each lifecycle or cancellation case.
+type Backend func(*testing.T) Fixture
+type Fixture struct {
+	Host      harness.Store
+	Kernel    kernel.Store
+	Relations runrelation.Store
+	Reopen    func() (kernel.Store, harness.Store, runrelation.Store)
+}
+
+func (b Backend) RejectedRoot(t *testing.T) (*harness.Runner, harness.Store, *kernel.Runtime, harness.StartRequest) {
+	r, host, rt, _, req := b.newHarness(t, &generationModel{failFirst: true})
+	return r, host, rt, req
+}
+
+func (b Backend) newHarness(t *testing.T, m *generationModel, wrappers ...func(generationStore) generationStore) (*harness.Runner, generationStore, *kernel.Runtime, *agent.Runner, harness.StartRequest) {
+	t.Helper()
+	f := b(t)
+	hs, ks, relationStore := f.Host, f.Kernel, f.Relations
+	for _, wrap := range wrappers {
+		hs = wrap(hs)
+	}
+	if cut, ok := hs.(*remoteProtocolStore); ok {
+		cut.reopen = f.Reopen
+	}
+	if capture, ok := hs.(interface {
+		wrapGenerationKernel(kernel.Store) kernel.Store
+	}); ok {
+		ks = capture.wrapGenerationKernel(ks)
+	}
+	rt, err := kernel.New(kernel.Dependencies{Store: ks})
+	if err != nil {
+		t.Fatal(err)
+	}
+	relations, err := runrelation.New(relationStore, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if capture, ok := hs.(interface{ setGenerationRelations(*runrelation.Registry) }); ok {
+		capture.setGenerationRelations(relations)
+	}
+	deps := harness.BudgetAuthorityDependencies{Runtime: rt, Store: hs, Relations: relations, Meter: m, Clock: generationClock{}}
+	shared, err := harness.NewBudgetAuthority(deps)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bounded, err := shared.Adapter()
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := harness.NewDelegationToolHandler()
+	registry, err := tools.NewRegistry([]tools.Registration{harness.DelegationToolRegistration(d)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	original, err := agent.NewRunner(agent.Dependencies{Runtime: rt, Model: m, Catalog: registry, Executor: registry,
+		ToolOutcomeVerifier: d,
+		BoundedBudget:       bounded})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var remote handoff.ChildRunnerResolver
+	if capture, ok := hs.(interface {
+		generationRemote(*kernel.Runtime) handoff.ChildRunnerResolver
+	}); ok {
+		remote = capture.generationRemote(rt)
+	}
+	c, err := handoff.New(handoff.Config{Local: original, PrepareLocal: true, Remote: remote})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if capture, ok := hs.(interface {
+		setGenerationBudget(*harness.BudgetAuthority)
+	}); ok {
+		capture.setGenerationBudget(shared)
+	}
+	hd := harness.Dependencies{Runtime: rt, Agent: original, Store: hs, Clock: generationClock{}, Handoffs: c, Relations: relations, Budget: shared, DelegationPolicy: generationPolicy{}}
+	if remote != nil {
+		hd.DelegationPolicy = remoteGenerationPolicy{}
+	}
+	hostOnly, _ := hs.(interface{ hostProtocolFixture() bool })
+	if hostOnly != nil && hostOnly.hostProtocolFixture() {
+		hd.Budget = nil
+	}
+	r, err := harness.NewRunner(hd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = d.Bind(r); err != nil {
+		t.Fatal(err)
+	}
+	req := harness.StartRequest{
+		HostThread: harness.HostRef{Kind: "conversation", ID: "generation-thread"}, HostTurn: harness.HostRef{Kind: "conversation_turn", ID: "generation-turn"},
+		Actor: kernel.ActorRef{TenantID: "tenant", ActorID: "actor"}, Thread: kernel.ThreadRef{Kind: "conversation", ID: "generation-thread"}, Goal: "answer",
+		Config: harness.ConfigSnapshot{Environment: harness.VersionRef{ID: "test", Revision: 1},
+			SharedBudget:     &budget.Limits{MaxLLMCalls: 8, MaxToolCalls: 16, MaxTotalTokens: 5000, MaxChildRuns: 3, MaxConcurrentRuns: 1},
+			DelegationPolicy: harness.DelegationPolicySnapshot{MaxDepth: 1},
+			ToolPolicies:     []harness.ToolPolicySnapshot{harness.DelegationToolPolicySnapshot()}, AgentSpec: harness.AgentSpec{Model: "model",
+
+				ToolKeys: []string{harness.DelegationToolKey}},
+		},
+	}
+	if hostOnly != nil && hostOnly.hostProtocolFixture() {
+		req.Config.SharedBudget = nil
+	}
+	if remote != nil {
+		req.Config.DelegationPolicy.NamedAgents = []harness.NamedAgentSnapshot{{MemberID: "researcher", MemberRevision: "v3", Remote: true}}
+	}
+	return r, hs, rt, original, req
+}
+
+func (b Backend) UnresolvedChildEffectFencesParentRetry(t *testing.T) {
+	m := &generationModel{unknownChild: true}
+	r, hs, rt, native, req := b.newHarness(t, m)
+	started, err := r.StartAgentTurn(t.Context(), req)
+	if err != nil || len(started.Subtasks) != 1 {
+		t.Fatalf("delegation fixture: %+v %v", started.Turn, err)
+	}
+	root, ok := harness.TopLevelInvocation(started)
+	if !ok {
+		t.Fatal("missing root invocation")
+	}
+	child, err := rt.Load(t.Context(), started.Subtasks[0].RunID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = native.Resume(t.Context(), child.Run.ID, child.Run.Revision)
+	if !errors.Is(err, agent.ErrModelOutcomeUnknown) {
+		t.Fatalf("expected unknown original child effect: %v", err)
+	}
+	occupied, err := rt.Load(t.Context(), child.Run.ID)
+	if err != nil || occupied.Run.Frontier == "" {
+		t.Fatalf("child lost its original frontier: %+v %v", occupied.Run, err)
+	}
+	pending, err := rt.LoadEffect(t.Context(), occupied.Run.Frontier)
+	if err != nil || pending.Phase != kernel.EffectPending {
+		t.Fatalf("child lost its unresolved effect: %+v %v", pending, err)
+	}
+	calls := m.calls
+	if _, err = r.Cancel(t.Context(), started.Turn.ID, "never invent the child result"); err == nil {
+		t.Fatal("an unknown child result allowed terminal cancellation")
+	}
+	if _, err = r.RetryInvocation(t.Context(), root.ID); !errors.Is(err, harness.ErrConflict) {
+		t.Fatalf("an unresolved child allowed Retry: %v", err)
+	}
+	unchanged, err := hs.GetInvocation(t.Context(), root.ID)
+	if err != nil || unchanged.Attempt != root.Attempt || unchanged.ExecutionRefID != root.ExecutionRefID || m.calls != calls {
+		t.Fatalf("rejected Retry changed original root or replayed child: %+v %v calls=%d", unchanged, err, m.calls)
+	}
+	retained, err := rt.LoadEffect(t.Context(), pending.ID)
+	if err != nil || kernel.Digest(retained) != kernel.Digest(pending) {
+		t.Fatalf("rejected controls changed unresolved effect: %+v %v", retained, err)
+	}
+}
+
+func (b Backend) RetriedRootCancellationCleansItsDeferredChildren(t *testing.T) {
+	for _, closeOriginal := range []bool{false, true} {
+		name := "failed"
+		if closeOriginal {
+			name = "original-budget-closed"
+		}
+		t.Run(name, func(t *testing.T) {
+			r, hs, rt, _, req := b.newHarness(t, &generationModel{failFirst: true, delegateEveryRoot: true})
+			first, err := r.StartAgentTurn(t.Context(), req)
+			if first.Turn.Status != harness.TurnFailed {
+				t.Fatalf("known original rejection: %s %v", first.Turn.Status, err)
+			}
+			root, ok := harness.TopLevelInvocation(first)
+			if !ok {
+				t.Fatal("missing original root")
+			}
+			if closeOriginal {
+				if _, err = r.Cancel(t.Context(), first.Turn.ID, "close original budget"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			next, err := r.RetryInvocation(t.Context(), root.ID)
+			if err != nil || len(next.Subtasks) != 1 || next.Turn.Status != harness.TurnRunning {
+				t.Fatalf("replacement descendant admission: %+v %v", next.Turn, err)
+			}
+			cancelled, err := r.Cancel(t.Context(), next.Turn.ID, "stop replacement root")
+			if err != nil || cancelled.Turn.Status != harness.TurnCancelled {
+				t.Fatalf("replacement cleanup: %+v %v", cancelled.Turn, err)
+			}
+			child, err := rt.Load(t.Context(), next.Subtasks[0].RunID)
+			if err != nil || child.Run.Status != kernel.RunStatusCancelled {
+				t.Fatalf("live child after cancellation: %+v %v", child.Run, err)
+			}
+			ledger, err := rt.BudgetStore().LoadBudget(t.Context(), next.Turn.ID)
+			current, ok := harness.TopLevelInvocation(next)
+			if err != nil || !ok || ledger.Cancelled || !ledger.RunCancelled(current.ExecutionRefID) || ledger.View("").Usage.LLMCalls != 2 {
+				t.Fatalf("changed history or divergent current cancellation: %+v %v", ledger, err)
+			}
+			observed, err := hs.GetInvocation(t.Context(), root.ID)
+			if err != nil || observed.Status != harness.InvocationCancelled || observed.ExecutionRefID != current.ExecutionRefID {
+				t.Fatalf("cancelled root did not project to the selected Attempt: %+v %v", observed, err)
+			}
+		})
+	}
+}
+
+func (b Backend) HistoricalHandoffDoesNotBlockReplacementTerminalLifecycle(t *testing.T) {
+	for _, sharedBudget := range []bool{false, true} {
+		var name string
+		if sharedBudget {
+			name = "budgeted"
+		} else {
+			name = "unbudgeted"
+		}
+		t.Run(name, func(t *testing.T) {
+			r, hs, rt, _, req := b.newHarness(t, &generationModel{})
+			if !sharedBudget {
+				req.Config.SharedBudget = nil
+			}
+			first, err := r.StartAgentTurn(t.Context(), req)
+			if err != nil || len(first.Subtasks) != 1 {
+				t.Fatalf("original delegation: %+v %v", first.Turn, err)
+			}
+			stopped, err := r.Cancel(t.Context(), first.Turn.ID, "cancel original root and child")
+			if err != nil || stopped.Turn.Status != harness.TurnCancelled {
+				t.Fatalf("original Cancel: %+v %v", stopped.Turn, err)
+			}
+			root, _ := harness.TopLevelInvocation(stopped)
+			next, err := r.RetryInvocation(t.Context(), root.ID)
+			if err != nil || next.Turn.Status != harness.TurnCompleted {
+				t.Fatalf("historical child blocked replacement: %+v %v", next.Turn, err)
+			}
+			current, err := hs.GetInvocation(t.Context(), root.ID)
+			if err != nil || current.Attempt != 2 || current.Status != harness.InvocationCompleted {
+				t.Fatalf("replacement identity: %+v %v", current, err)
+			}
+			physical, err := rt.Load(t.Context(), current.ExecutionRefID)
+			if err != nil || physical.Run.Status != kernel.RunStatusCompleted {
+				t.Fatalf("physical replacement: %+v %v", physical.Run, err)
+			}
+			for _, observe := range []func() (harness.Snapshot, error){
+				func() (harness.Snapshot, error) { return r.Refresh(t.Context(), first.Turn.ID) },
+				func() (harness.Snapshot, error) {
+					return r.Cancel(t.Context(), first.Turn.ID, "observe completed replacement")
+				},
+			} {
+				got, err := observe()
+				if err != nil || got.Turn.Status != harness.TurnCompleted || len(got.Subtasks) != 1 || got.Subtasks[0].RunID != first.Subtasks[0].RunID {
+					t.Fatalf("historical observation/cleanup: %+v %v", got.Turn, err)
+				}
+			}
+		})
+	}
+}
+
+func (b Backend) RepeatedRetryCancellationPreservesPriorChildReceipts(t *testing.T) {
+	r, hs, _, _, req := b.newHarness(t, &generationModel{delegateEveryRoot: true})
+	current, err := r.StartAgentTurn(t.Context(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, _ := harness.TopLevelInvocation(current)
+	var originalFacts []harness.Item
+	for attempt := 1; attempt <= 3; attempt++ {
+		current, err = r.Cancel(t.Context(), current.Turn.ID, "close current generation")
+		if err != nil || current.Turn.Status != harness.TurnCancelled {
+			t.Fatalf("Attempt %d cancellation: %+v %v", attempt, current.Turn, err)
+		}
+		if attempt == 1 {
+			originalFacts, err = hs.ListItems(t.Context(), current.Turn.ID, 0, 500)
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		if attempt < 3 {
+			current, err = r.RetryInvocation(t.Context(), root.ID)
+			if err != nil || current.Turn.Status != harness.TurnRunning || len(current.Subtasks) != attempt+1 {
+				t.Fatalf("Attempt %d retry: %+v %v", attempt+1, current.Turn, err)
+			}
+		}
+	}
+	for _, fact := range originalFacts {
+		retained, err := hs.GetItem(t.Context(), fact.ID)
+		if err != nil || retained.Seq != fact.Seq || string(retained.Payload) != string(fact.Payload) {
+			t.Fatalf("original receipt changed: %s %v", fact.ID, err)
+		}
+	}
+}
+
+func (b Backend) PreparedChildCancellationSurvivesLeaseOnlyEpochs(t *testing.T) {
+	for _, cancelWhileHeld := range []bool{false, true} {
+		var name string
+		if cancelWhileHeld {
+			name = "held-then-released"
+		} else {
+			name = "lease-only-abort"
+		}
+		t.Run(name, func(t *testing.T) {
+			r, _, rt, _, req := b.newHarness(t, &generationModel{})
+			first, err := r.StartAgentTurn(t.Context(), req)
+			if err != nil || len(first.Subtasks) != 1 {
+				t.Fatalf("delegation fixture: %+v %v", first.Turn, err)
+			}
+			child, err := rt.Load(t.Context(), first.Subtasks[0].RunID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			lease, err := rt.AcquireExecution(t.Context(), kernel.ExecutionAcquireRequest{RunID: child.Run.ID, OwnerID: "worker-before-Begin", LeaseDuration: time.Minute})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !cancelWhileHeld {
+				if err = rt.ReleaseExecution(t.Context(), lease); err != nil {
+					t.Fatal(err)
+				}
+				observed, err := rt.Load(t.Context(), child.Run.ID)
+				if err != nil || observed.Run.Revision != child.Run.Revision || observed.Run.Frontier != "" {
+					t.Fatalf("lease-only epoch changed original operation facts: %+v %v", observed, err)
+				}
+			}
+			cancelled, err := r.CancelSubtask(t.Context(), first.Turn.ID, first.Subtasks[0].ID, "stop undispatched child")
+			if cancelWhileHeld && err == nil {
+				if _, renewErr := rt.RenewExecution(t.Context(), kernel.ExecutionRenewRequest{Lease: lease, LeaseDuration: time.Minute}); renewErr == nil {
+					t.Fatal("cancelled lease retained authority")
+				}
+			}
+			if err != nil || len(cancelled.Subtasks) != 1 || cancelled.Subtasks[0].Status != "cancelled" {
+				t.Fatalf("original prepared cancellation/recovery: %+v %v", cancelled.Subtasks, err)
+			}
+			observed, err := rt.Load(t.Context(), child.Run.ID)
+			if err != nil || observed.Run.Status != kernel.RunStatusCancelled || observed.Run.Frontier != "" {
+				t.Fatalf("lease-only abort did not cancel the original empty frontier: %+v %v", observed, err)
+			}
+		})
+	}
+}

@@ -8,8 +8,10 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/agent"
+	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/jsoncontract"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/model"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/tools"
@@ -197,6 +199,8 @@ func TestUnsentPauseToolParksWithoutBurningBudgetAndResumesCleanly(t *testing.T)
 		}
 		return model.Response{Content: "browser task succeeded after reconnect"}, nil
 	})
+	// The emoji straddles the 1024-byte durable pause reason limit.
+	wantReason := strings.Repeat("断", 341)
 	var attempts atomic.Int32
 	registry, err := tools.NewRegistry([]tools.Registration{{
 		Definition: tools.Definition{
@@ -206,7 +210,7 @@ func TestUnsentPauseToolParksWithoutBurningBudgetAndResumesCleanly(t *testing.T)
 		Handler: tools.HandlerFunc(func(_ context.Context, req tools.ExecutionRequest) (tools.ExecutionResult, error) {
 			if attempts.Add(1) == 1 {
 				return tools.UnsentPauseNoEffectResult(req.Call.ID, tools.NewUnsentPauseError(
-					agent.PauseCodeBrowserDisconnected, "browser session disconnected before dispatch", nil,
+					agent.PauseCodeBrowserDisconnected, wantReason+"🔌", nil,
 				))
 			}
 			return tools.ExecutionResult{
@@ -241,6 +245,10 @@ func TestUnsentPauseToolParksWithoutBurningBudgetAndResumesCleanly(t *testing.T)
 	pausedView, err := agent.ViewState(paused)
 	if err != nil || pausedView.Budget.Usage.ToolCalls != 0 {
 		t.Fatalf("unsent tool pause must not burn tool budget: usage=%+v err=%v", pausedView.Budget.Usage, err)
+	}
+	if paused.Run.ErrorDetail != wantReason || pausedView.PauseReason != wantReason ||
+		!utf8.ValidString(pausedView.PauseReason) || jsoncontract.ValidateCanonicalUTF8(pausedView.PauseReason) != nil {
+		t.Fatalf("invalid durable pause reason: %q", pausedView.PauseReason)
 	}
 
 	// Browser reconnects -> ResumePaused -> re-dispatches exact original tool within MaxToolCalls=1!

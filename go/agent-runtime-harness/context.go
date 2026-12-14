@@ -115,10 +115,7 @@ func runtimeGoalIndex(messages []model.Message) int {
 	return index
 }
 
-func contextRuntimeOverlap(
-	checkpoint runtimecontext.Checkpoint,
-	contextMessages, runtimeMessages []model.Message,
-) int {
+func contextRuntimeOverlap(checkpoint runtimecontext.Checkpoint, contextMessages, runtimeMessages []model.Message) int {
 	limit := len(contextMessages)
 	if len(runtimeMessages) < limit {
 		limit = len(runtimeMessages)
@@ -328,9 +325,7 @@ type contextToolFingerprint struct {
 }
 
 func buildContextTools(
-	catalog tools.Catalog,
-	keys []string,
-	policies []ToolPolicySnapshot,
+	catalog tools.Catalog, keys []string, policies []ToolPolicySnapshot,
 ) ([]contextToolFingerprint, error) {
 	if len(keys) == 0 {
 		return nil, nil
@@ -365,9 +360,7 @@ func contextToolDefinitionVersions(policies []ToolPolicySnapshot) map[string]str
 }
 
 func contextToolFingerprintForKey(
-	catalog tools.Catalog,
-	key string,
-	definitionVersion string,
+	catalog tools.Catalog, key string, definitionVersion string,
 ) (contextToolFingerprint, error) {
 	if catalog != nil {
 		if definition, ok := catalog.Resolve(key); ok {

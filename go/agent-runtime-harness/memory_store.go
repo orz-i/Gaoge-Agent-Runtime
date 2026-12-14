@@ -123,10 +123,7 @@ func (store *MemoryStore) UpdateInvocation(ctx context.Context, value Invocation
 }
 
 func (store *MemoryStore) RetryInvocation(
-	ctx context.Context,
-	invocationID string,
-	expectedRevision uint64,
-	nextExecutionRefID string,
+	ctx context.Context, invocationID string, expectedRevision uint64, nextExecutionRefID string,
 	now time.Time,
 ) (Invocation, error) {
 	invocationID = strings.TrimSpace(invocationID)
@@ -200,9 +197,7 @@ func (store *MemoryStore) ListInvocations(_ context.Context, turnID string) ([]I
 }
 
 func (store *MemoryStore) CreateInteraction(
-	_ context.Context,
-	value Interaction,
-	expectedTurnRevision uint64,
+	_ context.Context, value Interaction, expectedTurnRevision uint64,
 	expectedInvocationRevision uint64,
 ) (Interaction, bool, error) {
 	if invalidMemoryInteractionCreate(store, value, expectedTurnRevision, expectedInvocationRevision) {
@@ -225,9 +220,7 @@ func (store *MemoryStore) CreateInteraction(
 }
 
 func invalidMemoryInteractionCreate(
-	store *MemoryStore,
-	value Interaction,
-	expectedTurnRevision uint64,
+	store *MemoryStore, value Interaction, expectedTurnRevision uint64,
 	expectedInvocationRevision uint64,
 ) bool {
 	return store == nil || !validInteraction(value) || expectedTurnRevision == 0 || expectedInvocationRevision == 0
@@ -245,12 +238,8 @@ func memoryInteractionReplay(values map[string]Interaction, candidate Interactio
 }
 
 func memoryInteractionOwnersCanWait(
-	turn Turn,
-	turnFound bool,
-	invocation Invocation,
-	invocationFound bool,
-	expectedTurnRevision uint64,
-	expectedInvocationRevision uint64,
+	turn Turn, turnFound bool, invocation Invocation, invocationFound bool,
+	expectedTurnRevision uint64, expectedInvocationRevision uint64,
 ) bool {
 	if !turnFound || !invocationFound || turn.Revision != expectedTurnRevision ||
 		invocation.Revision != expectedInvocationRevision {
@@ -284,9 +273,7 @@ func (store *MemoryStore) GetInteraction(_ context.Context, id string) (Interact
 }
 
 func (store *MemoryStore) ResolveInteraction(
-	_ context.Context,
-	value Interaction,
-	expectedRevision uint64,
+	_ context.Context, value Interaction, expectedRevision uint64,
 ) (InteractionResolution, error) {
 	if store == nil || !validResolvedInteraction(value, expectedRevision) {
 		return InteractionResolution{}, ErrInvalidRequest
@@ -311,10 +298,7 @@ func (store *MemoryStore) ResolveInteraction(
 }
 
 func memoryInteractionCanResolve(
-	current Interaction,
-	resolved Interaction,
-	turn Turn,
-	invocation Invocation,
+	current Interaction, resolved Interaction, turn Turn, invocation Invocation,
 	expectedRevision uint64,
 ) bool {
 	return current.Revision == expectedRevision && current.Status == InteractionWaiting &&
@@ -337,11 +321,7 @@ func (store *MemoryStore) ListInteractions(_ context.Context, turnID string) ([]
 }
 
 func createMemoryValue[T any](
-	values map[string]T,
-	id string,
-	value T,
-	same func(T, T) bool,
-	clone func(T) T,
+	values map[string]T, id string, value T, same func(T, T) bool, clone func(T) T,
 ) (T, bool, error) {
 	if existing, ok := values[id]; ok {
 		if !same(existing, value) {
@@ -355,10 +335,7 @@ func createMemoryValue[T any](
 }
 
 func listMemoryValues[T any](
-	values map[string]T,
-	turnID string,
-	owner func(T) string,
-	order func(T) (time.Time, string),
+	values map[string]T, turnID string, owner func(T) string, order func(T) (time.Time, string),
 	clone func(T) T,
 ) []T {
 	result := make([]T, 0)
@@ -382,12 +359,8 @@ func listMemoryValues[T any](
 }
 
 func listMemoryStoreValues[T any](
-	store *MemoryStore,
-	turnID string,
-	values map[string]T,
-	owner func(T) string,
-	order func(T) (time.Time, string),
-	clone func(T) T,
+	store *MemoryStore, turnID string, values map[string]T, owner func(T) string,
+	order func(T) (time.Time, string), clone func(T) T,
 ) ([]T, error) {
 	turnID = strings.TrimSpace(turnID)
 	if store == nil || turnID == "" {
@@ -486,10 +459,8 @@ func (store *MemoryStore) FindContextCheckpointForPath(
 }
 
 func reusableMemoryContextCheckpointCandidate(
-	query ContextCheckpointPathQuery,
-	candidate runtimecontext.Checkpoint,
-	best runtimecontext.Checkpoint,
-	bestIndex int,
+	query ContextCheckpointPathQuery, candidate runtimecontext.Checkpoint,
+	best runtimecontext.Checkpoint, bestIndex int,
 ) (int, bool) {
 	if candidate.ScopeID != query.ScopeID || candidate.StaticFingerprint != query.StaticFingerprint {
 		return -1, false
@@ -514,10 +485,7 @@ func newerContextCheckpoint(left, right runtimecontext.Checkpoint) bool {
 	return left.ID > right.ID
 }
 
-func (store *MemoryStore) CommitContextCheckpoint(
-	_ context.Context,
-	request ContextCheckpointCommit,
-) (Turn, error) {
+func (store *MemoryStore) CommitContextCheckpoint(_ context.Context, request ContextCheckpointCommit) (Turn, error) {
 	request.TurnID = strings.TrimSpace(request.TurnID)
 	request.ExpectedTurnCheckpointID = strings.TrimSpace(request.ExpectedTurnCheckpointID)
 	request.ExpectedHeadCheckpointID = strings.TrimSpace(request.ExpectedHeadCheckpointID)

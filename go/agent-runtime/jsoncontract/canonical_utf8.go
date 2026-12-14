@@ -16,6 +16,21 @@ var ErrNonCanonicalUTF8 = errors.New("noncanonical UTF-8 in JSON-bound data")
 
 var rawMessageType = reflect.TypeFor[json.RawMessage]()
 
+// CanonicalUTF8Prefix checks the original text before limiting it to whole
+// runes. A byte limit must never hide malformed input from validation.
+func CanonicalUTF8Prefix(text string, maxBytes int) (string, error) {
+	if !utf8.ValidString(text) {
+		return "", ErrNonCanonicalUTF8
+	}
+	if len(text) <= maxBytes {
+		return text, nil
+	}
+	for maxBytes > 0 && !utf8.RuneStart(text[maxBytes]) {
+		maxBytes--
+	}
+	return text[:max(0, maxBytes)], nil
+}
+
 // ValidateCanonicalUTF8 checks the original typed values BEFORE json.Marshal.
 // encoding/json silently maps all malformed UTF-8 strings to U+FFFD, making
 // physically different inputs share a hash. This check walks exported

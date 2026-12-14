@@ -147,7 +147,7 @@ type InteractionResponse struct {
 	InvocationID   string                    `json:"invocationID"`
 	ParentItemID   string                    `json:"parentItemID,omitempty"`
 	ApplicationRef *harness.HostRef          `json:"applicationRef,omitempty"`
-	ArtifactRefs   []harness.HostRef         `json:"artifactRefs"`
+	ArtifactRefs   []harness.HostRef         `json:"artifactRefs,omitempty"`
 	Key            string                    `json:"key"`
 	Kind           harness.InteractionKind   `json:"kind"`
 	Schema         json.RawMessage           `json:"schema"`
@@ -191,8 +191,11 @@ func (handler *Handler) ResolveApproval(context *gin.Context) {
 		return
 	}
 	var request ResolveApprovalRequest
-	if err := context.ShouldBindJSON(&request); err != nil ||
-		(request.Decision != harness.ApprovalApprove && request.Decision != harness.ApprovalReject) {
+	if err := runtimehttp.BindStrictJSON(context, &request); err != nil {
+		runtimehttp.InvalidBody(context, err)
+		return
+	}
+	if request.Decision != harness.ApprovalApprove && request.Decision != harness.ApprovalReject {
 		runtimehttp.WriteError(context, stdhttp.StatusBadRequest, "harness.approval_invalid_request", "invalid Harness approval decision")
 		return
 	}
@@ -218,7 +221,11 @@ func (handler *Handler) ResolveInteraction(context *gin.Context) {
 	}
 	interactionID := strings.TrimSpace(context.Param("interaction_id"))
 	var request ResolveInteractionRequest
-	if interactionID == "" || context.ShouldBindJSON(&request) != nil || len(request.Response) == 0 || !json.Valid(request.Response) {
+	if err := runtimehttp.BindStrictJSON(context, &request); err != nil {
+		runtimehttp.InvalidBody(context, err)
+		return
+	}
+	if interactionID == "" || len(request.Response) == 0 || !json.Valid(request.Response) {
 		runtimehttp.WriteError(context, stdhttp.StatusBadRequest, "harness.interaction_invalid_request", "invalid Harness interaction response")
 		return
 	}
@@ -285,7 +292,7 @@ func invocationResponse(value harness.Invocation) InvocationResponse {
 		ID: value.ID, TurnID: value.TurnID, ParentItemID: value.ParentItemID,
 
 		InputHash: value.InputHash, Status: value.Status,
-		Attempt: value.Attempt, OutputRefs: append([]harness.HostRef(nil), value.OutputRefs...),
+		Attempt: value.Attempt, OutputRefs: append([]harness.HostRef{}, value.OutputRefs...),
 		ErrorCode:   runtimehttp.PublicFailureCode(value.ErrorCode),
 		ErrorDetail: runtimehttp.PublicFailureDetail(value.ErrorCode, value.ErrorDetail), Revision: value.Revision,
 		CreatedAt: value.CreatedAt, UpdatedAt: value.UpdatedAt,

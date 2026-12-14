@@ -88,6 +88,18 @@ func TestSnapshotResponseProjectsGenericInteraction(t *testing.T) {
 		response.Items[0].Kind != harness.ItemInteraction {
 		t.Fatalf("interaction projection = %#v", response)
 	}
+	raw, err := json.Marshal(response)
+	if err != nil || strings.Contains(string(raw), `"applicationRef"`) || strings.Contains(string(raw), `"artifactRefs"`) || strings.Contains(string(raw), `"output"`) {
+		t.Fatalf("absent references or output must be omitted: %s err=%v", raw, err)
+	}
+	interaction := snapshot.Interactions[0]
+	interaction.ApplicationRef = &harness.HostRef{Kind: "application", ID: "app-1"}
+	interaction.ArtifactRefs = []harness.HostRef{{Kind: "document", ID: "doc-1"}}
+	raw, err = json.Marshal(interactionResponse(interaction))
+	if err != nil || !strings.Contains(string(raw), `"applicationRef":{"kind":"application","id":"app-1"}`) ||
+		!strings.Contains(string(raw), `"artifactRefs":[{"kind":"document","id":"doc-1"}]`) {
+		t.Fatalf("missing interaction references: %s err=%v", raw, err)
+	}
 }
 
 func TestSnapshotResponseProjectsInvocationWithoutRuntimeExecutionIdentity(t *testing.T) {
@@ -125,6 +137,9 @@ func TestSnapshotResponseProjectsInvocationWithoutRuntimeExecutionIdentity(t *te
 	}
 	if strings.Contains(string(raw), "private-run-1") || strings.Contains(string(response.Items[0].Payload), "executionRefID") {
 		t.Fatalf("Runtime execution identity leaked through Harness HTTP projection: %s", raw)
+	}
+	if !strings.Contains(string(raw), `"outputRefs":[]`) {
+		t.Fatalf("required outputRefs must be an array: %s", raw)
 	}
 }
 

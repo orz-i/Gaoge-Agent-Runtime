@@ -5,17 +5,17 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"path/filepath"
+	"os"
 	"strings"
 	"testing"
 	"time"
 
 	harness "github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-harness"
 	harnesspostgres "github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-harness-postgres"
+	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-harness-postgres/conformance"
 	runtimecontext "github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/context"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/model"
-	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
 )
 
@@ -384,7 +384,7 @@ func TestStoreRejectsRetiredNativeChildAttemptRotation(t *testing.T) {
 	}
 }
 func TestStoreRetriesTopLevelInvocationAndReopensTurnAtomically(t *testing.T) {
-	r, store, rt, _, req := newGenerationHarnessBackend(t, "sql", &generationModel{failFirst: true})
+	r, store, rt, req := conformance.Backend(postgresGeneration).RejectedRoot(t)
 	first, err := r.StartAgentTurn(t.Context(), req)
 	root, ok := harness.TopLevelInvocation(first)
 	if !ok || first.Turn.Status != harness.TurnFailed || err == nil {
@@ -693,19 +693,13 @@ func newStore(t *testing.T) *harnesspostgres.Store {
 }
 func newStoreWithDB(t *testing.T) (*harnesspostgres.Store, *gorm.DB) {
 	t.Helper()
-	// SQLite shared-cache memory tables return SQLITE_LOCKED without waiting
-	// for another writer. Use the file-backed transaction mode exercised by hosts.
-	dsn := filepath.Join(t.TempDir(), "harness.sqlite") + "?_journal_mode=WAL&_txlock=immediate&_busy_timeout=5000"
-	db, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{})
-	if err != nil {
-		t.Fatalf("open sqlite: %v", err)
+
+	dsn := strings.TrimSpace(os.Getenv("TEST_POSTGRES_DSN"))
+	if dsn == "" {
+		t.Skip("TEST_POSTGRES_DSN is not configured")
 	}
-	pool, err := db.DB()
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = pool.Close() })
-	if err = harnesspostgres.Migrate(db); err != nil {
+	db, _ := openIsolatedHarnessPostgres(t, dsn)
+	if err := harnesspostgres.Migrate(db); err != nil {
 		t.Fatalf("migrate harness: %v", err)
 	}
 	store, err := harnesspostgres.New(db)

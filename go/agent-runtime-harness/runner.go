@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -39,10 +40,7 @@ func (systemClock) Now() time.Time { return time.Now().UTC() }
 // current active head may belong to another descendant branch. SourcePath contains identities only;
 // message bodies remain owned and loaded by the host after this boundary is selected.
 func (runner *Runner) ResolveContextSourceBoundaryForPath(
-	ctx context.Context,
-	hostThread HostRef,
-	config ConfigSnapshot,
-	instructions string,
+	ctx context.Context, hostThread HostRef, config ConfigSnapshot, instructions string,
 	sourcePath []string,
 ) (ContextSourceBoundary, error) {
 	if len(sourcePath) == 0 {
@@ -69,23 +67,6 @@ func invocationLifecycleItemID(invocation Invocation, status InvocationStatus, r
 	return stableID("hivitem", invocation.ID, string(status), uintString(revision))
 }
 
-func invocationItemStatus(status InvocationStatus) ItemStatus {
-	switch status {
-	case InvocationWaitingInput, InvocationPausedBudget, InvocationPausedUser:
-		return ItemWaiting
-	case InvocationCompleted:
-		return ItemCompleted
-	case InvocationFailed:
-		return ItemFailed
-	case InvocationCancelled:
-		return ItemCancelled
-	case InvocationAccepted, InvocationRunning:
-		return ItemStarted
-	default:
-		return ItemStarted
-	}
-}
-
 func (runner *Runner) recordInvocationItem(ctx context.Context, invocation Invocation) error {
 	if runner == nil || runner.store == nil || strings.TrimSpace(invocation.ID) == "" {
 		return ErrInvalidRequest
@@ -101,17 +82,13 @@ func (runner *Runner) recordInvocationItem(ctx context.Context, invocation Invoc
 	}
 	_, err = appendItemFact(ctx, runner.store, runner.turnFeed, Item{
 		ID:     invocationLifecycleItemID(invocation, invocation.Status, invocation.Revision),
-		TurnID: invocation.TurnID, Kind: ItemAgentInvocation, Status: invocationItemStatus(invocation.Status),
+		TurnID: invocation.TurnID, Kind: ItemAgentInvocation, Status: itemStatusFromTurn(TurnStatus(invocation.Status)),
 		RunID: invocation.ExecutionRefID, InvocationID: invocation.ID, ParentItemID: parentItemID,
 		Payload: payload, CreatedAt: now, UpdatedAt: now,
 	})
 	return err
 }
 
-// startAgentPhysical is the only top-level Agent StartRun construction and
-// physical dispatch path, shared by first admission and pre-Run recovery.
-// The durable Invocation owns the Turn identity; the Host still owns the
-// sealed request/config and cannot introduce a new execution mode on replay.
 // rootAgentStartRequest is shared by first admission and retry of the original
 // immutable Root. It compiles the same AgentSpec used by named children; only
 // Run identity, per-Turn Tool requirements and original execution allowances
@@ -149,10 +126,7 @@ func (runner *Runner) startAgentPhysical(
 }
 
 func (runner *Runner) resumeAgentStart(
-	ctx context.Context,
-	turn Turn,
-	invocation Invocation,
-	request StartRequest,
+	ctx context.Context, turn Turn, invocation Invocation, request StartRequest,
 	config ConfigSnapshot,
 ) (Snapshot, error) {
 	if snapshot, replayed, err := runner.replayAgentStart(ctx, turn, invocation); replayed || err != nil {
@@ -166,11 +140,7 @@ func (runner *Runner) resumeAgentStart(
 	return runner.finishTopLevelStart(ctx, turn, invocation, runtimeSnapshot, startErr)
 }
 
-func (runner *Runner) replayAgentStart(
-	ctx context.Context,
-	turn Turn,
-	invocation Invocation,
-) (Snapshot, bool, error) {
+func (runner *Runner) replayAgentStart(ctx context.Context, turn Turn, invocation Invocation) (Snapshot, bool, error) {
 	if terminalTurnStatus(turn.Status) || terminalInvocationStatus(invocation.Status) {
 		snapshot, err := runner.Refresh(ctx, turn.ID)
 		return snapshot, true, err
@@ -187,10 +157,7 @@ func (runner *Runner) replayAgentStart(
 }
 
 func (runner *Runner) resumeAgentContext(
-	ctx context.Context,
-	turn Turn,
-	seed *ContextSeed,
-	config ConfigSnapshot,
+	ctx context.Context, turn Turn, seed *ContextSeed, config ConfigSnapshot,
 ) (Turn, context.Context, error) {
 	updated, runCtx, err := runner.restoreOrBuildContext(ctx, turn, seed, config)
 	if err == nil {
@@ -204,10 +171,7 @@ func (runner *Runner) resumeAgentContext(
 }
 
 func (runner *Runner) restoreOrBuildContext(
-	ctx context.Context,
-	turn Turn,
-	seed *ContextSeed,
-	config ConfigSnapshot,
+	ctx context.Context, turn Turn, seed *ContextSeed, config ConfigSnapshot,
 ) (Turn, context.Context, error) {
 	if checkpointID := strings.TrimSpace(turn.ContextCheckpointID); checkpointID != "" {
 		checkpoint, err := runner.store.GetContextCheckpoint(ctx, checkpointID)
@@ -235,9 +199,7 @@ func (runner *Runner) restoreOrBuildContext(
 
 // ResolveApproval resolves the active Tool approval using the durable Harness Turn identity.
 func (runner *Runner) ResolveApproval(
-	ctx context.Context,
-	turnID string,
-	request ResolveApprovalRequest,
+	ctx context.Context, turnID string, request ResolveApprovalRequest,
 ) (Snapshot, error) {
 	if request.CheckpointID == "" || strings.TrimSpace(request.CheckpointID) != request.CheckpointID ||
 		len(request.CheckpointID) > 128 {
@@ -269,7 +231,7 @@ func (runner *Runner) ResolveApproval(
 	if err = runner.requireFrozenAdmission(ctx, turn); err != nil {
 		return Snapshot{}, err
 	}
-	runCtx, err := runner.restoreInvocationContext(ctx, turn, invocation)
+	runCtx, err := runner.restoreInvocationContext(ctx, turn)
 	if err != nil {
 		return Snapshot{}, err
 	}
@@ -288,11 +250,7 @@ func (runner *Runner) ResolveApproval(
 	return snapshot, errors.Join(resolveErr, syncErr)
 }
 
-func (runner *Runner) restoreInvocationContext(
-	ctx context.Context,
-	turn Turn,
-	invocation Invocation,
-) (context.Context, error) {
+func (runner *Runner) restoreInvocationContext(ctx context.Context, turn Turn) (context.Context, error) {
 	if strings.TrimSpace(turn.ContextCheckpointID) == "" {
 		return ctx, nil
 	}
@@ -311,10 +269,7 @@ type contextBuildResult struct {
 // ResolveContextSourceBoundary returns the active durable source boundary only when the current
 // immutable Harness configuration still hashes to the same static Context fingerprint.
 func (runner *Runner) ResolveContextSourceBoundary(
-	ctx context.Context,
-	hostThread HostRef,
-	config ConfigSnapshot,
-	instructions string,
+	ctx context.Context, hostThread HostRef, config ConfigSnapshot, instructions string,
 ) (ContextSourceBoundary, error) {
 	scopeID, staticFingerprint, err := runner.contextSourceBoundaryKey(hostThread, config, instructions)
 	if err != nil {
@@ -337,9 +292,7 @@ func (runner *Runner) ResolveContextSourceBoundary(
 }
 
 func (runner *Runner) contextSourceBoundaryKey(
-	hostThread HostRef,
-	config ConfigSnapshot,
-	instructions string,
+	hostThread HostRef, config ConfigSnapshot, instructions string,
 ) (string, string, error) {
 	if runner == nil || runner.store == nil || runner.context == nil {
 		return "", "", ErrInvalidRequest
@@ -362,10 +315,7 @@ func (runner *Runner) contextSourceBoundaryKey(
 }
 
 func (runner *Runner) buildContext(
-	ctx context.Context,
-	scopeID string,
-	config ConfigSnapshot,
-	seed *ContextSeed,
+	ctx context.Context, scopeID string, config ConfigSnapshot, seed *ContextSeed,
 ) (contextBuildResult, error) {
 	if runner.context == nil {
 		return contextBuildResult{}, ErrInvalidRequest
@@ -428,12 +378,8 @@ func (runner *Runner) loadActiveContextHead(
 }
 
 func (runner *Runner) contextOpenRequest(
-	ctx context.Context,
-	scopeID string,
-	staticFingerprint string,
-	config ConfigSnapshot,
-	seed *ContextSeed,
-	active *runtimecontext.Checkpoint,
+	ctx context.Context, scopeID string, staticFingerprint string, config ConfigSnapshot,
+	seed *ContextSeed, active *runtimecontext.Checkpoint,
 ) (runtimecontext.OpenRequest, error) {
 	instructions := selectedContextInstructions(config, seed.Instructions)
 	if seed.SourceDelta {
@@ -472,9 +418,7 @@ func (runner *Runner) contextOpenRequest(
 // sibling base already owns its branch identity and should keep it when that branch becomes active
 // again. Checkpoint ancestry is immutable, so this correctness walk has no semantic depth cap.
 func (runner *Runner) contextBaseIsActiveAncestor(
-	ctx context.Context,
-	base *runtimecontext.Checkpoint,
-	active *runtimecontext.Checkpoint,
+	ctx context.Context, base *runtimecontext.Checkpoint, active *runtimecontext.Checkpoint,
 ) (bool, error) {
 	if runner == nil || runner.store == nil || base == nil || active == nil ||
 		!validContextCheckpoint(*base) || !validContextCheckpoint(*active) || base.ScopeID != active.ScopeID {
@@ -508,10 +452,7 @@ func (runner *Runner) contextBaseIsActiveAncestor(
 }
 
 func (runner *Runner) loadContextDeltaBase(
-	ctx context.Context,
-	scopeID string,
-	staticFingerprint string,
-	checkpointID string,
+	ctx context.Context, scopeID string, staticFingerprint string, checkpointID string,
 ) (*runtimecontext.Checkpoint, error) {
 	base, err := runner.store.GetContextCheckpoint(ctx, strings.TrimSpace(checkpointID))
 	if err != nil {
@@ -525,10 +466,7 @@ func (runner *Runner) loadContextDeltaBase(
 }
 
 func (runner *Runner) findContextPathBase(
-	ctx context.Context,
-	scopeID string,
-	staticFingerprint string,
-	sourcePath []string,
+	ctx context.Context, scopeID string, staticFingerprint string, sourcePath []string,
 ) (*runtimecontext.Checkpoint, int, error) {
 	base, err := runner.store.FindContextCheckpointForPath(ctx, ContextCheckpointPathQuery{
 		ScopeID: strings.TrimSpace(scopeID), StaticFingerprint: strings.TrimSpace(staticFingerprint),
@@ -545,10 +483,7 @@ func (runner *Runner) findContextPathBase(
 }
 
 func contextDeltaOpenRequest(
-	scopeID string,
-	staticFingerprint string,
-	instructions string,
-	seed *ContextSeed,
+	scopeID string, staticFingerprint string, instructions string, seed *ContextSeed,
 	base *runtimecontext.Checkpoint,
 ) runtimecontext.OpenRequest {
 	return runtimecontext.OpenRequest{
@@ -615,6 +550,7 @@ type Runner struct {
 	budgets          *BudgetAuthority
 	execution        ExecutionPolicy
 	delegationPolicy DelegationToolPolicy
+	steering         *steeringCursors
 }
 
 // StartRequest starts or idempotently reloads one Harness Turn.
@@ -671,6 +607,7 @@ func NewRunner(dependencies Dependencies) (*Runner, error) {
 		interactions: dependencies.Interactions, budgets: dependencies.Budget,
 		execution:        execution,
 		delegationPolicy: dependencies.DelegationPolicy,
+		steering:         &steeringCursors{heads: make(map[string]int64)},
 	}
 	runner.relationReader = dependencies.Relations
 	return runner, nil
@@ -735,11 +672,7 @@ func (runner *Runner) StartAgentTurn(ctx context.Context, request StartRequest) 
 }
 
 func (runner *Runner) persistStartEnvelope(
-	ctx context.Context,
-	request StartRequest,
-	sessionID string,
-	turnID string,
-	config ConfigSnapshot,
+	ctx context.Context, request StartRequest, sessionID string, turnID string, config ConfigSnapshot,
 	now time.Time,
 ) (Turn, bool, error) {
 	if config.SharedBudget != nil && runner.budgets == nil {
@@ -790,10 +723,7 @@ func (runner *Runner) persistStartEnvelope(
 }
 
 func (runner *Runner) attachContextCheckpoint(
-	ctx context.Context,
-	turn Turn,
-	checkpoint runtimecontext.Checkpoint,
-	expectedHeadID string,
+	ctx context.Context, turn Turn, checkpoint runtimecontext.Checkpoint, expectedHeadID string,
 ) (Turn, context.Context, error) {
 	if !validContextCheckpoint(checkpoint) || checkpoint.ScopeID != turn.SessionID {
 		return Turn{}, nil, ErrInvalidRequest
@@ -944,10 +874,7 @@ func (runner *Runner) Cancel(ctx context.Context, turnID string, reason string) 
 }
 
 func (runner *Runner) syncRuntimeSnapshotWithRetry(
-	ctx context.Context,
-	turn Turn,
-	invocation Invocation,
-	runtimeSnapshot kernel.Snapshot,
+	ctx context.Context, turn Turn, invocation Invocation, runtimeSnapshot kernel.Snapshot,
 ) (Snapshot, error) {
 	for range maxRuntimeSyncRetryAttempts {
 		snapshot, err := runner.syncRuntimeSnapshot(ctx, turn, invocation, runtimeSnapshot)
@@ -1003,10 +930,7 @@ func normalizeStartRequest(request StartRequest) (StartRequest, string, string, 
 }
 
 func (runner *Runner) syncRuntimeSnapshot(
-	ctx context.Context,
-	turn Turn,
-	invocation Invocation,
-	runtimeSnapshot kernel.Snapshot,
+	ctx context.Context, turn Turn, invocation Invocation, runtimeSnapshot kernel.Snapshot,
 ) (Snapshot, error) {
 	pending, err := runner.resolvedInteractionClaimPending(ctx, turn.ID, "")
 	if err != nil {
@@ -1063,7 +987,7 @@ func (runner *Runner) syncRuntimeSnapshot(
 	if err != nil {
 		return Snapshot{}, err
 	}
-	turn, _, err = runner.syncTurnProjection(ctx, turn, runtimeSnapshot, status)
+	turn, err = runner.syncTurnProjection(ctx, turn, runtimeSnapshot, status)
 	if err != nil {
 		return Snapshot{}, err
 	}
@@ -1087,10 +1011,7 @@ func (runner *Runner) syncRuntimeSnapshot(
 }
 
 func (runner *Runner) syncInvocationProjection(
-	ctx context.Context,
-	invocation Invocation,
-	runtimeSnapshot kernel.Snapshot,
-	status TurnStatus,
+	ctx context.Context, invocation Invocation, runtimeSnapshot kernel.Snapshot, status TurnStatus,
 ) (Invocation, error) {
 	return runner.syncInvocationStatus(ctx, invocation, invocationStatusFromTurn(status), runtimeSnapshot.Run.ErrorCode, runtimeSnapshot.Run.ErrorDetail)
 }
@@ -1103,35 +1024,28 @@ func (runner *Runner) syncInvocationStatus(ctx context.Context, invocation Invoc
 	if terminalInvocationStatus(invocation.Status) && invocation.Status != nextStatus {
 		return Invocation{}, ErrConflict
 	}
-	if nextStatus == invocation.Status && invocation.ErrorCode == code &&
-		invocation.ErrorDetail == detail {
-		if err := runner.recordInvocationItem(ctx, invocation); err != nil {
+
+	if nextStatus != invocation.Status || invocation.ErrorCode != code || invocation.ErrorDetail != detail {
+		invocation.Status = nextStatus
+		invocation.ErrorCode, invocation.ErrorDetail = strings.TrimSpace(code), strings.TrimSpace(detail)
+		invocation.UpdatedAt = runner.clock.Now().UTC()
+		var err error
+		invocation, err = runner.store.UpdateInvocation(ctx, invocation, invocation.Revision)
+		if err != nil {
 			return Invocation{}, err
 		}
-		return invocation, nil
 	}
-	invocation.Status = nextStatus
-	invocation.ErrorCode = strings.TrimSpace(code)
-	invocation.ErrorDetail = strings.TrimSpace(detail)
-	invocation.UpdatedAt = runner.clock.Now().UTC()
-	updated, err := runner.store.UpdateInvocation(ctx, invocation, invocation.Revision)
-	if err != nil {
+	if err := runner.recordInvocationItem(ctx, invocation); err != nil {
 		return Invocation{}, err
 	}
-	if err = runner.recordInvocationItem(ctx, updated); err != nil {
-		return Invocation{}, err
-	}
-	return updated, nil
+	return invocation, nil
 }
 
 func (runner *Runner) syncTurnProjection(
-	ctx context.Context,
-	turn Turn,
-	runtimeSnapshot kernel.Snapshot,
-	status TurnStatus,
-) (Turn, bool, error) {
+	ctx context.Context, turn Turn, runtimeSnapshot kernel.Snapshot, status TurnStatus,
+) (Turn, error) {
 	if !runtimeSnapshotChangesTurn(turn, runtimeSnapshot, status) {
-		return turn, false, nil
+		return turn, nil
 	}
 	turn.Status = status
 	turn.ErrorCode = strings.TrimSpace(runtimeSnapshot.Run.ErrorCode)
@@ -1139,37 +1053,35 @@ func (runner *Runner) syncTurnProjection(
 	turn.UpdatedAt = runner.clock.Now().UTC()
 	updated, err := runner.store.UpdateTurn(ctx, turn, turn.Revision)
 	if err != nil {
-		return Turn{}, false, err
+		return Turn{}, err
 	}
 	if !terminalTurnStatus(updated.Status) {
 		runner.publishTurnStatus(ctx, updated, turnEventTypeForStatus(updated.Status), false)
 	}
-	return updated, true, nil
+	return updated, nil
 }
 
 func (runner *Runner) recordRuntimeSnapshotItems(
-	ctx context.Context,
-	turn Turn,
-	invocation Invocation,
-	runtimeSnapshot kernel.Snapshot,
+	ctx context.Context, turn Turn, invocation Invocation, runtimeSnapshot kernel.Snapshot,
 ) error {
-	if err := runner.recordModelTimelineItems(ctx, turn, invocation, runtimeSnapshot); err != nil {
+	view, err := agent.ViewState(runtimeSnapshot)
+	if err != nil {
+		return err
+	}
+	if err := runner.recordModelTimelineItems(ctx, turn, invocation, view); err != nil {
 		return err
 	}
 	if err := runner.recordAgentRunItem(ctx, turn, invocation, runtimeSnapshot); err != nil {
 		return err
 	}
-	if err := runner.recordUserSteeringItems(ctx, turn, invocation, runtimeSnapshot); err != nil {
+	if err := runner.recordUserSteeringItems(ctx, invocation, runtimeSnapshot.EventHead, view); err != nil {
 		return err
 	}
 	return runner.recordApprovalRequestItem(ctx, turn, invocation, runtimeSnapshot)
 }
 
 func (runner *Runner) finalizeTerminalRuntimeProjection(
-	ctx context.Context,
-	turn Turn,
-	runtimeSnapshot kernel.Snapshot,
-	deferHostProjection bool,
+	ctx context.Context, turn Turn, runtimeSnapshot kernel.Snapshot, deferHostProjection bool,
 ) error {
 	if !terminalTurnStatus(turn.Status) {
 		return nil
@@ -1269,11 +1181,7 @@ func (runner *Runner) FinalizeHostOutput(ctx context.Context, turnID string) (Sn
 	return runner.loadSnapshot(ctx, turn, &runtimeSnapshot)
 }
 
-func (runner *Runner) recordTerminalAgentMessageItem(
-	ctx context.Context,
-	turn Turn,
-	snapshot kernel.Snapshot,
-) error {
+func (runner *Runner) recordTerminalAgentMessageItem(ctx context.Context, turn Turn, snapshot kernel.Snapshot) error {
 	parentItemID, hostRef, err := activeAgentMessageBinding(ctx, runner.store, turn)
 	if err != nil || parentItemID == "" {
 		return err
@@ -1535,12 +1443,7 @@ func (runner *Runner) repairStartItems(ctx context.Context, turn Turn, invocatio
 	return runner.recordContextItem(ctx, turn)
 }
 
-func (runner *Runner) recordHostMessageItems(
-	ctx context.Context,
-	turn Turn,
-	input *HostRef,
-	output *HostRef,
-) error {
+func (runner *Runner) recordHostMessageItems(ctx context.Context, turn Turn, input *HostRef, output *HostRef) error {
 	now := runner.clock.Now().UTC()
 	if input != nil {
 		if _, err := appendItemFact(ctx, runner.store, runner.turnFeed, Item{
@@ -1741,18 +1644,4 @@ func firstNonEmpty(values ...string) string {
 	return ""
 }
 
-func uintString(value uint64) string {
-	const digits = "0123456789"
-	if value == 0 {
-		return "0"
-	}
-	buffer := make([]byte, 0, 20)
-	for value > 0 {
-		buffer = append(buffer, digits[value%10])
-		value /= 10
-	}
-	for left, right := 0, len(buffer)-1; left < right; left, right = left+1, right-1 {
-		buffer[left], buffer[right] = buffer[right], buffer[left]
-	}
-	return string(buffer)
-}
+func uintString(value uint64) string { return strconv.FormatUint(value, 10) }

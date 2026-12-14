@@ -199,9 +199,7 @@ func (runner *Runner) requireLiveParentAttempt(ctx context.Context, turnID strin
 // the owner's ExecutionRefID while prior Tool/Message/Artifact facts remain.
 // Delegation Items are special: RunID names the child, and the parent Run is
 // separately frozen in the payload.
-func (runner *Runner) requireItemOwnerAttempt(
-	ctx context.Context, item Item, owner childAttemptBinding,
-) error {
+func (runner *Runner) requireItemOwnerAttempt(ctx context.Context, item Item, owner childAttemptBinding) error {
 	if item.Kind == ItemDelegation {
 		var payload delegationItemPayload
 		if err := json.Unmarshal(item.Payload, &payload); err != nil ||

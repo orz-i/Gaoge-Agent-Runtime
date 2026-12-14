@@ -23,14 +23,18 @@ func PublicFailureCode(code string) string {
 	}
 	switch code {
 	case "run.cancelled", "run.deadline_exceeded",
-		"agent.model_failed", "agent.model_retry_exhausted",
+		"agent.user_paused", "agent.browser_disconnected", "agent.transport_paused",
+		"agent.state_invalid", "agent.model_dispatch_invalid", "agent.model_invocation_invalid",
+		"agent.model_failed", "agent.model_retry_exhausted", "agent.output_schema_invalid", "agent.output_refused",
+		"agent.approval_invalid", "agent.approval_policy_failed", "agent.approval_unavailable",
 		"agent.tool_failed", "agent.tool_invalid", "agent.discovery_invalid",
+		"agent.tool_unavailable", "agent.tool_error_invalid", "agent.tool_retry_exhausted",
 		"agent.tool_deadline_exceeded", "agent.tool_wait_invalid",
 		"agent.deadline_exceeded", "agent.llm_limit", "agent.tool_limit",
 		"agent.shared_budget_exhausted", "agent.model_allowance_exhausted",
-		"agent.tool_allowance_exhausted", "agent.total_tokens_budget",
-		"agent.output_bytes_budget", "agent.model_invocation_invalid",
-		"agent.model_invocation.pending", "agent.model_invocation.claimed",
+		"agent.tool_allowance_exhausted", "agent.llm_calls_budget", "agent.tool_calls_budget",
+		"agent.hosted_tool_calls_budget", "agent.input_tokens_budget", "agent.output_tokens_budget",
+		"agent.total_tokens_budget", "agent.output_bytes_budget", "agent.model_invocation.pending",
 		"agent.completion_validation_failed", "agent.usage_invalid",
 		"agent.completion_repair_exhausted", "agent.model_response_rejected", "model.post_generation_failed",
 		"agent.model_invocation.retryable", "agent.model_invocation.completed",
@@ -47,9 +51,9 @@ func PublicFailureCode(code string) string {
 	if strings.HasPrefix(code, "agent.shared_") && strings.HasSuffix(code, "_budget") {
 		dimension := strings.TrimSuffix(strings.TrimPrefix(code, "agent.shared_"), "_budget")
 		switch dimension {
-		case "llm_calls", "tool_calls", "input_tokens", "output_tokens",
-			"total_tokens", "child_runs", "concurrent_runs", "output_bytes",
-			"state_bytes", "cost_units":
+		case "llm_calls", "tool_calls", "hosted_tool_calls", "input_tokens", "output_tokens",
+			"total_tokens", "child_runs", "concurrent_runs", "concurrent_descendants",
+			"output_bytes", "state_bytes", "cost_units":
 			return code
 		}
 	}
@@ -66,8 +70,28 @@ func PublicFailureDetail(code, detail string) string {
 	switch code {
 	case "run.cancelled":
 		return "execution was cancelled"
+	case "agent.user_paused":
+		return "execution was paused by the user"
+	case "agent.browser_disconnected":
+		return "execution paused because the browser disconnected"
+	case "agent.transport_paused":
+		return "execution paused because the tool transport is unavailable"
 	case "agent.model_allowance_exhausted", "agent.tool_allowance_exhausted":
 		return "execution paused at its current call allowance"
+	case "agent.state_invalid":
+		return "the saved execution state is invalid"
+	case "agent.model_dispatch_invalid":
+		return "the model request could not be dispatched"
+	case "agent.output_schema_invalid":
+		return "the final answer did not match the required output schema"
+	case "agent.output_refused":
+		return "the model declined to produce the requested output"
+	case "agent.approval_invalid":
+		return "the tool approval request is invalid"
+	case "agent.approval_policy_failed":
+		return "the tool approval policy could not be evaluated"
+	case "agent.approval_unavailable":
+		return "the required tool approval is unavailable"
 	case "model.upstream_auth_failed":
 		return "model provider authentication failed"
 	case "model.upstream_access_denied", "model.access_denied":
@@ -84,6 +108,12 @@ func PublicFailureDetail(code, detail string) string {
 		return "model execution route is unavailable"
 	case "agent.tool_failed":
 		return "tool execution failed"
+	case "agent.tool_unavailable":
+		return "the requested tool is unavailable"
+	case "agent.tool_error_invalid":
+		return "the tool returned an invalid error response"
+	case "agent.tool_retry_exhausted":
+		return "the tool reached its retry limit"
 	case "agent.completion_repair_exhausted":
 		return "model could not produce an acceptable final answer within its repair allowance"
 	case "agent.model_response_rejected":
@@ -96,14 +126,17 @@ func PublicFailureDetail(code, detail string) string {
 		return "context archive exceeds the 4 MiB storage limit; shorten the input or start a new conversation"
 	case "context.input_budget_exceeded":
 		return "context request exceeds its token or serialized size limit; shorten the input or start a new conversation"
-	default:
-		return "execution could not be completed"
 	}
+	if strings.HasSuffix(code, "_budget") || code == "agent.shared_budget_exhausted" {
+		return "execution exceeded its budget"
+	}
+	return "execution could not be completed"
 }
 
 // PublicRun is the owner-visible projection of one durable Run. It never
 // changes the actual Kernel snapshot or state-machine error facts.
 func PublicRun(run kernel.Run) kernel.Run {
+	run.Frontier = "" // Native operation identity stays in the Kernel.
 	code := run.ErrorCode
 	detail := run.ErrorDetail
 	run.ErrorCode = PublicFailureCode(code)
@@ -299,7 +332,7 @@ func publicToolRunFeedData(event runfeed.Event) json.RawMessage {
 				return "requested"
 			case runfeed.EventToolStarted:
 				return "running"
-			case "tool.pending":
+			case runfeed.EventToolPending:
 				return "pending"
 			default:
 				if event.Message != "" {
@@ -392,7 +425,7 @@ func publicRunFeedEvent(event runfeed.Event) runfeed.Event {
 	case "activity.user":
 		event.Data = publicDiscoveryProgress(event.Data)
 		event.Message, event.Delta = "", ""
-	case runfeed.EventToolRequested, runfeed.EventToolStarted, runfeed.EventToolCompleted, "tool.pending":
+	case runfeed.EventToolRequested, runfeed.EventToolStarted, runfeed.EventToolCompleted, runfeed.EventToolPending:
 		event.Data = publicToolRunFeedData(event)
 		// Untrusted model arguments or error text must never escape through
 		// Message, Delta or an opaque nested provider field.

@@ -24,14 +24,15 @@ export function additionalFastModules(plan) {
 
 // A successful go test with no matching tests, or a skipped real-engine test,
 // is not evidence. Require actual PASS for each fixed package/test identity.
-export function missingRequiredPasses(events, expected) {
+export function missingRequiredPasses(events, expected, modulePrefix = prefix) {
   const passed = new Set(events.filter((event) => event.Action === "pass" && event.Test)
     .map((event) => event.Package + "/" + event.Test));
-  return expected.filter(([pkg, name]) => !passed.has(prefix + pkg + "/" + name));
+  return expected.filter(([pkg, name]) => !passed.has(modulePrefix + pkg + "/" + name));
 }
 
-function go(args, { json = false } = {}) {
-  const result = spawnSync("go", args, { cwd: root, encoding: "utf8", shell: false,
+function go(args, { json = false, detached } = {}) {
+  const result = spawnSync("go", args, { cwd: detached ? path.join(root, detached) : root,
+    env: detached ? { ...process.env, GOWORK: "off" } : process.env, encoding: "utf8", shell: false,
     stdio: json ? ["ignore", "pipe", "inherit"] : "inherit", maxBuffer: 64 * 1024 * 1024 });
   if (!json) {
     if (result.error || result.status !== 0) throw new Error(`go ${args[0]} failed: ${result.error?.message ?? result.status}`);
@@ -43,9 +44,9 @@ function go(args, { json = false } = {}) {
   return events;
 }
 
-function contracts(packages, pattern, expected, race = true) {
-  const events = go(["test", ...(race ? ["-race"] : []), "-json", "-count=1", "-run", pattern, ...packages.map(goPath)], { json: true });
-  const missing = missingRequiredPasses(events, expected);
+function contracts(packages, pattern, expected, race = true, detached) {
+  const events = go(["test", ...(race ? ["-race"] : []), "-json", "-count=1", "-run", pattern, ...packages.map(goPath)], { json: true, detached });
+  const missing = missingRequiredPasses(events, expected, detached ? "" : prefix);
   if (missing.length) throw new Error("required Fast tests did not pass: " + missing.map((pair) => pair.join("/")).join(", "));
 }
 
@@ -74,12 +75,14 @@ export function runFast(plan, profile = "all") {
     contracts(stores, "^(" + [...new Set(effectSuites)].join("|") + ")$/^(approval|commit-boundaries|original-effect-recovery|tool-original-receipt)$",
       stores.flatMap((pkg, index) => ["approval", "commit-boundaries", "original-effect-recovery", "tool-original-receipt"]
         .map((scenario) => [pkg, effectSuites[index] + "/" + scenario])));
-    contracts([...stores.slice(1), ...hostStores],
-      "^Test(EffectAdmissionCommitRollbackSQLite|RealPostgresEffectAdmissionCommitRollback|ExecutionBudgetAtomic|RealPostgresExecutionBudgetAtomic|NativeAuthorityCutoverSQLite|RealPostgresNativeAuthorityCutover|SQLiteRejectedHostedReceiptPreservesOriginalQuota|PostgresRejectedHostedReceiptPreservesOriginalQuota)$",
+    contracts([...stores.slice(1), hostStores[0]],
+      "^Test(EffectAdmissionCommitRollbackSQLite|RealPostgresEffectAdmissionCommitRollback|ExecutionBudgetAtomic|RealPostgresExecutionBudgetAtomic|NativeAuthorityCutoverSQLite|SQLiteRejectedHostedReceiptPreservesOriginalQuota)$",
       [[stores[1], "TestEffectAdmissionCommitRollbackSQLite"], [stores[2], "TestRealPostgresEffectAdmissionCommitRollback"],
         [stores[1], "TestExecutionBudgetAtomic"], [stores[2], "TestRealPostgresExecutionBudgetAtomic"],
-        [hostStores[0], "TestNativeAuthorityCutoverSQLite"], [hostStores[1], "TestRealPostgresNativeAuthorityCutover"],
-        [hostStores[0], "TestSQLiteRejectedHostedReceiptPreservesOriginalQuota"], [hostStores[1], "TestPostgresRejectedHostedReceiptPreservesOriginalQuota"]]);
+        [hostStores[0], "TestNativeAuthorityCutoverSQLite"], [hostStores[0], "TestSQLiteRejectedHostedReceiptPreservesOriginalQuota"]]);
+    const crossStore = ["TestRealPostgresNativeAuthorityCutover", "TestRealPostgresRejectedHostedReceiptPreservesOriginalQuota"];
+    contracts(["."], `^(${crossStore.join("|")})$`, crossStore.map((name) => ["example.com/agent-runtime-continuation-e2e", name]),
+      true, "integration/continuation-e2e");
   }
   console.log(`Draft Fast ${profile} contracts passed (not Full CI).`);
 }

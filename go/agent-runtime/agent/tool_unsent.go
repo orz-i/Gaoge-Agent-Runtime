@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"strconv"
 	"time"
 
@@ -55,7 +56,7 @@ func (r *Runner) planUnsentTool(ctx context.Context, s kernel.Snapshot, state ru
 	return budget.PlanUnsentToolDispatch(ctx, l, expected, proof)
 }
 
-func (r *Runner) commitUnsentTool(ctx context.Context, s kernel.Snapshot, state runState, call tools.Call) (kernel.Snapshot, error) {
+func (r *Runner) commitUnsentTool(ctx context.Context, s kernel.Snapshot, state runState, call tools.Call, pause *PauseRequest, receiptOnly bool) (kernel.Snapshot, error) {
 	q := tools.ExecutionRequest{RunID: s.Run.ID, Call: tools.CloneCall(call)}
 	effect, err := r.loadOriginalToolEffect(ctx, s, state, q)
 	if err != nil || s.Run.Frontier != effect.ID || effect.Phase != kernel.EffectPending {
@@ -65,16 +66,32 @@ func (r *Runner) commitUnsentTool(ctx context.Context, s kernel.Snapshot, state 
 	if err != nil {
 		return s, err
 	}
+	state.ToolRequeues = maps.Clone(state.ToolRequeues)
 	if err := state.markUnsentTool(call); err != nil {
-		return s, err
-	}
-	encoded, err := encodeState(state)
-	if err != nil {
 		return s, err
 	}
 	closed := effect
 	closed.Phase = kernel.EffectConsumed
 	closed.Outcome = json.RawMessage(`{"disposition":"not_sent"}`)
+
+	change := []kernel.EffectChange{{Before: &effect, After: closed}}
+	if pause != nil && !receiptOnly && state.ToolDispatchID == "" && state.deferredToolCount() == 0 {
+		state.requeueUnsentTool()
+		m, err := state.userPauseMutation(s, *pause)
+		if err != nil {
+			return s, err
+		}
+		m.Ledger = plan
+		m.Events = append([]kernel.EventDraft{{Type: "tool.admission_unsent", Message: call.ID}}, m.Events...)
+		return r.applyOperationChanges(ctx, s, m, change, "", false)
+	}
+	if pause != nil {
+		state.PauseRequest = pause
+	}
+	encoded, err := encodeState(state)
+	if err != nil {
+		return s, err
+	}
 	frontier := ""
 	if state.ToolDispatchID != "" {
 		frontier = state.toolEffectID(s.Run.ID, state.ToolDispatchID)
@@ -82,7 +99,7 @@ func (r *Runner) commitUnsentTool(ctx context.Context, s kernel.Snapshot, state 
 	return r.applyOperationChanges(ctx, s, kernel.Mutation{
 		Ledger: plan, Status: s.Run.Status, State: encoded, Checkpoint: s.Checkpoint,
 		Events: []kernel.EventDraft{unsentToolEvent(call, r.clock.Now())},
-	}, []kernel.EffectChange{{Before: &effect, After: closed}}, frontier, true)
+	}, change, frontier, true)
 }
 func unsentToolEvent(call tools.Call, now time.Time) kernel.EventDraft {
 	return kernel.EventDraft{Type: "tool.admission_unsent", Message: call.ID, Wakeup: true, WakeupAt: agentWakeupAt(now)}
@@ -120,6 +137,12 @@ func (state *runState) markUnsentTool(call tools.Call) error {
 	return nil
 }
 
+func (state *runState) requeueUnsentTool() {
+	ready := *state.ToolAdmission
+	ready.Phase = toolAdmissionAuthorized
+	state.ToolAdmission = &ready
+}
+
 // Consume a native no-send disposition, independently of the current Tool
 // catalog, approval policy or local permit. Do not terminalize until any
 // earlier physical siblings and staged receipts have drained.
@@ -131,15 +154,13 @@ func (r *Runner) finishUnsentTool(ctx context.Context, s kernel.Snapshot, state 
 	if s.Run.BudgetScopeID != a.LedgerID {
 		return s, ErrToolReceiptMismatch
 	}
-	ready := *a
-	ready.Phase = toolAdmissionAuthorized
-	state.ToolAdmission = &ready
+	state.requeueUnsentTool()
 	return r.commitToolTransition(ctx, s, state, s.Checkpoint, kernel.RunStatusRunning, kernel.EventDraft{Type: "tool.admission_requeued", Message: call.ID, Wakeup: true, WakeupAt: agentWakeupAt(r.clock.Now())})
 }
 
 // One no-send transition/closure path for capacity denial and interruption.
 func (r *Runner) settleUnsentTool(ctx context.Context, s kernel.Snapshot, state runState, call tools.Call) (kernel.Snapshot, error) {
-	next, err := r.commitUnsentTool(ctx, s, state, call)
+	next, err := r.commitUnsentTool(ctx, s, state, call, nil, true)
 	if err != nil {
 		return s, err
 	}

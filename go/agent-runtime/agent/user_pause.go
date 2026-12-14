@@ -4,14 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"maps"
 	"strings"
 
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/budget"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/internal/featurecontrol"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/jsoncontract"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
-	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/model"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/tools"
 )
 
@@ -19,8 +17,7 @@ const (
 	PauseCodeUserRequested       = "agent.user_paused"
 	PauseCodeBrowserDisconnected = "agent.browser_disconnected"
 
-	pauseReasonLimit          = 1024
-	pendingSteeringBatchLimit = 16
+	pauseReasonLimit = 1024
 )
 
 var (
@@ -52,11 +49,6 @@ type SteeringRecord struct {
 	Source string `json:"source"`
 }
 
-type pauseRequestState struct {
-	Code   string `json:"code"`
-	Reason string `json:"reason,omitempty"`
-}
-
 type appliedInputsEventData struct {
 	Inputs []RunInput `json:"inputs"`
 }
@@ -82,18 +74,11 @@ func normalizePauseRequest(req PauseRequest) (string, string, error) {
 }
 
 func normalizeResumePausedRequest(req ResumePausedRequest) (string, string, error) {
-	note := strings.TrimSpace(req.SteeringNote)
 	id := strings.TrimSpace(req.SteeringID)
-	if note == "" {
-		if id != "" {
-			return "", "", ErrInvalidResumeRequest
-		}
+	if strings.TrimSpace(req.SteeringNote) == "" && id == "" {
 		return "", "", nil
 	}
-	if len(req.SteeringNote) > runInputTextLimit || jsoncontract.ValidateCanonicalUTF8(req.SteeringNote) != nil {
-		return "", "", ErrInvalidResumeRequest
-	}
-	if id != "" && !validInputBinding(id) {
+	if !validSteering(id, req.SteeringNote) {
 		return "", "", ErrInvalidResumeRequest
 	}
 	return req.SteeringNote, id, nil
@@ -109,33 +94,32 @@ func validPauseAndSteeringState(state runState) bool {
 	if len(state.PausedReason) > pauseReasonLimit || jsoncontract.ValidateCanonicalUTF8(state.PausedReason) != nil {
 		return false
 	}
-	if len(state.PendingSteering) > pendingSteeringBatchLimit {
+	if len(state.PendingSteering) > runInputBatchLimit {
 		return false
 	}
 	for _, note := range state.PendingSteering {
-		if note.ID != "" && !validInputBinding(note.ID) {
-			return false
-		}
-		if strings.TrimSpace(note.Text) == "" || len(note.Text) > runInputTextLimit ||
-			jsoncontract.ValidateCanonicalUTF8(note.Text) != nil {
-			return false
-		}
-		if note.Source != "run_input" && note.Source != "resume_note" {
+		if !validSteering(note.ID, note.Text) || note.Source != "run_input" && note.Source != "resume_note" {
 			return false
 		}
 	}
 	return true
 }
 
-func hasActivePhysicalWork(snapshot kernel.Snapshot, state runState) bool {
-	if snapshot.Run.Frontier != "" || state.ToolDispatchID != "" ||
-		len(state.ToolReturns) != 0 || state.ExternalToolCancellation != nil {
-		return true
+func (r *Runner) applyPauseControl(ctx context.Context, s kernel.Snapshot, kind kernel.ControlKind, code string, m kernel.Mutation, event string) (kernel.Snapshot, error) {
+	proof := featurecontrol.Seal(s.Run.ID, s.Run.Revision, string(kind), code, m.State, s.Checkpoint)
+	next, _, err := r.runtime.ApplyControl(ctx, s.Run.ID, s.Run.Revision, kernel.ControlGuard{Kind: kind, BlockedCode: code}, m, proof)
+	if err == nil {
+		r.publishRunEvent(ctx, next, event, false)
 	}
-	if active, ok := activeModelInvocation(state); ok && active.DispatchAttempt != 0 {
-		return true
-	}
-	return false
+	return next, err
+}
+
+func (s *runState) userPauseMutation(snapshot kernel.Snapshot, req PauseRequest) (kernel.Mutation, error) {
+	s.PauseRequest = nil
+	s.PausedReason = req.Reason
+	encoded, err := encodeState(*s)
+	return kernel.Mutation{Status: kernel.RunStatusPausedUser, State: encoded, Checkpoint: snapshot.Checkpoint,
+		ErrorCode: req.Code, ErrorDetail: req.Reason, Events: []kernel.EventDraft{{Type: "agent.user_paused", Message: req.Reason}}}, err
 }
 
 // Pause transitions an idle running Agent Run immediately into RunStatusPausedUser
@@ -163,45 +147,29 @@ func (runner *Runner) Pause(
 		return snapshot, ErrRunNotPausable
 	}
 
-	if hasActivePhysicalWork(snapshot, state) {
-		if state.PauseRequest != nil && state.PauseRequest.Code == code && state.PauseRequest.Reason == reason {
+	req = PauseRequest{Code: code, Reason: reason}
+	active, ok := activeModelInvocation(state)
+	if snapshot.Run.Frontier != "" || state.ToolDispatchID != "" || len(state.ToolReturns) != 0 ||
+		state.ExternalToolCancellation != nil || ok && active.DispatchAttempt != 0 {
+		if state.PauseRequest != nil && *state.PauseRequest == req {
 			return snapshot, nil
 		}
-		state.PauseRequest = &pauseRequestState{Code: code, Reason: reason}
-		encoded, encodeErr := encodeState(state)
-		if encodeErr != nil {
-			return kernel.Snapshot{}, encodeErr
+		state.PauseRequest = &req
+		encoded, err := encodeState(state)
+		if err != nil {
+			return kernel.Snapshot{}, err
 		}
-		proof := featurecontrol.Seal(runID, expectedRevision, string(kernel.ControlPause), code, encoded, snapshot.Checkpoint)
-		updated, _, applyErr := runner.runtime.ApplyControl(ctx, runID, expectedRevision,
-			kernel.ControlGuard{Kind: kernel.ControlPause, BlockedCode: code}, kernel.Mutation{
-				Status: kernel.RunStatusRunning, State: encoded, Checkpoint: snapshot.Checkpoint,
-				ErrorCode: snapshot.Run.ErrorCode, ErrorDetail: snapshot.Run.ErrorDetail,
-				Events: []kernel.EventDraft{{Type: "agent.pause_requested", Message: reason}},
-			}, proof)
-		if applyErr == nil {
-			runner.publishRunEvent(ctx, updated, EventRunPauseRequested, false)
-		}
-		return updated, applyErr
+		return runner.applyPauseControl(ctx, snapshot, kernel.ControlPause, code, kernel.Mutation{
+			Status: kernel.RunStatusRunning, State: encoded, Checkpoint: snapshot.Checkpoint,
+			ErrorCode: snapshot.Run.ErrorCode, ErrorDetail: snapshot.Run.ErrorDetail,
+			Events: []kernel.EventDraft{{Type: "agent.pause_requested", Message: reason}},
+		}, EventRunPauseRequested)
 	}
-
-	state.PauseRequest = nil
-	state.PausedReason = reason
-	encoded, err := encodeState(state)
+	m, err := state.userPauseMutation(snapshot, req)
 	if err != nil {
 		return kernel.Snapshot{}, err
 	}
-	proof := featurecontrol.Seal(runID, expectedRevision, string(kernel.ControlPause), code, encoded, snapshot.Checkpoint)
-	paused, _, err := runner.runtime.ApplyControl(ctx, runID, expectedRevision,
-		kernel.ControlGuard{Kind: kernel.ControlPause, BlockedCode: code}, kernel.Mutation{
-			Status: kernel.RunStatusPausedUser, State: encoded, Checkpoint: snapshot.Checkpoint,
-			ErrorCode: code, ErrorDetail: reason,
-			Events: []kernel.EventDraft{{Type: "agent.user_paused", Message: reason}},
-		}, proof)
-	if err == nil {
-		runner.publishRunEvent(ctx, paused, EventRunPausedUser, false)
-	}
-	return paused, err
+	return runner.applyPauseControl(ctx, snapshot, kernel.ControlPause, code, m, EventRunPausedUser)
 }
 
 // ResumePaused transitions a user-paused Run back to RunStatusRunning and emits
@@ -238,117 +206,37 @@ func (runner *Runner) ResumePaused(
 
 	state.PauseRequest = nil
 	state.PausedReason = ""
-	var eventData json.RawMessage
+
+	var notes []SteeringRecord
+	event := kernel.EventDraft{Type: "agent.user_resumed", Message: blockedCode}
 	if note != "" {
-		canAppendNow := len(state.PendingCalls) == 0 && state.ToolDispatchID == "" &&
-			state.deferredToolCount() == 0 && state.PendingApproval == nil &&
-			state.ExternalToolCancellation == nil
-		if canAppendNow {
-			if _, active := activeModelInvocation(state); active {
-				canAppendNow = false
-			}
-		}
-		if canAppendNow {
-			state.Messages = append(state.Messages, model.Message{Role: model.RoleUser, Content: model.TextParts(note)})
-		} else {
-			if len(state.PendingSteering) >= pendingSteeringBatchLimit {
-				return snapshot, ErrInvalidResumeRequest
-			}
-			state.PendingSteering = append(state.PendingSteering, SteeringRecord{
-				ID:     steeringID,
-				Text:   note,
-				Source: "resume_note",
-			})
-		}
+		notes = []SteeringRecord{{ID: steeringID, Text: note, Source: "resume_note"}}
 		state.AppliedSteeringCount++
-		eventData, err = json.Marshal(userResumedEventData{SteeringID: steeringID, SteeringNote: note})
+		event.Data, err = json.Marshal(userResumedEventData{SteeringID: steeringID, SteeringNote: note})
 		if err != nil {
 			return kernel.Snapshot{}, err
 		}
 	}
-
-	encoded, err := encodeState(state)
+	m, err := state.steeringMutation(snapshot, notes, event)
 	if err != nil {
-		return kernel.Snapshot{}, err
+		return snapshot, err
 	}
-	proof := featurecontrol.Seal(runID, expectedRevision, string(kernel.ControlResume), blockedCode, encoded, snapshot.Checkpoint)
-	running, _, err := runner.runtime.ApplyControl(ctx, runID, expectedRevision,
-		kernel.ControlGuard{Kind: kernel.ControlResume, BlockedCode: blockedCode}, kernel.Mutation{
-			Status: kernel.RunStatusRunning, State: encoded, Checkpoint: snapshot.Checkpoint,
-			Events: []kernel.EventDraft{{
-				Type:    "agent.user_resumed",
-				Message: blockedCode,
-				Data:    eventData,
-				Wakeup:  true,
-			}},
-		}, proof)
-	if err == nil {
-		runner.publishRunEvent(ctx, running, EventRunResumed, false)
-	}
-	return running, err
+	return runner.applyPauseControl(ctx, snapshot, kernel.ControlResume, blockedCode, m, EventRunResumed)
 }
 
-// pauseForUserRequest commits the deferred pause at a clean step frontier
-// (no pending effect, no active model invocation, no staged tool returns).
-func (runner *Runner) pauseForUserRequest(
-	ctx context.Context, snapshot kernel.Snapshot, state runState,
-) (kernel.Snapshot, error) {
-	req := state.PauseRequest
-	if req == nil {
-		return snapshot, nil
+func (r *Runner) pauseForUserRequest(ctx context.Context, s kernel.Snapshot, state runState) (kernel.Snapshot, bool, error) {
+	if a := state.ToolAdmission; a != nil && a.Phase == toolAdmissionUnsent {
+		state.requeueUnsentTool()
 	}
-	code, reason := req.Code, req.Reason
-	if code == "" {
-		code = PauseCodeUserRequested
-	}
-	state.PauseRequest = nil
-	state.PausedReason = reason
-	if state.ToolAdmission != nil && state.ToolAdmission.Phase == toolAdmissionUnsent {
-		ready := *state.ToolAdmission
-		ready.Phase = toolAdmissionAuthorized
-		state.ToolAdmission = &ready
-	}
-	encoded, err := encodeState(state)
+	m, err := state.userPauseMutation(s, *state.PauseRequest)
 	if err != nil {
-		return kernel.Snapshot{}, err
+		return s, true, err
 	}
-	paused, err := runner.commitNativeTransition(ctx, snapshot, kernel.Mutation{
-		Status: kernel.RunStatusPausedUser, State: encoded, Checkpoint: snapshot.Checkpoint,
-		ErrorCode: code, ErrorDetail: reason,
-		Events: []kernel.EventDraft{{Type: "agent.user_paused", Message: reason}},
-	})
+	next, err := r.commitNativeTransition(ctx, s, m)
 	if err == nil {
-		runner.publishRunEvent(ctx, paused, EventRunPausedUser, false)
+		r.publishRunEvent(ctx, next, EventRunPausedUser, false)
 	}
-	return paused, err
-}
-
-// flushPendingSteering appends buffered steering notes (collected when resuming
-// inside a tool batch) at the first clean model boundary.
-func (runner *Runner) flushPendingSteering(
-	ctx context.Context, snapshot kernel.Snapshot, state runState,
-) (kernel.Snapshot, runState, bool, error) {
-	if len(state.PendingSteering) == 0 {
-		return snapshot, state, false, nil
-	}
-	for _, note := range state.PendingSteering {
-		state.Messages = append(state.Messages, model.Message{Role: model.RoleUser, Content: model.TextParts(note.Text)})
-	}
-	state.PendingSteering = nil
-	encoded, err := encodeState(state)
-	if err != nil {
-		return snapshot, state, false, err
-	}
-	next, err := runner.commitNativeTransition(ctx, snapshot, kernel.Mutation{
-		Status: kernel.RunStatusRunning, State: encoded, Checkpoint: snapshot.Checkpoint,
-		Events: []kernel.EventDraft{{
-			Type:     "agent.steering_flushed",
-			Message:  "Pending user steering applied at model boundary",
-			Wakeup:   true,
-			WakeupAt: agentWakeupAt(runner.clock.Now()),
-		}},
-	})
-	return next, state, true, err
+	return next, true, err
 }
 
 // pauseUnsentTool parks a pre-dispatch refused tool call (such as a disconnected
@@ -356,106 +244,41 @@ func (runner *Runner) flushPendingSteering(
 func (r *Runner) pauseUnsentTool(
 	ctx context.Context, s kernel.Snapshot, state runState, call tools.Call, code, message string,
 ) (kernel.Snapshot, bool, error) {
-	code, reason, err := normalizePauseRequest(PauseRequest{Code: code, Reason: message})
+	reason, err := jsoncontract.CanonicalUTF8Prefix(strings.TrimSpace(message), pauseReasonLimit)
 	if err != nil {
-		code = PauseCodeBrowserDisconnected
-		reason = strings.TrimSpace(message)
-		if len(reason) > pauseReasonLimit {
-			reason = reason[:pauseReasonLimit]
-		}
+		return s, true, err
 	}
-	q := tools.ExecutionRequest{RunID: s.Run.ID, Call: tools.CloneCall(call)}
-	for attempt := 0; attempt < 8; attempt++ {
-		effect, loadErr := r.loadOriginalToolEffect(ctx, s, state, q)
-		if loadErr != nil || s.Run.Frontier != effect.ID || effect.Phase != kernel.EffectPending {
-			return s, true, errors.Join(ErrToolOutcomeUnknown, loadErr)
-		}
-		plan, planErr := r.planUnsentTool(ctx, s, state, call)
-		if planErr != nil {
-			if errors.Is(planErr, budget.ErrLedgerConflict) {
-				continue
-			}
-			return s, true, planErr
-		}
-		nextState := state
-		nextState.ToolRequeues = maps.Clone(state.ToolRequeues)
-		if markErr := nextState.markUnsentTool(call); markErr != nil {
-			return s, true, markErr
-		}
-		closed := effect
-		closed.Phase = kernel.EffectConsumed
-		closed.Outcome = json.RawMessage(`{"disposition":"not_sent"}`)
+	if !validInputBinding(code) {
+		code = PauseCodeBrowserDisconnected
+	}
 
-		if nextState.ToolDispatchID == "" && nextState.deferredToolCount() == 0 {
-			if nextState.ToolAdmission != nil && nextState.ToolAdmission.Phase == toolAdmissionUnsent {
-				ready := *nextState.ToolAdmission
-				ready.Phase = toolAdmissionAuthorized
-				nextState.ToolAdmission = &ready
-			}
-			nextState.PauseRequest = nil
-			nextState.PausedReason = reason
-			encoded, encodeErr := encodeState(nextState)
-			if encodeErr != nil {
-				return s, true, encodeErr
-			}
-			paused, commitErr := r.applyOperationChanges(ctx, s, kernel.Mutation{
-				Ledger: plan, Status: kernel.RunStatusPausedUser, State: encoded, Checkpoint: s.Checkpoint,
-				ErrorCode: code, ErrorDetail: reason,
-				Events: []kernel.EventDraft{
-					{Type: "tool.admission_unsent", Message: call.ID},
-					{Type: "agent.user_paused", Message: reason},
-				},
-			}, []kernel.EffectChange{{Before: &effect, After: closed}}, "", false)
-			if commitErr == nil {
-				r.publishRunEvent(ctx, paused, EventRunPausedUser, false)
-				return paused, true, nil
-			}
-			if errors.Is(commitErr, budget.ErrLedgerConflict) {
-				continue
-			}
-			if !errors.Is(commitErr, kernel.ErrConflict) && !errors.Is(commitErr, kernel.ErrExecutionConflict) {
-				return s, true, commitErr
-			}
-			// Lease was revoked concurrently (for example by ControlPause). Reload
-			// and fall back to a receiptOnly unsent commit carrying PauseRequest so
-			// the subsequent wakeup finishes transitioning into paused_user.
-			latest, reloadErr := r.runtime.Load(ctx, s.Run.ID)
-			if reloadErr != nil {
-				return s, true, errors.Join(commitErr, reloadErr)
-			}
-			latestState, decodeErr := decodeState(latest.State)
-			if decodeErr != nil || latest.Run.Status != kernel.RunStatusRunning ||
-				latest.Run.Frontier != effect.ID || latestState.ToolDispatchID != call.ID {
-				return s, true, commitErr
-			}
-			s, state = latest, latestState
+	req := PauseRequest{Code: code, Reason: reason}
+	receiptOnly := false
+	for range 8 {
+		next, err := r.commitUnsentTool(ctx, s, state, call, &req, receiptOnly)
+		if errors.Is(err, budget.ErrLedgerConflict) {
+			continue
 		}
-
-		fallbackState := state
-		fallbackState.ToolRequeues = maps.Clone(state.ToolRequeues)
-		if markErr := fallbackState.markUnsentTool(call); markErr != nil {
-			return s, true, markErr
-		}
-		fallbackState.PauseRequest = &pauseRequestState{Code: code, Reason: reason}
-		encoded, encodeErr := encodeState(fallbackState)
-		if encodeErr != nil {
-			return s, true, encodeErr
-		}
-		frontier := ""
-		if fallbackState.ToolDispatchID != "" {
-			frontier = fallbackState.toolEffectID(s.Run.ID, fallbackState.ToolDispatchID)
-		}
-		parked, commitErr := r.applyOperationChanges(ctx, s, kernel.Mutation{
-			Ledger: plan, Status: s.Run.Status, State: encoded, Checkpoint: s.Checkpoint,
-			Events: []kernel.EventDraft{unsentToolEvent(call, r.clock.Now())},
-		}, []kernel.EffectChange{{Before: &effect, After: closed}}, frontier, true)
-		if commitErr != nil {
-			if errors.Is(commitErr, budget.ErrLedgerConflict) {
-				continue
+		if err == nil {
+			if next.Run.Status == kernel.RunStatusPausedUser {
+				r.publishRunEvent(ctx, next, EventRunPausedUser, false)
 			}
-			return s, true, commitErr
+			return next, true, nil
 		}
-		return parked, true, nil
+		if receiptOnly || (!errors.Is(err, kernel.ErrConflict) && !errors.Is(err, kernel.ErrExecutionConflict)) {
+			return s, true, err
+		}
+		// A concurrent pause can revoke the lease. Only the same pending effect
+		// may take the receipt-only path, with its original dispatch identity.
+		latest, loadErr := r.runtime.Load(ctx, s.Run.ID)
+		if loadErr != nil {
+			return s, true, errors.Join(err, loadErr)
+		}
+		fresh, decodeErr := decodeState(latest.State)
+		if decodeErr != nil || latest.Run.Status != kernel.RunStatusRunning || latest.Run.Frontier != s.Run.Frontier || fresh.ToolDispatchID != call.ID {
+			return s, true, err
+		}
+		s, state, receiptOnly = latest, fresh, true
 	}
 	return s, true, budget.ErrLedgerConflict
 }
@@ -474,12 +297,4 @@ func (r *Runner) reloadForReceiptConflict(ctx context.Context, runID, frontierID
 		return kernel.Snapshot{}, runState{}, false
 	}
 	return latest, latestState, true
-}
-
-func marshalAppliedInputsEventData(inputs []RunInput) json.RawMessage {
-	raw, err := json.Marshal(appliedInputsEventData{Inputs: inputs})
-	if err != nil {
-		return nil
-	}
-	return raw
 }

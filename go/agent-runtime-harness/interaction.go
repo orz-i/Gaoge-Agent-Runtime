@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 
@@ -51,9 +52,7 @@ type Interaction struct {
 }
 
 func (runner *Runner) interactionResponseContext(
-	ctx context.Context,
-	interaction Interaction,
-	response json.RawMessage,
+	ctx context.Context, interaction Interaction, response json.RawMessage,
 ) (InteractionResponseContext, error) {
 	turn, invocation, err := runner.loadResolvedInteractionOwners(ctx, interaction)
 	if err != nil {
@@ -173,7 +172,7 @@ func validInteractionJSON(value json.RawMessage, required bool) bool {
 func sameInteractionIdentity(left, right Interaction) bool {
 	return left.ID == right.ID && left.TurnID == right.TurnID && left.InvocationID == right.InvocationID &&
 		left.ParentItemID == right.ParentItemID && left.Key == right.Key && left.Kind == right.Kind &&
-		sameOptionalHostRef(left.ApplicationRef, right.ApplicationRef) && sameHostRefs(left.ArtifactRefs, right.ArtifactRefs) &&
+		sameOptionalHostRef(left.ApplicationRef, right.ApplicationRef) && slices.Equal(left.ArtifactRefs, right.ArtifactRefs) &&
 		bytes.Equal(left.Schema, right.Schema) && bytes.Equal(left.Presentation, right.Presentation)
 }
 
@@ -201,9 +200,7 @@ func cloneInteractions(values []Interaction) []Interaction {
 // Replays reconcile every durable projection so a crash between Store writes
 // cannot strand the Turn in a partially-applied waiting transition.
 func (runner *Runner) RequestInteraction(
-	ctx context.Context,
-	turnID string,
-	request RequestInteraction,
+	ctx context.Context, turnID string, request RequestInteraction,
 ) (Snapshot, error) {
 	if err := validateInteractionRequestContract(request); err != nil {
 		return Snapshot{}, err
@@ -247,10 +244,7 @@ func (runner *Runner) RequestInteraction(
 // meaning to the statically composed application handler, then resumes the
 // exact owning execution before projecting it back to running.
 func (runner *Runner) ResolveInteraction(
-	ctx context.Context,
-	turnID string,
-	interactionID string,
-	request ResolveInteractionRequest,
+	ctx context.Context, turnID string, interactionID string, request ResolveInteractionRequest,
 ) (Snapshot, error) {
 	if len(request.Response) == 0 || !json.Valid(request.Response) {
 		return Snapshot{}, ErrInvalidRequest
@@ -498,10 +492,7 @@ func normalizeInteractionReferences(applicationRef *HostRef, artifactRefs []Host
 
 func validInteractionReferences(applicationRef *HostRef, artifactRefs []HostRef) bool {
 	application, artifacts, err := normalizeInteractionReferences(applicationRef, artifactRefs)
-	if err != nil || !sameOptionalHostRef(applicationRef, application) || !sameHostRefs(artifactRefs, artifacts) {
-		return false
-	}
-	return true
+	return err == nil && sameOptionalHostRef(applicationRef, application) && slices.Equal(artifactRefs, artifacts)
 }
 
 func sameOptionalHostRef(left, right *HostRef) bool {
@@ -511,24 +502,9 @@ func sameOptionalHostRef(left, right *HostRef) bool {
 	return *left == *right
 }
 
-func sameHostRefs(left, right []HostRef) bool {
-	if len(left) != len(right) {
-		return false
-	}
-	for index := range left {
-		if left[index] != right[index] {
-			return false
-		}
-	}
-	return true
-}
-
 func (runner *Runner) reconcileInteractionState(
-	ctx context.Context,
-	interaction Interaction,
-	invocationStatus InvocationStatus,
-	turnStatus TurnStatus,
-	eventType string,
+	ctx context.Context, interaction Interaction, invocationStatus InvocationStatus,
+	turnStatus TurnStatus, eventType string,
 ) (Snapshot, error) {
 	if err := runner.recordInteractionItem(ctx, interaction); err != nil {
 		return Snapshot{}, err
@@ -554,11 +530,7 @@ func (runner *Runner) loadInteractionSnapshot(ctx context.Context, interaction I
 	return runner.loadSnapshot(ctx, turn, nil)
 }
 
-func (runner *Runner) reconcileInvocationStatus(
-	ctx context.Context,
-	invocationID string,
-	status InvocationStatus,
-) error {
+func (runner *Runner) reconcileInvocationStatus(ctx context.Context, invocationID string, status InvocationStatus) error {
 	invocation, err := runner.store.GetInvocation(ctx, strings.TrimSpace(invocationID))
 	if err != nil {
 		return err
@@ -577,11 +549,7 @@ func (runner *Runner) reconcileInvocationStatus(
 	return runner.recordInvocationItem(ctx, invocation)
 }
 
-func (runner *Runner) reconcileTurnStatus(
-	ctx context.Context,
-	turnID string,
-	status TurnStatus,
-) (Turn, bool, error) {
+func (runner *Runner) reconcileTurnStatus(ctx context.Context, turnID string, status TurnStatus) (Turn, bool, error) {
 	turn, err := loadVerifiedTurn(ctx, runner.store, strings.TrimSpace(turnID))
 	if err != nil {
 		return Turn{}, false, err

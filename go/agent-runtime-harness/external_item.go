@@ -21,11 +21,7 @@ type ExternalItem struct {
 
 // RecordExternalItem appends or idempotently reloads one host-owned durable
 // execution fact for an existing Harness Turn.
-func (runner *Runner) RecordExternalItem(
-	ctx context.Context,
-	turnID string,
-	input ExternalItem,
-) (Item, error) {
+func (runner *Runner) RecordExternalItem(ctx context.Context, turnID string, input ExternalItem) (Item, error) {
 	turnID = strings.TrimSpace(turnID)
 	input.Key = strings.TrimSpace(input.Key)
 	input.ParentKey = strings.TrimSpace(input.ParentKey)

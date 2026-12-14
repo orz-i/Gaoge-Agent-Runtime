@@ -61,6 +61,9 @@ func TestPendingModelDiagnosticPrivateAcrossOwnerHTTPReads(t *testing.T) {
 		}
 	}
 	response := performAuthorizationRequest(t, engine, stdhttp.MethodGet, paths[0], nil)
+	if err := wireSchema(t, "RunSnapshot").Validate(response.Body.Bytes()); err != nil {
+		t.Errorf("pending model Run violates OpenAPI: %v", err)
+	}
 	if !strings.Contains(response.Body.String(), "author-visible goal") || !strings.Contains(response.Body.String(), invocation.ID) || !strings.Contains(response.Body.String(), invocation.RequestHash) {
 		t.Fatalf("ordinary visible source facts lost: %s", response.Body.String())
 	}

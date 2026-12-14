@@ -24,11 +24,14 @@ func TestAuthorityProofJSONRejectsDuplicateAndNonCanonicalFields(t *testing.T) {
 		{"nested-instead-of-string", json.RawMessage(`{"boundary":{"value":"cancel_scope_settled"}}`), false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got, ok := authorityStringFields(tc.raw, "boundary")
+			var got struct {
+				Boundary string `json:"boundary"`
+			}
+			ok := decodeTypedAuthorityJSON(tc.raw, &got)
 			if ok != tc.want {
 				t.Fatalf("proof %q accepted=%v want=%v parsed=%v", tc.raw, ok, tc.want, got)
 			}
-			if ok && got["boundary"] != "cancel_scope_settled" {
+			if ok && got.Boundary != "cancel_scope_settled" {
 				t.Fatalf("changed first-party meaning: %v", got)
 			}
 		})

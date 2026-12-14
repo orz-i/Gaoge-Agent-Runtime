@@ -235,9 +235,7 @@ func safeToolCall(call func() (tools.ExecutionResult, error)) (result tools.Exec
 	return call()
 }
 
-func safeHostedToolResolve(
-	call func() (model.HostedTool, bool, error),
-) (resolved model.HostedTool, ok bool, err error) {
+func safeHostedToolResolve(call func() (model.HostedTool, bool, error)) (resolved model.HostedTool, ok bool, err error) {
 	defer func() {
 		if recover() != nil {
 			resolved = model.HostedTool{}
@@ -297,21 +295,11 @@ func waitRetry(ctx context.Context, delay time.Duration) error {
 	}
 }
 
-func (runner *Runner) generateModelWithPolicy(
-	ctx context.Context,
-	request model.Request,
-	deadlineAt *time.Time,
-) (model.Response, error) {
-	return runner.generateModelWithPolicyGuarded(ctx, request, deadlineAt, nil)
-}
-
 // A durable Agent request may wait for the model limiter after the Run has
 // already validated it. Execute the optional permission check again inside
 // the acquired, deadline-bounded call immediately before provider dispatch.
 func (runner *Runner) generateModelWithPolicyGuarded(
-	ctx context.Context,
-	request model.Request,
-	deadlineAt *time.Time,
+	ctx context.Context, request model.Request, deadlineAt *time.Time,
 	beforeDispatch func(context.Context, model.Request) error,
 	afterProvider ...*modelCompletionAuthority,
 ) (model.Response, error) {
@@ -368,10 +356,7 @@ func (runner *Runner) generateModelWithPolicyGuarded(
 }
 
 func (runner *Runner) resolveHostedToolWithPolicy(
-	ctx context.Context,
-	key string,
-	modelName string,
-	deadlineAt *time.Time,
+	ctx context.Context, key string, modelName string, deadlineAt *time.Time,
 ) (model.HostedTool, bool, error) {
 	policy := runner.execution.Tool
 	identity := "hosted-tool:" + key + ":" + modelName
@@ -417,9 +402,7 @@ func (runner *Runner) resolveHostedToolWithPolicy(
 }
 
 func (runner *Runner) executeToolWithPolicy(
-	ctx context.Context,
-	identity string,
-	deadlineAt *time.Time,
+	ctx context.Context, identity string, deadlineAt *time.Time,
 	call func(context.Context) (tools.ExecutionResult, error),
 ) (tools.ExecutionResult, int, error) {
 	return runner.executeToolWithPermit(ctx, identity, deadlineAt, nil, call)
