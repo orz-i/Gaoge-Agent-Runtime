@@ -34,14 +34,17 @@ func (r *Runner) controlUserPause(ctx context.Context, id string, revision uint6
 	if err != nil {
 		return Snapshot{}, err
 	}
-	if turn.Status != status || turn.Revision != revision {
+	// The root can already be executing before its first Harness projection.
+	accepted := resume == nil && turn.Status == TurnAccepted
+	if turn.Revision != revision || (turn.Status != status && !accepted) {
 		return Snapshot{}, ErrConflict
 	}
 	inv, err := loadTopLevelInvocation(ctx, r.store, turn.ID)
 	if err != nil {
 		return Snapshot{}, err
 	}
-	if inv.ParentItemID != "" || inv.Status != InvocationStatus(status) || inv.ExecutionRefID == "" {
+	validStatus := inv.Status == InvocationStatus(status) || (accepted && inv.Status == InvocationAccepted)
+	if inv.ParentItemID != "" || inv.ExecutionRefID == "" || !validStatus {
 		return Snapshot{}, ErrConflict
 	}
 	session, err := loadVerifiedSession(ctx, r.store, turn.SessionID)
@@ -49,6 +52,9 @@ func (r *Runner) controlUserPause(ctx context.Context, id string, revision uint6
 		return Snapshot{}, err
 	}
 	current, err := r.runtime.Load(ctx, inv.ExecutionRefID)
+	if resume == nil && errors.Is(err, kernel.ErrNotFound) {
+		return Snapshot{}, errors.Join(ErrConflict, err)
+	}
 	if err != nil {
 		return Snapshot{}, err
 	}

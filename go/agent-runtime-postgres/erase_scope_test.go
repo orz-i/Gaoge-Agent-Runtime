@@ -1,0 +1,115 @@
+package postgres
+
+import (
+	"errors"
+	"slices"
+	"testing"
+
+	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-postgres/models"
+	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/budget/sqlledger"
+	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
+	"gorm.io/gorm"
+	"gorm.io/gorm/schema"
+)
+
+func TestEraseTablesCoverKernelSchema(t *testing.T) {
+	want := []EraseTableSpec{
+		{"agent_kernel_events", "run_id"},
+		{"agent_kernel_transition_outbox", "run_id"},
+		{"agent_kernel_effects", "run_id"},
+		{"agent_kernel_state_history", "run_id"},
+		{"agent_run_relations", "child_run_id"},
+		{"agent_runtime_budgets", "id"},
+		{"agent_kernel_runs", "run_id"},
+	}
+	if got := EraseTables(); !slices.Equal(got, want) {
+		t.Fatalf("erase order = %v, want %v", got, want)
+	}
+	retainedIdentityTables := []string{"agent_kernel_run_identities"}
+	remaining := make(map[string]bool)
+	for _, model := range Models() {
+		name := model.(schema.Tabler).TableName()
+		if remaining[name] {
+			t.Fatalf("duplicate model for %s", name)
+		}
+		remaining[name] = true
+	}
+	for _, name := range retainedIdentityTables {
+		if !remaining[name] {
+			t.Fatalf("missing permanent identity table %s", name)
+		}
+		delete(remaining, name)
+	}
+	for _, spec := range EraseTables() {
+		if !remaining[spec.Table] {
+			t.Fatalf("unknown, repeated or retained table %s", spec.Table)
+		}
+		delete(remaining, spec.Table)
+	}
+	if len(remaining) != 0 {
+		t.Fatalf("tables without an erasure policy: %v", remaining)
+	}
+}
+
+func TestEraseScopePreservesOtherRunsAndPermanentIdentities(t *testing.T) {
+	ctx := t.Context()
+	if err := EraseScope(ctx, nil, ScopeEraseRequest{}); !errors.Is(err, ErrNilDatabase) {
+		t.Fatalf("nil database = %v", err)
+	}
+	db := openKernelStoreTestDB(t)
+	store := NewKernelStore(db)
+	// Cross the two namespaces to catch accidental use of Run IDs for budgets.
+	for _, id := range []string{"run-target", "budget-target"} {
+		if _, err := store.Create(ctx, snapshotTestRecord(id), []kernel.EventDraft{{Type: "created", Wakeup: true}}); err != nil {
+			t.Fatal(err)
+		}
+		for _, row := range []any{
+			&models.KernelEffectRecord{ID: "effect-" + id, RunID: id, Kind: "model", Phase: "consumed", InputJSON: "{}", OutcomeJSON: "{}"},
+			&models.KernelStateHistoryRecord{RunID: id, Stream: 1, Generation: 1, PayloadJSON: "{}"},
+			&models.RunRelationRecord{ChildRunID: id, ParentRunID: "parent", OwnerNodeID: id},
+			&sqlledger.Record{ID: id, Revision: 1, PayloadJSON: "{}"},
+		} {
+			if err := db.Create(row).Error; err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	req := ScopeEraseRequest{RunIDs: []string{" run-target ", "", "run-target"}, BudgetScopeIDs: []string{"\tbudget-target", "budget-target", " "}}
+	rollback := errors.New("caller rollback")
+	err := db.Transaction(func(tx *gorm.DB) error {
+		if err := EraseScope(ctx, tx, req); err != nil {
+			return err
+		}
+		return rollback
+	})
+	if !errors.Is(err, rollback) {
+		t.Fatal(err)
+	}
+	for _, spec := range EraseTables() {
+		var count int64
+		if err := db.Table(spec.Table).Count(&count).Error; err != nil || count != 2 {
+			t.Fatalf("%s after rollback: rows=%d err=%v", spec.Table, count, err)
+		}
+	}
+	if err := db.Transaction(func(tx *gorm.DB) error { return EraseScope(ctx, tx, req) }); err != nil {
+		t.Fatal(err)
+	}
+	for _, spec := range EraseTables() {
+		want := "budget-target"
+		if spec.Table == sqlledger.Table {
+			want = "run-target"
+		}
+		var ids []string
+		if err := db.Table(spec.Table).Pluck(spec.Column, &ids).Error; err != nil || !slices.Equal(ids, []string{want}) {
+			t.Fatalf("%s remaining IDs = %v, want [%s], error = %v", spec.Table, ids, want, err)
+		}
+	}
+	var identities []models.KernelRunIdentityRecord
+	want := []models.KernelRunIdentityRecord{{RunID: "budget-target"}, {RunID: "run-target"}}
+	if err := db.Order("run_id").Find(&identities).Error; err != nil || !slices.Equal(identities, want) {
+		t.Fatalf("retained identities = %v, error = %v", identities, err)
+	}
+	if _, err := store.Create(ctx, snapshotTestRecord("run-target"), nil); !errors.Is(err, kernel.ErrAlreadyExists) {
+		t.Fatalf("reusing erased Run ID = %v", err)
+	}
+}
