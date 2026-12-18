@@ -3,6 +3,13 @@
 All notable changes are documented here. This project follows Semantic
 Versioning once it reaches `v1.0.0`; prereleases use SemVer prerelease labels.
 
+## [0.1.0-beta.28] — candidate
+
+- **Anthropic reasoning stream events:** Expose non-empty Anthropic `thinking_delta` chunks through the provider-neutral streaming event contract while preserving the complete signed block in ProviderReplay.
+- **SQLite migration entry points:** Add pre-backup migration APIs for Kernel and Harness SQLite profiles, including encrypted profiles, rollback handling, schema rejection, and backup durability checks.
+- **Local Ollama transport coverage:** Verify keyless loopback model discovery and unary/streaming chat and Responses transports, including streamed reasoning deltas.
+- **Dependency security:** Upgrade the workspace Vite and minimatch overrides to patched versions and refresh the lockfile so the dependency audit is clean.
+
 ## [0.1.0-beta.27] — candidate
 
 - **Safe `PauseTurn` on `TurnAccepted` roots:** `harness.Runner.PauseTurn` now safely pauses accepted turns whose root Kernel Run is already `running` (immediate pause, deferred frontier pause, and clean `ErrConflict` for undispatched roots while preserving subsequent `Cancel`).
