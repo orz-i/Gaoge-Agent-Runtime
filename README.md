@@ -19,9 +19,9 @@ Gaoge Agent Runtime is a framework-neutral runtime SDK for durable, tool-using
 agents. It separates the deterministic run state machine from optional agent,
 harness, HTTP, protocol, and persistence capabilities.
 
-This repository is the canonical public source. The single-module layout is
-unreleased. The existing [beta.27 tag](docs/releases/v0.1.0-beta.27.md) still
-uses separate Go modules.
+This repository is the canonical public source. The current development cohort
+targets **v0.1.0-beta.28** (candidate). The previous [beta.27 tag](docs/releases/v0.1.0-beta.27.md)
+still uses separate Go modules.
 
 ## Packages
 
