@@ -3,6 +3,7 @@ package anthropic_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -137,5 +138,84 @@ func TestTruncatedAndThinkingResponsesRejected(t *testing.T) {
 	stop = "thinking"
 	if _, err := client.Generate(context.Background(), req); err == nil {
 		t.Fatal("thinking silently discarded")
+	}
+}
+
+func TestStreamingThinkingDeltaEmitsReasoningAndPreservesReplay(t *testing.T) {
+	streamSSE := func(w http.ResponseWriter) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		events := []struct{ event, data string }{
+			{"message_start", `{"type":"message_start","message":{"type":"message","role":"assistant","id":"msg-think-1","usage":{"input_tokens":12}}}`},
+			{"content_block_start", `{"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}`},
+			{"content_block_delta", `{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"Step 1. "}}`},
+			{"content_block_delta", `{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":""}}`},
+			{"content_block_delta", `{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"Step 2."}}`},
+			{"content_block_delta", `{"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"sig-abc"}}`},
+			{"content_block_stop", `{"type":"content_block_stop","index":0}`},
+			{"content_block_start", `{"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"toolu-think-1","name":"lookup","input":{}}}`},
+			{"content_block_delta", `{"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{\"q\":\"go\"}"}}`},
+			{"content_block_stop", `{"type":"content_block_stop","index":1}`},
+			{"message_delta", `{"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":9}}`},
+			{"message_stop", `{"type":"message_stop"}`},
+		}
+		for _, item := range events {
+			_, _ = fmt.Fprintln(w, "event: "+item.event)
+			_, _ = fmt.Fprintln(w, "data: "+item.data)
+			_, _ = fmt.Fprintln(w)
+		}
+	}
+
+	client := newClient(t, func(w http.ResponseWriter, r *http.Request) {
+		streamSSE(w)
+	})
+	req := model.Request{
+		Messages: []model.Message{{Role: model.RoleUser, Content: model.TextParts("lookup go")}},
+		Tools:    []tools.Definition{definition},
+	}
+
+	var reasoningEvents []model.ReasoningDelta
+	result, err := client.GenerateStream(context.Background(), req, func(e model.StreamEvent) error {
+		if e.Reasoning != nil {
+			reasoningEvents = append(reasoningEvents, *e.Reasoning)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("GenerateStream failed: %v", err)
+	}
+	if len(reasoningEvents) != 2 {
+		t.Fatalf("expected 2 non-empty reasoning deltas, got %+v", reasoningEvents)
+	}
+	expectedTexts := []string{"Step 1. ", "Step 2."}
+	for i, got := range reasoningEvents {
+		if got.EventType != "thinking.delta" || got.Kind != "thinking" || got.Text != expectedTexts[i] {
+			t.Fatalf("unexpected reasoning delta %d: %+v", i, got)
+		}
+	}
+	if result.ProviderReplay == nil || result.ProviderReplay.Provider != "anthropic" || result.ProviderReplay.Format != "messages.content.v1" {
+		t.Fatalf("expected anthropic replay payload, got %+v", result.ProviderReplay)
+	}
+	var blocks []struct {
+		Type      string `json:"type"`
+		Thinking  string `json:"thinking"`
+		Signature string `json:"signature"`
+	}
+	if err := json.Unmarshal(result.ProviderReplay.Data, &blocks); err != nil {
+		t.Fatalf("unmarshal replay data: %v", err)
+	}
+	if len(blocks) != 2 || blocks[0].Type != "thinking" || blocks[0].Thinking != "Step 1. Step 2." || blocks[0].Signature != "sig-abc" {
+		t.Fatalf("unexpected replay blocks: %+v", blocks)
+	}
+
+	// Verify emitter errors on thinking_delta abort the stream and propagate cleanly.
+	stopErr := errors.New("stop thinking stream")
+	aborted, err := client.GenerateStream(context.Background(), req, func(e model.StreamEvent) error {
+		if e.Reasoning != nil {
+			return stopErr
+		}
+		return nil
+	})
+	if !errors.Is(err, stopErr) || aborted.ResponseID != "" {
+		t.Fatalf("expected propagated emit error, got res=%+v err=%v", aborted, err)
 	}
 }

@@ -44,6 +44,19 @@ func OpenExistingWith(ctx context.Context, path string, open profile.OpenConnect
 	return kernelStore(open.OpenExisting(ctx, path, validateExisting))
 }
 
+// SchemaVersion returns the current SQLite Kernel schema version.
+func SchemaVersion() int { return schemaVersion }
+
+// Migrate upgrades an existing Kernel database in place after creating a sibling backup.
+func Migrate(ctx context.Context, path string) (profile.MigrationResult, error) {
+	return MigrateWith(ctx, path, nil)
+}
+
+// MigrateWith upgrades an existing Kernel database through the chosen connection.
+func MigrateWith(ctx context.Context, path string, open profile.OpenConnection) (profile.MigrationResult, error) {
+	return open.Migrate(ctx, path, schemaVersion, migrateKernelSchema, validateExisting)
+}
+
 // CreateNew atomically publishes a fully initialized, private Kernel database.
 func CreateNew(ctx context.Context, path string) (*Store, error) {
 	return CreateNewWith(ctx, path, nil)
@@ -52,6 +65,10 @@ func CreateNew(ctx context.Context, path string) (*Store, error) {
 // CreateNewWith enrolls a Kernel database through the chosen connection.
 func CreateNewWith(ctx context.Context, path string, open profile.OpenConnection) (*Store, error) {
 	return kernelStore(open.CreateNew(ctx, path, initializeNew, validateExisting))
+}
+
+func migrateKernelSchema(_ context.Context, _ *sql.DB, currentVersion int) (int, error) {
+	return 0, fmt.Errorf("%w: no migration step registered from Kernel schema version %d to %d", ErrUnsupportedSchema, currentVersion, schemaVersion)
 }
 
 func initializeNew(ctx context.Context, db *sql.DB) error {

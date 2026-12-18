@@ -677,6 +677,15 @@ func (c *Client) GenerateStream(ctx context.Context, request model.Request, emit
 					return providerhttp.ErrProtocol
 				}
 				b.Thinking += frame.Delta.Thinking
+				if emit != nil && frame.Delta.Thinking != "" {
+					return emit(model.StreamEvent{
+						Reasoning: &model.ReasoningDelta{
+							EventType: "thinking.delta",
+							Kind:      "thinking",
+							Text:      frame.Delta.Thinking,
+						},
+					})
+				}
 			case "signature_delta":
 				if b.Type != "thinking" || b.Signature != "" || frame.Delta.Signature == "" {
 					return providerhttp.ErrProtocol

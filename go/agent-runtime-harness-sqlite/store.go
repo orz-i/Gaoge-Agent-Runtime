@@ -44,6 +44,19 @@ func CreateNewWith(ctx context.Context, path string, open profile.OpenConnection
 	return openStore(open.CreateNew(ctx, path, initialize, validate))
 }
 
+// SchemaVersion returns the current SQLite Harness schema version.
+func SchemaVersion() int { return schemaVersion }
+
+// Migrate upgrades an existing Harness database in place after creating a sibling backup.
+func Migrate(ctx context.Context, path string) (profile.MigrationResult, error) {
+	return MigrateWith(ctx, path, nil)
+}
+
+// MigrateWith upgrades an existing Harness database through the chosen connection.
+func MigrateWith(ctx context.Context, path string, open profile.OpenConnection) (profile.MigrationResult, error) {
+	return open.Migrate(ctx, path, schemaVersion, migrateHarnessSchema, validate)
+}
+
 // OpenExisting verifies the current Harness schema before use.
 func OpenExisting(ctx context.Context, path string) (*Store, error) {
 	return OpenExistingWith(ctx, path, nil)
@@ -111,6 +124,17 @@ func initialize(ctx context.Context, pool *sql.DB) error {
 		}
 		return tx.Exec(fmt.Sprintf("PRAGMA user_version=%d", schemaVersion)).Error
 	})
+}
+
+func migrateHarnessSchema(ctx context.Context, pool *sql.DB, currentVersion int) (int, error) {
+	var id int
+	if err := pool.QueryRowContext(ctx, "PRAGMA application_id").Scan(&id); err != nil {
+		return 0, err
+	}
+	if id != applicationID {
+		return 0, fmt.Errorf("%w: unexpected Harness application ID %x", profile.ErrUnsupportedSchema, id)
+	}
+	return 0, fmt.Errorf("%w: no migration step registered from Harness schema version %d to %d", profile.ErrUnsupportedSchema, currentVersion, schemaVersion)
 }
 
 func validate(ctx context.Context, pool *sql.DB) error {
