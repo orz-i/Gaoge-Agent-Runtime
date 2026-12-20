@@ -1,7 +1,7 @@
 # Provider Transport — independent protocol module
 
 Module: `github.com/orz-i/Gaoge-Agent-Runtime/go/provider-transport`.
-Package name: `transport`. Initial version: **v0.1.0-beta.1 (unreleased)**.
+Package name: `transport`. Current independent release: **v0.1.0-beta.1**.
 
 This module owns wire encoders, decoders, streaming parsers and media operations
 from Gaoge's 38 protocol adapters. It is physically moved from the former
@@ -16,12 +16,11 @@ Production code uses only the Go standard library. Tests use Testify. There are
 no dependencies on Kernel, Agent, Harness, the Runtime provider module, Gaoge or
 Agent Server. A repository location is not a dependency on its other modules.
 
-This module has its own `VERSION` and future `go/provider-transport/v<version>`
-tag namespace. Root Runtime releases do not tag or publish it. No module tag or
-release is created by this extraction. Source consumers may pin a reviewed
-remote commit containing this module; do not label a commit pin as a released
-beta.1. After a separately authorized immutable module tag exists, normal Go
-version selection applies. See [ADR 0019](../../docs/adr/0019-independent-provider-transport.md).
+This module has its own `VERSION` and `go/provider-transport/v<version>` tag
+namespace. Root Runtime releases do not tag or publish it. The extraction itself
+did not create a module tag. The first independently authorized immutable release
+is `go/provider-transport/v0.1.0-beta.1`, and consumers should use that tag for
+normal Go version selection. See [ADR 0019](../../docs/adr/0019-independent-provider-transport.md).
 
 Change imports to the new module path and remove the old transport dependency.
 There is no compatibility package, type alias, forwarding wrapper or duplicated
