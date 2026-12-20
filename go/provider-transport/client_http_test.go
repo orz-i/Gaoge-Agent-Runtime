@@ -3,6 +3,7 @@ package transport
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -18,13 +19,10 @@ const (
 const (
 	valueV1Models31925F3B               = "/v1/models"
 	valueExampleApp2690697F             = "Example App"
-	valueData9B657B3C                   = "data"
 	valueError0A1432E7                  = "error"
 	valueHello29F339F3                  = "hello"
 	valueHttpsAppExampleCom59DFFC2D     = "https://app.example.com"
 	valueHttpsOpenrouterAiApiV1049B421D = "https://openrouter.ai/api/v1"
-	valueModelDC18B212                  = "model"
-	valueObject0FF1FCDC                 = "object"
 )
 
 func TestHTTPClientForRouteReusesClientByConnectTimeout(t *testing.T) {
@@ -62,25 +60,16 @@ func TestReadUpstreamBodyRejectsOversizedBody(t *testing.T) {
 	}
 }
 
-func TestListModelsFallsBackToOpenAICompatibleModels(t *testing.T) {
+func TestListModelsReturnsAnthropicModelsError(t *testing.T) {
 	var calls []string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls = append(calls, r.Header.Get("Authorization")+"|"+r.Header.Get("x-api-key"))
 		if r.URL.Path != valueV1Models31925F3B {
 			t.Fatalf("expected /v1/models, got %s", r.URL.Path)
 		}
-		if r.Header.Get("Authorization") != "Bearer test-key" {
-			w.WriteHeader(http.StatusUnauthorized)
-			_ = json.NewEncoder(w).Encode(map[string]interface{}{
-				valueError0A1432E7: map[string]interface{}{valueMessage070E80E8: "bearer required"},
-			})
-			return
-		}
+		w.WriteHeader(http.StatusUnauthorized)
 		_ = json.NewEncoder(w).Encode(map[string]interface{}{
-			valueObject0FF1FCDC: "list",
-			valueData9B657B3C: []map[string]interface{}{
-				{"id": "claude-3-7-sonnet-20250219", valueObject0FF1FCDC: valueModelDC18B212, "owned_by": "clewdr"},
-			},
+			valueError0A1432E7: map[string]interface{}{valueMessage070E80E8: "bearer required"},
 		})
 	}))
 	defer server.Close()
@@ -90,20 +79,21 @@ func TestListModelsFallsBackToOpenAICompatibleModels(t *testing.T) {
 		BaseURL:  server.URL,
 		APIKey:   "test-key",
 	})
-	if err != nil {
-		t.Fatalf("expected fallback to succeed, got %v", err)
+	if err == nil {
+		t.Fatal("expected native anthropic models request to fail")
 	}
-	if len(items) != 1 || items[0].ID != "claude-3-7-sonnet-20250219" || items[0].OwnedBy != "clewdr" {
-		t.Fatalf("unexpected fallback models: %#v", items)
+	if items != nil {
+		t.Fatalf("expected no models on native anthropic error, got %#v", items)
 	}
-	if len(calls) != 2 {
-		t.Fatalf("expected primary and fallback calls, got %d: %#v", len(calls), calls)
+	if len(calls) != 1 {
+		t.Fatalf("expected one native anthropic call, got %d: %#v", len(calls), calls)
 	}
 	if calls[0] != "|test-key" {
 		t.Fatalf("expected primary anthropic auth header, got %q", calls[0])
 	}
-	if calls[1] != "Bearer test-key|" {
-		t.Fatalf("expected fallback bearer auth header, got %q", calls[1])
+	var upstreamErr *UpstreamError
+	if !errors.As(err, &upstreamErr) || upstreamErr.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected native anthropic upstream error, got %#v", err)
 	}
 }
 
@@ -125,54 +115,41 @@ func (r *repeatingReader) Read(p []byte) (int, error) {
 	return len(p), nil
 }
 
-func TestListModelsFallsBackToOpenAICompatibleModelsForGemini(t *testing.T) {
-	var paths []string
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		paths = append(paths, r.URL.Path)
-		if r.URL.Path == "/v1beta/models" {
-			w.WriteHeader(http.StatusNotFound)
-			_ = json.NewEncoder(w).Encode(map[string]interface{}{
-				valueError0A1432E7: map[string]interface{}{valueMessage070E80E8: "no gemini models endpoint"},
+func TestListModelsReturnsGeminiModelsError(t *testing.T) {
+	for _, protocol := range []string{AdapterGoogleInteractions, AdapterGoogleImageGeneration} {
+		t.Run(protocol, func(t *testing.T) {
+			var paths []string
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				paths = append(paths, r.URL.Path)
+				if r.URL.Path != "/v1beta/models" {
+					t.Fatalf("unexpected native path %s", r.URL.Path)
+				}
+				w.WriteHeader(http.StatusNotFound)
+				_ = json.NewEncoder(w).Encode(map[string]interface{}{
+					valueError0A1432E7: map[string]interface{}{valueMessage070E80E8: "no gemini models endpoint"},
+				})
+			}))
+			defer server.Close()
+
+			items, err := newTestProviderClient().ListModels(context.Background(), RouteConfig{
+				Protocol: protocol,
+				BaseURL:  server.URL,
+				APIKey:   "test-key",
 			})
-			return
-		}
-		if r.URL.Path != valueV1Models31925F3B {
-			t.Fatalf("unexpected fallback path %s", r.URL.Path)
-		}
-		if r.Header.Get("Authorization") != "Bearer test-key" {
-			t.Fatalf("expected fallback bearer auth header, got %q", r.Header.Get("Authorization"))
-		}
-		_ = json.NewEncoder(w).Encode(map[string]interface{}{
-			valueObject0FF1FCDC: "list",
-			valueData9B657B3C: []map[string]interface{}{
-				{"id": "gemini-openai-compatible", valueObject0FF1FCDC: valueModelDC18B212, "owned_by": "proxy"},
-			},
+			if err == nil {
+				t.Fatal("expected native gemini models request to fail")
+			}
+			if items != nil {
+				t.Fatalf("expected no models on native gemini error, got %#v", items)
+			}
+			if len(paths) != 1 || paths[0] != "/v1beta/models" {
+				t.Fatalf("expected one native gemini call, got %#v", paths)
+			}
+			var upstreamErr *UpstreamError
+			if !errors.As(err, &upstreamErr) || upstreamErr.StatusCode != http.StatusNotFound {
+				t.Fatalf("expected native gemini upstream error, got %#v", err)
+			}
 		})
-	}))
-	defer server.Close()
-
-	items, err := newTestProviderClient().ListModels(context.Background(), RouteConfig{
-		Protocol: AdapterGoogleInteractions,
-		BaseURL:  server.URL,
-		APIKey:   "test-key",
-	})
-	if err != nil {
-		t.Fatalf("expected gemini fallback to succeed, got %v", err)
-	}
-	if len(items) != 1 || items[0].ID != "gemini-openai-compatible" {
-		t.Fatalf("unexpected fallback models: %#v", items)
-	}
-	if len(paths) != 2 || paths[0] != "/v1beta/models" || paths[1] != valueV1Models31925F3B {
-		t.Fatalf("expected primary gemini list then openai-compatible fallback, got %#v", paths)
-	}
-}
-
-func TestListModelsDoesNotFallbackForOpenRouterBaseURL(t *testing.T) {
-	if shouldFallbackToOpenAICompatibleModels(RouteConfig{
-		Protocol: AdapterGoogleInteractions,
-		BaseURL:  valueHttpsOpenrouterAiApiV1049B421D,
-	}) {
-		t.Fatal("expected openrouter base URL to keep its own models directory")
 	}
 }
 

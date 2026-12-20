@@ -1027,33 +1027,7 @@ func (c *Client) ListModels(ctx context.Context, route RouteConfig) ([]ModelItem
 	if err != nil {
 		return nil, err
 	}
-	items, err := adapter.ListModels(ctx, route)
-	if err == nil {
-		return items, nil
-	}
-	if !shouldFallbackToOpenAICompatibleModels(route) {
-		return nil, err
-	}
-
-	fallbackRoute := route
-	fallbackRoute.Protocol = AdapterOpenAIChatCompletions
-	fallbackItems, fallbackErr := c.listModelsOpenAICompatible(ctx, fallbackRoute)
-	if fallbackErr != nil {
-		return nil, fmt.Errorf("%w; openai-compatible models fallback failed: %w", err, fallbackErr)
-	}
-	return fallbackItems, nil
-}
-
-func shouldFallbackToOpenAICompatibleModels(route RouteConfig) bool {
-	if isOpenRouterBaseURL(route.BaseURL) {
-		return false
-	}
-	switch NormalizeAdapter(route.Protocol) {
-	case AdapterAnthropicMessages, AdapterGoogleInteractions, AdapterGoogleImageGeneration:
-		return true
-	default:
-		return false
-	}
+	return adapter.ListModels(ctx, route)
 }
 
 // idleTimeoutReader 包装 io.Reader，在两次 Read 之间超过 idle timeout 时返回错误。
