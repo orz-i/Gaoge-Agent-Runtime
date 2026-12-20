@@ -756,7 +756,7 @@ func TestParseChatCompletionsCustomToolCall(t *testing.T) {
 		}]
 	}`)
 
-	result, err := buildGenerateOutputFromParsed(EndpointChatCompletions, payload)
+	result, err := buildGenerateOutputFromParsedForAdapter(EndpointChatCompletions, AdapterOpenAIResponses, payload, false)
 	require.NoError(t, err)
 	if len(result.ToolCalls) != 1 || result.ToolCalls[0].ToolType != valueCustom3ED53885 || result.ToolCalls[0].ToolName != valueCodeExec6F7763BB || result.ToolCalls[0].ArgumentsJSON != valuePrintHi8277249E {
 		t.Fatalf("unexpected custom tool call: %#v", result.ToolCalls)
@@ -823,7 +823,7 @@ func TestParseChatCompletionsDSMLToolCallsDisabledByDefault(t *testing.T) {
 		}]
 	}`)
 
-	result, err := buildGenerateOutputFromParsed(EndpointChatCompletions, payload)
+	result, err := buildGenerateOutputFromParsedForAdapter(EndpointChatCompletions, AdapterOpenAIResponses, payload, false)
 	require.NoError(t, err)
 	if !strings.Contains(result.Text, "DSML") {
 		t.Fatalf("expected default chat completions path to keep DSML as text, got %q", result.Text)
@@ -1153,7 +1153,7 @@ func TestParseResponsesSeparatesFunctionCallsFromServerSideToolCalls(t *testing.
 		}
 	}`)
 
-	result, err := buildGenerateOutputFromParsed(EndpointResponses, payload)
+	result, err := buildGenerateOutputFromParsedForAdapter(EndpointResponses, AdapterOpenAIResponses, payload, false)
 	require.NoError(t, err)
 	assertResponsesFunctionAndServerToolSeparation(t, result)
 }
@@ -1176,7 +1176,7 @@ func TestParseResponsesCapturesServerSideToolCallOutputItems(t *testing.T) {
 		]
 	}`)
 
-	result, err := buildGenerateOutputFromParsed(EndpointResponses, payload)
+	result, err := buildGenerateOutputFromParsedForAdapter(EndpointResponses, AdapterOpenAIResponses, payload, false)
 	require.NoError(t, err)
 	if len(result.ServerToolCalls) != 1 {
 		t.Fatalf("expected merged server-side tool call, got %#v", result.ServerToolCalls)
@@ -1201,7 +1201,7 @@ func TestParseResponsesCapturesSearchActionSourcesAsToolOutput(t *testing.T) {
 		]
 	}`)
 
-	result, err := buildGenerateOutputFromParsed(EndpointResponses, payload)
+	result, err := buildGenerateOutputFromParsedForAdapter(EndpointResponses, AdapterOpenAIResponses, payload, false)
 	require.NoError(t, err)
 	if len(result.ServerToolCalls) != 1 {
 		t.Fatalf("expected server-side web search call, got %#v", result.ServerToolCalls)
@@ -1231,7 +1231,7 @@ func TestParseResponsesCapturesTopLevelServerSideToolCalls(t *testing.T) {
 		]
 	}`)
 
-	result, err := buildGenerateOutputFromParsed(EndpointResponses, payload)
+	result, err := buildGenerateOutputFromParsedForAdapter(EndpointResponses, AdapterOpenAIResponses, payload, false)
 	require.NoError(t, err)
 	assertTopLevelServerSideToolCalls(t, result)
 }
@@ -1257,7 +1257,7 @@ func TestParseResponsesCapturesOpenAINativeShellAndImageTools(t *testing.T) {
 		}
 	}`)
 
-	result, err := buildGenerateOutputFromParsed(EndpointResponses, payload)
+	result, err := buildGenerateOutputFromParsedForAdapter(EndpointResponses, AdapterOpenAIResponses, payload, false)
 	require.NoError(t, err)
 	assertOpenAINativeShellAndImageToolTrace(t, result)
 }
@@ -1283,7 +1283,7 @@ func TestParseResponsesTreatsXSearchCustomCallsAsServerSide(t *testing.T) {
 		}
 	}`)
 
-	result, err := buildGenerateOutputFromParsed(EndpointResponses, payload)
+	result, err := buildGenerateOutputFromParsedForAdapter(EndpointResponses, AdapterOpenAIResponses, payload, false)
 	require.NoError(t, err)
 	if len(result.ToolCalls) != 0 {
 		t.Fatalf("expected x_search native custom calls not to require local execution, got %#v", result.ToolCalls)
@@ -1312,7 +1312,7 @@ func TestParseResponsesCapturesMixedWebAndXSearchToolShapes(t *testing.T) {
 		}
 	}`)
 
-	result, err := buildGenerateOutputFromParsed(EndpointResponses, payload)
+	result, err := buildGenerateOutputFromParsedForAdapter(EndpointResponses, AdapterOpenAIResponses, payload, false)
 	require.NoError(t, err)
 	assertMixedWebAndXSearchToolShapes(t, result)
 }
@@ -1341,7 +1341,7 @@ func TestParseXAIResponsesNormalizesBillableNativeToolUsage(t *testing.T) {
 		}
 	}`)
 
-	result, err := buildGenerateOutputFromParsed(EndpointResponses, payload)
+	result, err := buildGenerateOutputFromParsedForAdapter(EndpointResponses, AdapterOpenAIResponses, payload, false)
 	require.NoError(t, err)
 	if result.ServerSideToolUsage[valueWebSearch6C1E23E9] != 1 ||
 		result.ServerSideToolUsage[valueXSearchFB43F46C] != 2 ||
@@ -1364,7 +1364,7 @@ func TestParseResponsesKeepsClientToolCallsGeneric(t *testing.T) {
 		]
 	}`)
 
-	result, err := buildGenerateOutputFromParsed(EndpointResponses, payload)
+	result, err := buildGenerateOutputFromParsedForAdapter(EndpointResponses, AdapterOpenAIResponses, payload, false)
 	require.NoError(t, err)
 	if len(result.ServerToolCalls) != 0 {
 		t.Fatalf("expected no server-side tool calls for client tools, got %#v", result.ServerToolCalls)
@@ -1392,7 +1392,7 @@ func TestParseResponsesCitationsFromOutputAnnotations(t *testing.T) {
 		]
 	}`)
 
-	result, err := buildGenerateOutputFromParsed(EndpointResponses, payload)
+	result, err := buildGenerateOutputFromParsedForAdapter(EndpointResponses, AdapterOpenAIResponses, payload, false)
 	require.NoError(t, err)
 	if len(result.Citations) != 2 || result.Citations[0] != valueHttpsExampleComA59C4793C || result.Citations[1] != "https://example.com/b" {
 		t.Fatalf("expected citations from annotations and server tool results, got %#v", result.Citations)

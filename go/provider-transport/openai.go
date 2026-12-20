@@ -579,10 +579,6 @@ func parseOpenAIGenerateOutput(endpoint string, adapter string, body []byte, all
 	return result, nil
 }
 
-func buildGenerateOutputFromParsed(endpoint string, parsed map[string]interface{}) (*GenerateOutput, error) {
-	return buildGenerateOutputFromParsedForAdapter(endpoint, AdapterOpenAIResponses, parsed, false)
-}
-
 func buildGenerateOutputFromParsedForAdapter(endpoint string, adapter string, parsed map[string]interface{}, allowTextEncodedToolCalls bool) (*GenerateOutput, error) {
 	result := &GenerateOutput{
 		ResponseID:      strings.TrimSpace(getString(parsed["id"])),

@@ -162,7 +162,7 @@ func TestParseOpenAICompatibleUsageAliases(t *testing.T) {
 		}
 	}`)
 
-	usage := parseOpenAICompatibleUsage(payload)
+	usage := parseOpenAICompatibleUsageForAdapter(AdapterOpenAIResponses, payload)
 	if usage.InputTokens != 84 ||
 		usage.OutputTokens != 16 ||
 		usage.CacheReadTokens != 17 ||
@@ -186,7 +186,7 @@ func TestParseOpenAICompatibleUsageCacheCreationAliases(t *testing.T) {
 		}
 	}`)
 
-	usage := parseOpenAICompatibleUsage(payload)
+	usage := parseOpenAICompatibleUsageForAdapter(AdapterOpenAIResponses, payload)
 	if usage.InputTokens != 84 ||
 		usage.OutputTokens != 16 ||
 		usage.CacheReadTokens != 17 ||
