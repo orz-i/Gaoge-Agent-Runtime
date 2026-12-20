@@ -27,7 +27,7 @@ func TestResponsesPhaseProjection(t *testing.T) {
 	}
 	refusal := phaseFixture("commentary", "")
 	refusal["content"] = []any{map[string]any{"type": "refusal", "refusal": "Cannot comply."}}
-	result, err := buildGenerateOutputFromParsed(EndpointResponses, map[string]any{"output": []any{refusal, final}})
+	result, err := buildGenerateOutputFromParsedForAdapter(EndpointResponses, AdapterOpenAIResponses, map[string]any{"output": []any{refusal, final}}, false)
 	require.NoError(t, err)
 	require.True(t, result.Refused)
 	require.Equal(t, `{"ok":true}`, result.Text)
@@ -36,7 +36,7 @@ func TestResponsesPhaseProjection(t *testing.T) {
 		if phase == "legacy-absent" {
 			delete(legacy, "phase")
 		}
-		result, err := buildGenerateOutputFromParsed(EndpointResponses, map[string]any{"output": []any{legacy}})
+		result, err := buildGenerateOutputFromParsedForAdapter(EndpointResponses, AdapterOpenAIResponses, map[string]any{"output": []any{legacy}}, false)
 		require.NoError(t, err)
 		require.Equal(t, "Old answer", result.Text)
 	}
@@ -47,11 +47,11 @@ func TestResponsesPhaseProjection(t *testing.T) {
 		"mixed legacy": {phaseFixture(nil, "old"), final}, "final tool": {final, call}, "refusal tool": {refusal, call},
 	} {
 		t.Run(name, func(t *testing.T) {
-			_, err := buildGenerateOutputFromParsed(EndpointResponses, map[string]any{"output": items})
+			_, err := buildGenerateOutputFromParsedForAdapter(EndpointResponses, AdapterOpenAIResponses, map[string]any{"output": items}, false)
 			require.ErrorIs(t, err, errInvalidResponsesPhase)
 		})
 	}
-	result, err = buildGenerateOutputFromParsed(EndpointResponses, map[string]any{"output": []any{commentary, call}})
+	result, err = buildGenerateOutputFromParsedForAdapter(EndpointResponses, AdapterOpenAIResponses, map[string]any{"output": []any{commentary, call}}, false)
 	require.NoError(t, err)
 	require.Equal(t, "Working", result.Text)
 	require.Len(t, result.ToolCalls, 1)
@@ -124,7 +124,7 @@ func TestExplicitResponsesPhaseRequiresPhysicalOutput(t *testing.T) {
 	for _, content := range []any{nil, "text", []any{}, []any{map[string]any{"type": "input_text", "text": "x"}}, []any{map[string]any{"type": "output_text"}}, []any{map[string]any{"type": "output_text", "text": nil}}, []any{map[string]any{"type": "refusal", "refusal": ""}}} {
 		item := phaseFixture("final_answer", "")
 		item["content"] = content
-		_, err := buildGenerateOutputFromParsed(EndpointResponses, map[string]any{"output": []any{item}})
+		_, err := buildGenerateOutputFromParsedForAdapter(EndpointResponses, AdapterOpenAIResponses, map[string]any{"output": []any{item}}, false)
 		require.ErrorIs(t, err, errInvalidResponsesPhase)
 	}
 }

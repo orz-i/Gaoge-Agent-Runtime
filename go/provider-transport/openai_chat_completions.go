@@ -715,10 +715,6 @@ func parseChatStreamUsage(adapter string, parsed map[string]interface{}) Usage {
 	return parseOpenAICompatibleUsageForAdapter(adapter, parsed)
 }
 
-func parseOpenAICompatibleUsage(parsed map[string]interface{}) Usage {
-	return parseOpenAICompatibleUsageForAdapter(AdapterOpenAIResponses, parsed)
-}
-
 func parseOpenAICompatibleUsageForAdapter(adapter string, parsed map[string]interface{}) Usage {
 	totalInputTokens := firstNonZero(
 		getInt64FromPath(parsed, "usage", "input_tokens"),
