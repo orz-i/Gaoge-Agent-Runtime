@@ -18,9 +18,29 @@ var (
 	ErrCreationFailed    = errors.New("kernel Run creation failed before admission")
 )
 
+// CreationOwner is the frozen host binding selected by Harness, not an authorization
+// from the current caller. Standalone kernel callers without original evidence leave it zero.
+type CreationOwner struct {
+	Actor                                                                     ActorRef
+	SessionID, TurnID, HostThreadKind, HostThreadID, HostTurnKind, HostTurnID string
+}
+
+func (o CreationOwner) Valid() bool {
+	if !validActor(o.Actor) {
+		return false
+	}
+	for _, s := range []string{o.Actor.ActorID, o.Actor.TenantID, o.SessionID, o.TurnID, o.HostThreadKind, o.HostThreadID, o.HostTurnKind, o.HostTurnID} {
+		if s == "" || strings.TrimSpace(s) != s || !utf8.ValidString(s) {
+			return false
+		}
+	}
+	return true
+}
+
 // RunCreationDecision records the single negative decision under the same
 // native identity key as Create. Status describes the decision, not a Run.
 type RunCreationDecision struct {
+	Owner              CreationOwner `json:",omitzero"`
 	RunID              string
 	RetryOf            string `json:",omitempty"`
 	LogicalParentRunID string
@@ -31,6 +51,10 @@ type RunCreationDecision struct {
 }
 
 func (c RunCreationDecision) Valid() bool {
+	if c.Owner != (CreationOwner{}) && (!c.Owner.Valid() || c.Budget.ScopeID != "" && c.Budget.ScopeID != c.Owner.TurnID) {
+		return false
+	}
+
 	if c.LogicalParentRunID != "" {
 		digest, e := hex.DecodeString(c.OriginFingerprint)
 		if strings.TrimSpace(c.LogicalParentRunID) != c.LogicalParentRunID || c.LogicalParentRunID == c.RunID ||
@@ -48,7 +72,7 @@ func (c RunCreationDecision) Valid() bool {
 }
 
 func (c RunCreationDecision) MatchesSelection(q RunCreationDecision) bool {
-	return c.Valid() && q.Valid() && c.RunID == q.RunID && c.RetryOf == q.RetryOf &&
+	return c.Valid() && q.Valid() && c.RunID == q.RunID && c.Owner == q.Owner && c.RetryOf == q.RetryOf &&
 		c.LogicalParentRunID == q.LogicalParentRunID && c.OriginFingerprint == q.OriginFingerprint && c.Budget == q.Budget
 }
 

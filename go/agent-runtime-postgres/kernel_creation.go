@@ -12,8 +12,17 @@ import (
 	"gorm.io/gorm/clause"
 )
 
-func pgClaimRunIdentity(tx *gorm.DB, id, payload string) (bool, string, error) {
+func pgClaimRunIdentity(tx *gorm.DB, id, payload string, owner kernel.CreationOwner) (bool, string, error) {
 	row := models.KernelRunIdentityRecord{RunID: id, DecisionJSON: payload}
+	if payload == "" {
+		row.OwnerState = "positive"
+	} else if owner.Valid() {
+		row.OwnerState = "scoped"
+		row.TenantID = owner.Actor.TenantID
+		row.ActorID = owner.Actor.ActorID
+	} else {
+		row.OwnerState = "unknown"
+	}
 	result := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&row)
 	if result.Error != nil {
 		return false, "", translateKernelError(result.Error)
@@ -28,7 +37,7 @@ func pgClaimRunIdentity(tx *gorm.DB, id, payload string) (bool, string, error) {
 }
 
 func pgReserveRunIdentity(tx *gorm.DB, id string) error {
-	fresh, prior, err := pgClaimRunIdentity(tx, id, "")
+	fresh, prior, err := pgClaimRunIdentity(tx, id, "", kernel.CreationOwner{})
 	if err != nil || fresh {
 		return err
 	}
@@ -49,7 +58,7 @@ func (s *KernelStore) DecideBeforeCreate(ctx context.Context, q kernel.RunCreati
 		return zero, err
 	}
 	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		fresh, prior, e := pgClaimRunIdentity(tx, q.RunID, string(raw))
+		fresh, prior, e := pgClaimRunIdentity(tx, q.RunID, string(raw), q.Owner)
 		if e != nil {
 			return e
 		}

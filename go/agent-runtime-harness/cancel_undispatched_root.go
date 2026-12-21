@@ -12,10 +12,35 @@ import (
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/tools"
 )
 
+func (r *Runner) frozenCreationOwner(ctx context.Context, turn Turn) (kernel.CreationOwner, error) {
+	sess, err := r.store.GetSession(ctx, turn.SessionID)
+	if err != nil {
+		return kernel.CreationOwner{}, err
+	}
+	sid, err := SessionID(sess.HostThread)
+	if err != nil || sid != sess.ID || sid != turn.SessionID {
+		return kernel.CreationOwner{}, ErrConflict
+	}
+	tid, err := TurnID(sid, turn.HostTurn)
+	if err != nil || tid != turn.ID {
+		return kernel.CreationOwner{}, ErrConflict
+	}
+	owner := kernel.CreationOwner{Actor: sess.Actor, SessionID: sid, TurnID: tid, HostThreadKind: sess.HostThread.Kind, HostThreadID: sess.HostThread.ID, HostTurnKind: turn.HostTurn.Kind, HostTurnID: turn.HostTurn.ID}
+	if !owner.Valid() {
+		return kernel.CreationOwner{}, ErrConflict
+	}
+	return owner, nil
+}
+
 // uncreatedRootSelection is the same frozen selection used for Create,
 // either negative disposition, and replay. It does not create a Run.
 func (runner *Runner) uncreatedRootSelection(ctx context.Context, turn Turn, inv Invocation, status kernel.RunStatus, reason string) (kernel.RunCreationDecision, error) {
 	q := kernel.RunCreationDecision{RunID: inv.ExecutionRefID, Status: status, Reason: strings.TrimSpace(reason)}
+	var err error
+	q.Owner, err = runner.frozenCreationOwner(ctx, turn)
+	if err != nil {
+		return q, err
+	}
 	config, err := loadSealedConfig(ctx, runner.store, turn.ConfigSnapshotID)
 	if err != nil {
 		return q, err
