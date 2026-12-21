@@ -173,7 +173,7 @@ CI_TIMING_DIRECTORY="$PWD/artifacts/ci-timings" node scripts/ci-timings.mjs --su
 
 ## P1: complete suites and coverage
 
-`scripts/go-workspace-layout.mjs` partitions the 13 root-module package groups
+`scripts/go-workspace-layout.mjs` partitions the 13 public root-module package groups, the private Go helpers,
 plus the nested task-agent and independent Transport modules exactly once in
 the full coverage matrix, with `fail-fast: false` and isolated runners. The
 race matrix uses the same package ownership. Only the nested task-agent
@@ -189,7 +189,7 @@ independent jobs. Core and independent Transport remain mandatory.
 | task-agent-focused (race) | one job for scoped Ready PRs outside the example and its dependencies |
 | task-agent-command/oracle/navigation/treatment (race) | disjoint complete top-level task-agent tests |
 | harness | Harness, Harness-Postgres |
-| adapters | Provider, MCP, OTel, A2A, ACP, Redis, HTTP, Transport |
+| adapters | Provider, MCP, OTel, A2A, ACP, Redis, HTTP, private helpers, Transport |
 
 The required `race-plan` job runs `scripts/ci-race-matrix.mjs` against a fresh
 checkout with full history. It recomputes the PR diff and dependency graph.

@@ -2,7 +2,7 @@ import { allGoModules, detachedModules, runtimeModule, shards, workspaceGroups }
 
 const groups = [...workspaceGroups, ...detachedModules];
 const owners = [...groups].sort((a, b) => b.length - a.length);
-const coveragePolicy = "complete-15-package-group-union-required";
+const coveragePolicy = `complete-${workspaceGroups.length}-package-group-union-required`;
 const prefix = `${runtimeModule}/`;
 const persistent = new Set(["go/agent-runtime", "go/agent-runtime-postgres", "go/agent-runtime-sqlite",
   "go/agent-runtime-redis", "go/agent-runtime-harness-postgres", "go/agent-runtime-harness-sqlite", "integration/continuation-e2e"]);

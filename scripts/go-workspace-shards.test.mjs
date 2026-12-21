@@ -4,7 +4,7 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpat
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { allGoModules, coverageProfileName, detachedModules, focusedRaceShards, modules, packageGroups, raceShards, runtimeModule, selectTargets, shards, validateLayout, workspaceGroups } from "./go-workspace-layout.mjs";
+import { allGoModules, allRootGroups, coverageProfileName, detachedModules, focusedRaceShards, modules, packageGroups, raceShards, runtimeModule, selectTargets, shards, validateLayout, workspaceGroups } from "./go-workspace-layout.mjs";
 import { taskAgentFullRaceOnlyTests, taskAgentModule, taskAgentPackage, taskAgentRaceRuns, taskAgentRaceSeeds } from "./go-task-agent-shards.mjs";
 import { mergeGoCoverage } from "./merge-go-coverage.mjs";
 import { writeGoCoverageReport } from "./go-coverage-report.mjs";
@@ -20,23 +20,23 @@ test("each package discovered by the root module belongs to exactly one CI group
     cwd: new URL("../", import.meta.url), encoding: "utf8", env: { ...process.env, GOWORK: "off", GOFLAGS: "" },
   });
   assert.equal(result.status, 0, result.error?.message ?? result.stderr);
-  const prefixes = packageGroups.map((group) => `${runtimeModule}/${group}`);
+  const prefixes = allRootGroups.map((group) => `${runtimeModule}/${group}`);
   for (const pkg of result.stdout.trim().split(/\r?\n/u)) {
     const owners = prefixes.filter((prefix) => pkg === prefix || pkg.startsWith(`${prefix}/`));
     assert.equal(owners.length, 1, `expected one root CI group for ${pkg}`);
   }
 });
 
-test("six shards partition the 13 root package groups plus two independent modules exactly once", () => {
+test("six shards partition the public groups, private helpers and independent modules exactly once", () => {
   validateLayout();
   const work = readFileSync(new URL("../go.work", import.meta.url), "utf8");
   const listed = [...work.matchAll(/^\s+(\.|\.\/\S+)$/gmu)].map((match) => match[1] === "." ? "." : match[1].slice(2));
   assert.deepEqual(listed, [".", "go/agent-runtime-harness/examples/task-agent", "go/provider-transport"]);
   assert.doesNotMatch(work, /^\s*replace\b/mu);
   assert.deepEqual(modules, listed);
-  assert.deepEqual(workspaceGroups, [...packageGroups, taskAgentModule, "go/provider-transport"]);
+  assert.deepEqual(workspaceGroups, [...packageGroups, "go/internal", taskAgentModule, "go/provider-transport"]);
   assert.equal(packageGroups.length, 13);
-  assert.equal(new Set(workspaceGroups.map(coverageProfileName)).size, 15);
+  assert.equal(new Set(workspaceGroups.map(coverageProfileName)).size, 16);
   assert.deepEqual(Object.keys(shards), ["core", "sqlite", "harness-sqlite", "task-agent", "harness", "adapters"]);
   assert.deepEqual(detachedModules, ["integration/continuation-e2e", "integration/otel-e2e"]);
   assert.deepEqual(selectTargets("tidy-check", []).selected, [...modules, ...detachedModules]);
@@ -88,18 +88,18 @@ function coverageFixture(t) {
 test("complete coverage uses the original statement union rather than averaging shard percentages", (t) => {
   const f = coverageFixture(t);
   const result = f.merge();
-  assert.deepEqual(result, { coveredStatements: 15, totalStatements: 15, percent: 100, minimum: 70 });
+  assert.deepEqual(result, { coveredStatements: 16, totalStatements: 16, percent: 100, minimum: 70 });
   writeFileSync(path.join(f.sqlite, "agent-runtime-sqlite.out"), "mode: atomic\ngo/sqlite/a.go:1.1,2.1 10 1\ngo/sqlite/b.go:1.1,2.1 90 0\n");
   assert.throws(() => f.merge(), /below 70/u);
   const summary = JSON.parse(readFileSync(path.join(f.output, "summary.json"), "utf8"));
-  assert.deepEqual(summary, { coveredStatements: 24, totalStatements: 114, percent: 21.05, minimum: 70 });
+  assert.deepEqual(summary, { coveredStatements: 25, totalStatements: 115, percent: 21.74, minimum: 70 });
 });
 
 test("blocks repeated across shards are unioned and zero-execution statements remain in the denominator", (t) => {
   const f = coverageFixture(t);
   writeFileSync(path.join(f.core, "agent-runtime.out"), "mode: atomic\nshared.go:1.1,2.1 3 0\nzero.go:1.1,2.1 2 0\n");
   writeFileSync(path.join(f.sqlite, "agent-runtime-sqlite.out"), "mode: atomic\nshared.go:1.1,2.1 3 5\n");
-  assert.deepEqual(f.merge(), { coveredStatements: 16, totalStatements: 18, percent: 88.89, minimum: 70 });
+  assert.deepEqual(f.merge(), { coveredStatements: 17, totalStatements: 19, percent: 89.47, minimum: 70 });
 });
 
 test("missing, extra, stale, wrongly assigned, or partial shards cannot pass the aggregate floor", (t) => {

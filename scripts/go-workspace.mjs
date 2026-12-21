@@ -3,7 +3,7 @@ import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { writeGoCoverageReport } from "./go-coverage-report.mjs";
-import { coverageProfileName, packageGroups, runtimeModule, selectTargets } from "./go-workspace-layout.mjs";
+import { allRootGroups, coverageProfileName, runtimeModule, selectTargets } from "./go-workspace-layout.mjs";
 import { measureCI } from "./ci-timings.mjs";
 import { runGoTests } from "./go-test-timings.mjs";
 import { discoverTaskAgentRaceTests, taskAgentModule, taskAgentRaceRuns } from "./go-task-agent-shards.mjs";
@@ -36,7 +36,7 @@ if (mode === "coverage") {
 
 for (const target of selected) {
   measureCI({ kind: "go-module", name: target, mode }, () => {
-    const inRoot = packageGroups.includes(target);
+    const inRoot = allRootGroups.includes(target);
     const cwd = inRoot ? root : path.join(root, target);
     const pattern = inRoot ? `./${target}/...` : "./...";
     const test = (args) => target === taskAgentModule ? runGoTests(args, cwd) : run("go", args, cwd);
