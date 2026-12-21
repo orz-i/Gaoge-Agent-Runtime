@@ -21,6 +21,7 @@ func main() {
 	raw, err := os.ReadFile(filepath.Join(root, "contracts/agent-runtime/v1/openapi.yaml"))
 	must(err)
 	var doc struct {
+		Paths      contractPaths `yaml:"paths"`
 		Components struct {
 			Schemas map[string]map[string]any `yaml:"schemas"`
 		} `yaml:"components"`
@@ -33,19 +34,27 @@ func main() {
 		fmt.Fprintf(&out, "export type %s = %s;\n", typeName(name, schemas), ts(schemas[name], schemas))
 	}
 	out.WriteString("export type RuntimeKind = RunDTO[\"kind\"];\nexport type RunStatus = RunDTO[\"status\"];\n")
-	path := filepath.Join(root, "ts/agent-runtime-client/src/types.gen.ts")
-	if len(os.Args) > 1 {
-		if len(os.Args) != 2 || os.Args[1] != "-check" {
-			panic("usage: contractgen [-check]")
-		}
-		current, err := os.ReadFile(path)
-		must(err)
-		if !bytes.Equal(current, []byte(out.String())) {
-			panic("edge types are stale: go run ./go/agent-runtime-http/internal/contractgen")
-		}
-		return
+	check := len(os.Args) > 1
+	if check && (len(os.Args) != 2 || os.Args[1] != "-check") {
+		panic("usage: contractgen [-check]")
 	}
-	must(os.WriteFile(path, []byte(out.String()), 0644))
+	src := filepath.Join(root, "ts/agent-runtime-client/src")
+	operations, err := operationBuilders(doc.Paths)
+	must(err)
+	for _, file := range []struct{ name, contents string }{
+		{"types.gen.ts", out.String()}, {"operations.gen.ts", operations},
+	} {
+		path := filepath.Join(src, file.name)
+		if check {
+			current, err := os.ReadFile(path)
+			must(err)
+			if !bytes.Equal(current, []byte(file.contents)) {
+				panic(file.name + " is stale: go run ./go/agent-runtime-http/internal/contractgen")
+			}
+		} else {
+			must(os.WriteFile(path, []byte(file.contents), 0644))
+		}
+	}
 }
 
 func typeName(name string, schemas map[string]map[string]any) string {

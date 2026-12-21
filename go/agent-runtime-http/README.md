@@ -49,7 +49,10 @@ including the `harness` capability fragment and explicit cursor-expired
 recovery headers for both Run Feed and Harness Turn Feed.
 
 Run kinds include `agent`, protocol-neutral `agent.remote` and host extensions.
-Generate/check the edge TS types from this contract with
+Generate/check the edge TS types and request operations from this contract with
 `go run ./go/agent-runtime-http/internal/contractgen [-check]` at the repository root.
+
+The client derives HTTP methods, paths, and encoded path parameters from the OpenAPI operations.
+
 HTTP `v1` names the protocol namespace; the SDK still follows the
 [Beta integration and upgrade contract](../../docs/integration-contract.md).
