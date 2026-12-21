@@ -53,12 +53,20 @@ func TestPrepareDesktopTurnNeverDispatchesAndResumesOriginal(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer host.Close()
+	t.Cleanup(func() {
+		if closeErr := host.Close(); closeErr != nil {
+			t.Error(closeErr)
+		}
+	})
 	runs, err = kernelsqlite.OpenExisting(ctx, runFile)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer runs.Close()
+	t.Cleanup(func() {
+		if closeErr := runs.Close(); closeErr != nil {
+			t.Error(closeErr)
+		}
+	})
 	runner = runnerFor(t, host, runs, localModel{dir: dir})
 	q, err := runner.PrepareAgentTurn(ctx, input)
 	if err != nil || q.Turn.ID != p.Turn.ID {
