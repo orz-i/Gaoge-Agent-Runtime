@@ -1,0 +1,186 @@
+[
+  {
+    "name": "legacy-no-phase",
+    "output": [
+      {
+        "type": "message",
+        "content": [
+          {
+            "type": "output_text",
+            "text": "ok"
+          }
+        ]
+      }
+    ],
+    "text": "ok"
+  },
+  {
+    "name": "legacy-null-phase",
+    "output": [
+      {
+        "type": "message",
+        "content": [
+          {
+            "type": "output_text",
+            "text": "ok"
+          }
+        ],
+        "phase": null,
+        "role": "assistant",
+        "status": "completed"
+      }
+    ],
+    "text": "ok"
+  },
+  {
+    "name": "legacy-foreign-role",
+    "output": [
+      {
+        "type": "message",
+        "content": [
+          {
+            "type": "output_text",
+            "text": "ok"
+          }
+        ],
+        "role": "user"
+      }
+    ],
+    "reject": true
+  },
+  {
+    "name": "legacy-unfinished",
+    "output": [
+      {
+        "type": "message",
+        "content": [
+          {
+            "type": "output_text",
+            "text": "ok"
+          }
+        ],
+        "status": "in_progress"
+      }
+    ],
+    "reject": true
+  },
+  {
+    "name": "explicit-foreign-role",
+    "output": [
+      {
+        "type": "message",
+        "content": [
+          {
+            "type": "output_text",
+            "text": "ok"
+          }
+        ],
+        "phase": "final_answer",
+        "role": "user"
+      }
+    ],
+    "reject": true
+  },
+  {
+    "name": "explicit-unfinished",
+    "output": [
+      {
+        "type": "message",
+        "content": [
+          {
+            "type": "output_text",
+            "text": "ok"
+          }
+        ],
+        "phase": "final_answer",
+        "status": "in_progress"
+      }
+    ],
+    "reject": true
+  },
+  {
+    "name": "explicit-final",
+    "output": [
+      {
+        "type": "message",
+        "content": [
+          {
+            "type": "output_text",
+            "text": "ok"
+          }
+        ],
+        "phase": "commentary"
+      },
+      {
+        "type": "message",
+        "content": [
+          {
+            "type": "output_text",
+            "text": "ok"
+          }
+        ],
+        "phase": "final_answer"
+      }
+    ],
+    "text": "ok"
+  },
+  {
+    "name": "missing-final",
+    "output": [
+      {
+        "type": "message",
+        "content": [
+          {
+            "type": "output_text",
+            "text": "ok"
+          }
+        ],
+        "phase": "commentary"
+      }
+    ],
+    "reject": true
+  },
+  {
+    "name": "refusal-in-earlier-phase",
+    "output": [
+      {
+        "type": "message",
+        "phase": "commentary",
+        "content": [
+          {
+            "type": "refusal",
+            "refusal": "no"
+          }
+        ]
+      },
+      {
+        "type": "message",
+        "content": [
+          {
+            "type": "output_text",
+            "text": "ok"
+          }
+        ],
+        "phase": "final_answer"
+      }
+    ],
+    "text": "ok",
+    "refused": true
+  },
+  {
+    "name": "bad-explicit-refusal",
+    "output": [
+      {
+        "type": "message",
+        "phase": "final_answer",
+        "content": [
+          {
+            "type": "refusal",
+            "refusal": null
+          }
+        ]
+      }
+    ],
+    "reject": true
+  }
+]

@@ -32,17 +32,19 @@ func projectResponsesPhase(items []any) (string, bool, bool, error) {
 				refused = true
 			}
 		}
-		if !explicit {
-			legacy = true
-			continue
-		}
-		phased = true
+		// Missing phase changes projection, not who may author a completed
+		// response. Missing role/status remain allowed on compatible endpoints.
 		if role, present := item["role"]; present && role != "assistant" {
 			return "", false, false, errInvalidResponsesPhase
 		}
 		if status, present := item["status"]; present && status != "completed" {
 			return "", false, false, errInvalidResponsesPhase
 		}
+		if !explicit {
+			legacy = true
+			continue
+		}
+		phased = true
 		text, err := responsesPhaseMessageText(item)
 		if err != nil {
 			return "", true, refused, err
