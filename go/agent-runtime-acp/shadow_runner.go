@@ -100,6 +100,9 @@ func VerifyTerminalShadow(key []byte, snap kernel.Snapshot) bool {
 	}
 	switch snap.Run.Status {
 	case kernel.RunStatusCompleted, kernel.RunStatusFailed, kernel.RunStatusCancelled:
+		// Only settled statuses can continue to verification.
+	case kernel.RunStatusRunning, kernel.RunStatusWaitingInput, kernel.RunStatusPausedBudget, kernel.RunStatusPausedUser:
+		return false
 	default:
 		return false
 	}
