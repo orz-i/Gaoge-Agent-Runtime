@@ -141,6 +141,9 @@ with:
 make a2a-product-check
 ```
 
+The separate `make a2a-docs-check` target checks the documentation contract.
+Both checks run in CI; a documentation edit does not change the product gate verdict.
+
 For the networked official conformance run, install `git`, `go` and `uv`, then
 run:
 

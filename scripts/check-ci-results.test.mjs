@@ -95,7 +95,8 @@ test("static checks run first without dropping or duplicating any pre-P0 check t
   const statics = targets("CHECK_STATIC_TARGETS");
   const executions = targets("CHECK_EXECUTION_TARGETS");
   const original = "metadata provider-transport-check agent-baseline-test fmt-check tidy-check integration-compile go-vet go-test go-race go-lint ts-lint ts-typecheck ts-test ts-build eval-smoke benchmark-smoke otel-e2e-smoke a2a-product-check release-check".split(" ");
-  assert.deepEqual([...statics, ...executions].sort(), original.sort());
+  assert.deepEqual([...statics, ...executions].sort(), [...original, "a2a-docs-check"].sort());
+  assert.ok(statics.includes("a2a-docs-check") && executions.includes("a2a-product-check"));
   assert.ok(["go-lint", "ts-lint", "ts-typecheck", "integration-compile"].every((target) => statics.includes(target)));
   assert.ok(!statics.includes("go-test") && !statics.includes("go-race"));
   assert.match(makefile, /CHECK_TARGETS := \$\(CHECK_STATIC_TARGETS\) \$\(CHECK_EXECUTION_TARGETS\)/u);
