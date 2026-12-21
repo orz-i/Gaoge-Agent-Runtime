@@ -93,7 +93,7 @@ func (runner *Runner) sealContextAdmission(ctx context.Context, scopeID, turnID 
 			return ConfigSnapshot{}, errors.Join(ErrConflict, err)
 		}
 		original, loadErr := loadSealedConfig(ctx, runner.store, existing.ConfigSnapshotID)
-		if loadErr != nil || original.TurnID != turnID {
+		if loadErr != nil || original.TurnID != turnID || (seed != nil && existing.Status == TurnAccepted && original.ContextBase == nil) {
 			return ConfigSnapshot{}, errors.Join(ErrConflict, loadErr)
 		}
 		withoutBinding := cloneConfigSnapshot(original)
@@ -196,29 +196,4 @@ func (runner *Runner) boundContextOpenRequest(ctx context.Context, scopeID, fing
 		Entries: runtimecontext.CloneEntries(seed.Entries), Instructions: instructions, Previous: previous,
 		ResetCacheIdentity: binding.ResetCacheIdentity, WorkingState: runtimecontext.CloneWorkingState(seed.WorkingState),
 	}, nil
-}
-
-// Admission has already proved this source was the selected safe base. Keep
-// that exact immutable source on retry, even if another Turn moved the active
-// head before this Turn attached its first checkpoint. A source update never
-// pins an arbitrary runtime-tail checkpoint or changes the original authority.
-func (runner *Runner) frozenWorkingStateOpenRequest(ctx context.Context, scopeID, fingerprint string, config ConfigSnapshot, seed *ContextSeed, active *runtimecontext.Checkpoint) (runtimecontext.OpenRequest, error) {
-	base, err := runner.loadContextDeltaBase(ctx, scopeID, fingerprint, seed.WorkingState.Source.CheckpointID)
-	if err != nil {
-		return runtimecontext.OpenRequest{}, err
-	}
-	index := runtimecontext.CheckpointSourceIndex(*base, seed.SourcePath)
-	if index < 0 {
-		return runtimecontext.OpenRequest{}, ErrConflict
-	}
-	delta := sliceContextSeedAfter(seed, index)
-	if !delta.ResetCacheIdentity && active != nil && base.ID != active.ID {
-		diverged, err := runner.contextBaseIsActiveAncestor(ctx, base, active)
-		if err != nil {
-			return runtimecontext.OpenRequest{}, err
-		}
-		delta.ResetCacheIdentity = diverged
-	}
-	instructions := selectedContextInstructions(config, seed.Instructions)
-	return contextDeltaOpenRequest(scopeID, fingerprint, instructions, delta, base), nil
 }

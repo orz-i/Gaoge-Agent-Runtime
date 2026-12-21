@@ -30,13 +30,6 @@ func pendingToolCatalogFromInvocation(definitions []tools.Definition, fingerprin
 }
 
 func validPendingToolCatalog(state runState) bool {
-	if state.PendingToolCatalog == nil {
-		// Pre-ceiling persisted Runs did not bind eager Tool batches to a
-		// Catalog snapshot. Keep that legacy zero-ceiling recovery contract;
-		// newly bounded Runs must never downgrade to it on missing evidence.
-		return state.MaxModelOutputTokens == 0 ||
-			len(state.PendingCalls) == 0
-	}
 	for id, fingerprint := range state.PendingToolCatalog {
 		if id == "" || id != strings.TrimSpace(id) || !validBindingFingerprint(fingerprint) {
 			return false
@@ -55,9 +48,6 @@ func validPendingToolCatalog(state runState) bool {
 }
 
 func validatePendingToolDefinition(state runState, call tools.Call, definition tools.Definition) error {
-	if state.PendingToolCatalog == nil && state.MaxModelOutputTokens == 0 {
-		return nil // Existing unproven zero-ceiling snapshots retain their semantics.
-	}
 	original, found := state.PendingToolCatalog[call.ID]
 	current, err := definitionFingerprint(definition)
 	if !found || err != nil || original != current || call.Name != definition.Name {

@@ -243,7 +243,7 @@ func installLegacyContextAdmission(t *testing.T, runner *harness.Runner, store *
 	return legacy
 }
 
-func TestContextBaseLegacyAdmissionCompatibility(t *testing.T) {
+func TestContextBaseSeededAcceptedRequiresOriginalBinding(t *testing.T) {
 	for _, mode := range []string{"full path without later state", "full path with later state", "explicit delta with later state"} {
 		t.Run(mode, func(t *testing.T) {
 			backing := harness.NewMemoryStore()
@@ -296,28 +296,12 @@ func TestContextBaseLegacyAdmissionCompatibility(t *testing.T) {
 				advance()
 			}
 			calls := len(provider.requests)
-			if mode == "full path with later state" {
-				if _, err := runner.StartAgentTurn(t.Context(), pending); !errors.Is(err, harness.ErrConflict) {
-					t.Fatalf("uncertain legacy nil carry adopted later state instead of failing closed: %v", err)
-				}
-				retained, err := backing.GetTurn(t.Context(), store.target)
-				if err != nil || retained.Status != harness.TurnAccepted || retained.ContextCheckpointID != "" || retained.ConfigSnapshotID != legacy.ID || len(provider.requests) != calls {
-					t.Fatalf("failed legacy retry changed admission or executed: %+v err=%v calls=%d", retained, err, len(provider.requests))
-				}
-				return
+			if _, err := runner.StartAgentTurn(t.Context(), pending); !errors.Is(err, harness.ErrConflict) {
+				t.Fatalf("accepted seeded Turn without original ContextBase was replayed: %v", err)
 			}
-			recovered := startContextTurn(t, runner, pending)
-			checkpoint := requireStoredContextCheckpoint(t, backing, recovered.Turn.ContextCheckpointID)
-			if recovered.Config.ID != legacy.ID || recovered.Config.ContextBase != nil || !reflect.DeepEqual(checkpoint.Window.WorkingState, original) || len(provider.requests) != calls+1 {
-				t.Fatalf("legacy admission changed its hash, explicit delta or original nil state: %+v calls=%d", checkpoint.Window.WorkingState, len(provider.requests))
-			}
-			if mode == "full path without later state" {
-				advance()
-				calls = len(provider.requests)
-				replayed := startContextTurn(t, runner, pending)
-				if replayed.Turn.ContextCheckpointID != checkpoint.ID || replayed.Config.ID != legacy.ID || len(provider.requests) != calls {
-					t.Fatal("legacy admission with an existing checkpoint was rebuilt from later state")
-				}
+			retained, err := backing.GetTurn(t.Context(), store.target)
+			if err != nil || retained.Status != harness.TurnAccepted || retained.ContextCheckpointID != "" || retained.ConfigSnapshotID != legacy.ID || len(provider.requests) != calls {
+				t.Fatalf("rejected retry changed admission or executed: %+v err=%v calls=%d", retained, err, len(provider.requests))
 			}
 		})
 	}

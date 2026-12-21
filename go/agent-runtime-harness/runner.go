@@ -328,22 +328,9 @@ func (runner *Runner) buildContext(
 	if err != nil {
 		return contextBuildResult{}, err
 	}
-	var openRequest runtimecontext.OpenRequest
-	var expectedHeadID string
-	if config.ContextBase != nil {
-		expectedHeadID = config.ContextBase.ExpectedHeadCheckpointID
-		openRequest, err = runner.boundContextOpenRequest(ctx, scopeID, staticFingerprint, config, normalized)
-	} else {
-		var active *runtimecontext.Checkpoint
-		active, expectedHeadID, err = runner.loadActiveContextHead(ctx, scopeID)
-		if err == nil {
-			if normalized.WorkingState != nil && !normalized.SourceDelta {
-				openRequest, err = runner.frozenWorkingStateOpenRequest(ctx, scopeID, staticFingerprint, config, normalized, active)
-			} else {
-				openRequest, err = runner.contextOpenRequest(ctx, scopeID, staticFingerprint, config, normalized, active)
-			}
-		}
-	}
+	// Admission selected the base before persisting the Turn. Never use the
+	// present-day head to reconstruct a seeded Turn missing that evidence.
+	openRequest, err := runner.boundContextOpenRequest(ctx, scopeID, staticFingerprint, config, normalized)
 	if err != nil {
 		return contextBuildResult{}, err
 	}
@@ -351,16 +338,10 @@ func (runner *Runner) buildContext(
 	if err != nil {
 		return contextBuildResult{}, err
 	}
-	// Legacy Accepted Turns have no frozen open plan. Their explicit delta
-	// base remains usable, but a full-path nil update cannot safely distinguish
-	// original carried state from state that only appeared after admission.
-	if config.ContextBase == nil && !normalized.SourceDelta && normalized.WorkingState == nil && checkpoint.Window.WorkingState != nil {
-		return contextBuildResult{}, ErrConflict
-	}
 	if checkpoint.ScopeID != strings.TrimSpace(scopeID) || !validContextCheckpoint(checkpoint) {
 		return contextBuildResult{}, ErrConflict
 	}
-	return contextBuildResult{checkpoint: checkpoint, expectedHeadID: expectedHeadID}, nil
+	return contextBuildResult{checkpoint: checkpoint, expectedHeadID: config.ContextBase.ExpectedHeadCheckpointID}, nil
 }
 
 func (runner *Runner) loadActiveContextHead(

@@ -12,10 +12,16 @@ import (
 
 func TestFrozenPendingDispatchReadsOriginalCallWithoutGrantingReplay(t *testing.T) {
 	arguments := "{\"memberID\":\"analyst\",\"goal\":\"review\"}"
+	def := tools.Definition{Key: "harness.delegate_agent", Name: "delegate_agent"}
+	fingerprint, err := definitionFingerprint(def)
+	if err != nil {
+		t.Fatal(err)
+	}
 	state := runState{
-		Budget:         runtimebudget.Snapshot{Limits: runtimebudget.Limits{MaxLLMCalls: 4, MaxToolCalls: 4}},
-		PendingCalls:   []tools.Call{{ID: "delegate-1", ToolKey: "harness.delegate_agent", Arguments: json.RawMessage(arguments)}},
-		ToolDispatchID: "delegate-1",
+		PendingToolCatalog: map[string]string{"delegate-1": fingerprint},
+		Budget:             runtimebudget.Snapshot{Limits: runtimebudget.Limits{MaxLLMCalls: 4, MaxToolCalls: 4}},
+		PendingCalls:       []tools.Call{{ID: "delegate-1", ToolKey: def.Key, Name: def.Name, Arguments: json.RawMessage(arguments)}},
+		ToolDispatchID:     "delegate-1",
 	}
 	raw, err := encodeState(state)
 	if err != nil {
