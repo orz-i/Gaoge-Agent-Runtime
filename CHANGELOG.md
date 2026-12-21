@@ -3,6 +3,13 @@
 All notable changes are documented here. This project follows Semantic
 Versioning once it reaches `v1.0.0`; prereleases use SemVer prerelease labels.
 
+## [0.1.0-beta.29] — candidate
+
+- Expose durable, separate prepare/dispatch boundaries for desktop turns; verify child cancellation before settling the parent.
+- Persist scoped creation ownership for PostgreSQL. Recovery refuses to proceed without the required evidence.
+- Derive TypeScript request operations from the HTTP OpenAPI contract and share host-authorized transport preparation for A2A and MCP.
+- Keep A2A documentation checks distinct from runtime behavior checks; both remain mandatory.
+
 ## [0.1.0-beta.28] — candidate
 
 - **Anthropic reasoning stream events:** Expose non-empty Anthropic `thinking_delta` chunks through the provider-neutral streaming event contract while preserving the complete signed block in ProviderReplay.
