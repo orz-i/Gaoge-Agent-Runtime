@@ -105,7 +105,12 @@ func TestEraseScopePreservesOtherRunsAndPermanentIdentities(t *testing.T) {
 		}
 	}
 	var identities []models.KernelRunIdentityRecord
-	want := []models.KernelRunIdentityRecord{{RunID: "budget-target"}, {RunID: "run-target"}}
+	// Positive reservations keep only the Run ID and reservation marker; the
+	// comparison of whole rows rejects retained tenant, actor or decision data.
+	want := []models.KernelRunIdentityRecord{
+		{RunID: "budget-target", OwnerState: "positive"},
+		{RunID: "run-target", OwnerState: "positive"},
+	}
 	if err := db.Order("run_id").Find(&identities).Error; err != nil || !slices.Equal(identities, want) {
 		t.Fatalf("retained identities = %v, error = %v", identities, err)
 	}
