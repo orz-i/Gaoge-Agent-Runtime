@@ -90,6 +90,28 @@ func (r *ShadowRunner) decodeState(snap kernel.Snapshot) (remoteState, error) {
 	}
 	return state, nil
 }
+
+// VerifyTerminalShadow proves an already settled ACP child without opening,
+// prompting, or cancelling anything. The original profile attestation key
+// is mandatory. Hosts separately verify its original parent/task identity.
+func VerifyTerminalShadow(key []byte, snap kernel.Snapshot) bool {
+	if len(key) < 32 || snap.Run.Kind != RunKind {
+		return false
+	}
+	switch snap.Run.Status {
+	case kernel.RunStatusCompleted, kernel.RunStatusFailed, kernel.RunStatusCancelled:
+	default:
+		return false
+	}
+	var state remoteState
+	if decodeRemoteState(snap.State, &state) != nil {
+		return false
+	}
+	r := &ShadowRunner{key: key, binding: Binding{TargetID: state.TargetID, Revision: state.Revision, Cwd: state.Cwd}}
+	_, err := r.decodeState(snap)
+	return err == nil
+}
+
 func (r *ShadowRunner) apply(ctx context.Context, snap kernel.Snapshot, state remoteState,
 	mutation kernel.Mutation, start ...json.RawMessage) (kernel.Snapshot, error) {
 	return handoff.ApplyRemoteShadow(ctx, r.runtime, r.key, proofDomain, snap, &state, mutation, start...)

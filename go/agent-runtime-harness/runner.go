@@ -502,6 +502,10 @@ type Dependencies struct {
 	// The Host's single named-Agent selection/authorization boundary. Every
 	// manual and model Tool request must pass it before child admission.
 	DelegationPolicy DelegationToolPolicy
+	// ExternalTerminalChild optionally verifies an already terminal Host
+	// protocol-owned child which has no Harness Invocation. It never grants
+	// cancellation or execution of an unknown/nonterminal child.
+	ExternalTerminalChild func(parent kernel.Run, child kernel.Snapshot) bool
 }
 
 // RunRelationSource is the complete indexed ownership capability required
@@ -517,21 +521,22 @@ type RunRelationSource interface {
 // Runner owns durable Harness Session/Turn/Agent Invocation/Item lifecycle.
 // Native Agent and delegated Agent attempts share one original Host authority.
 type Runner struct {
-	runtime          *kernel.Runtime
-	agent            *agent.Runner
-	store            Store
-	clock            Clock
-	turnFeed         *TurnFeed
-	context          *runtimecontext.Manager
-	catalog          tools.Catalog
-	handoffs         *handoff.Coordinator
-	relations        runrelation.Recorder
-	relationReader   RunRelationSource
-	interactions     InteractionResponseHandler
-	budgets          *BudgetAuthority
-	execution        ExecutionPolicy
-	delegationPolicy DelegationToolPolicy
-	steering         *steeringCursors
+	runtime               *kernel.Runtime
+	agent                 *agent.Runner
+	store                 Store
+	clock                 Clock
+	turnFeed              *TurnFeed
+	context               *runtimecontext.Manager
+	catalog               tools.Catalog
+	handoffs              *handoff.Coordinator
+	relations             runrelation.Recorder
+	relationReader        RunRelationSource
+	interactions          InteractionResponseHandler
+	budgets               *BudgetAuthority
+	execution             ExecutionPolicy
+	externalTerminalChild func(kernel.Run, kernel.Snapshot) bool
+	delegationPolicy      DelegationToolPolicy
+	steering              *steeringCursors
 }
 
 // StartRequest starts or idempotently reloads one Harness Turn.
@@ -586,9 +591,10 @@ func NewRunner(dependencies Dependencies) (*Runner, error) {
 		context:  dependencies.Context, catalog: dependencies.Catalog,
 		handoffs: dependencies.Handoffs, relations: dependencies.Relations,
 		interactions: dependencies.Interactions, budgets: dependencies.Budget,
-		execution:        execution,
-		delegationPolicy: dependencies.DelegationPolicy,
-		steering:         &steeringCursors{heads: make(map[string]int64)},
+		execution:             execution,
+		delegationPolicy:      dependencies.DelegationPolicy,
+		externalTerminalChild: dependencies.ExternalTerminalChild,
+		steering:              &steeringCursors{heads: make(map[string]int64)},
 	}
 	runner.relationReader = dependencies.Relations
 	return runner, nil

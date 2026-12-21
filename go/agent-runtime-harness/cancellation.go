@@ -94,6 +94,12 @@ func (runner *Runner) cancelRemoteChildren(ctx context.Context, turnID, runID st
 	for _, child := range children {
 		if child.Run.Kind == handoff.RemoteAgentRunKind {
 			owner, err := runner.store.GetInvocationByExecutionRefID(ctx, child.Run.ID)
+			if errors.Is(err, ErrNotFound) && runner.externalTerminalChild != nil && terminalRuntimeStatus(child.Run.Status) && child.Run.LogicalParentRunID == runID {
+				parent, e := runner.runtime.Load(ctx, runID)
+				if e == nil && runner.externalTerminalChild(parent.Run, child) {
+					continue
+				}
+			}
 			if err != nil || owner.TurnID != turnID {
 				return errors.Join(ErrHandoffCancellationUnverified, err)
 			}
