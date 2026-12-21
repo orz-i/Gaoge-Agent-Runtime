@@ -56,12 +56,15 @@ func validActor(actor kernel.ActorRef) bool {
 }
 
 func stableID(prefix string, values ...string) string {
+	return stableIDLength(prefix, 24, values...)
+}
+func stableIDLength(prefix string, length int, values ...string) string {
 	hash := sha256.New()
 	for _, value := range values {
 		_, _ = hash.Write([]byte(strings.TrimSpace(value)))
 		_, _ = hash.Write([]byte{0})
 	}
-	return prefix + "_" + hex.EncodeToString(hash.Sum(nil))[:24]
+	return prefix + "_" + hex.EncodeToString(hash.Sum(nil))[:length]
 }
 
 // SessionID deterministically derives the Harness Session identity from a product Thread reference.

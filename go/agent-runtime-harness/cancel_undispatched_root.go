@@ -206,6 +206,9 @@ func (runner *Runner) cancelUndispatchedRoot(ctx context.Context, turn Turn, ori
 }
 
 func (runner *Runner) startOriginalRoot(ctx context.Context, inv Invocation, request agent.StartRequest) (kernel.Snapshot, error) {
+	return runner.startOrPrepareOriginalRoot(ctx, inv, request, false)
+}
+func (runner *Runner) startOrPrepareOriginalRoot(ctx context.Context, inv Invocation, request agent.StartRequest, prepareOnly bool) (kernel.Snapshot, error) {
 	if err := runner.checkNativeTurnBudget(ctx, inv.TurnID); err != nil {
 		return kernel.Snapshot{}, err
 	}
@@ -222,6 +225,9 @@ func (runner *Runner) startOriginalRoot(ctx context.Context, inv Invocation, req
 		return kernel.Snapshot{}, err
 	}
 	request.RetryOf = predecessor
+	if prepareOnly {
+		return runner.agent.PrepareRun(ctx, request)
+	}
 	return runner.agent.StartRun(ctx, request)
 }
 

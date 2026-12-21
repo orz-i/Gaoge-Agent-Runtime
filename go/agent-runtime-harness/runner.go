@@ -116,18 +116,18 @@ func rootAgentStartRequest(
 }
 
 func (runner *Runner) startAgentPhysical(
-	ctx context.Context, invocation Invocation, request StartRequest, config ConfigSnapshot,
+	ctx context.Context, invocation Invocation, request StartRequest, config ConfigSnapshot, prepareOnly bool,
 ) (kernel.Snapshot, error) {
 	start := rootAgentStartRequest(config, invocation.ExecutionRefID, request.Actor, request.Thread,
 		firstNonEmpty(strings.TrimSpace(request.RequestID), invocation.TurnID), request.Goal,
 		request.InitialToolKeys, request.RequiredToolKeys)
 	start.CallAllowance = request.CallAllowance
-	return runner.startOriginalRoot(ctx, invocation, start)
+	return runner.startOrPrepareOriginalRoot(ctx, invocation, start, prepareOnly)
 }
 
 func (runner *Runner) resumeAgentStart(
 	ctx context.Context, turn Turn, invocation Invocation, request StartRequest,
-	config ConfigSnapshot,
+	config ConfigSnapshot, prepareOnly bool,
 ) (Snapshot, error) {
 	if snapshot, replayed, err := runner.replayAgentStart(ctx, turn, invocation); replayed || err != nil {
 		return snapshot, err
@@ -136,7 +136,7 @@ func (runner *Runner) resumeAgentStart(
 	if err != nil {
 		return Snapshot{}, err
 	}
-	runtimeSnapshot, startErr := runner.startAgentPhysical(runCtx, invocation, request, config)
+	runtimeSnapshot, startErr := runner.startAgentPhysical(runCtx, invocation, request, config, prepareOnly)
 	return runner.finishTopLevelStart(ctx, turn, invocation, runtimeSnapshot, startErr)
 }
 
@@ -598,6 +598,18 @@ func NewRunner(dependencies Dependencies) (*Runner, error) {
 // top-level Invocation after Session/Turn/Config creation. Host code chooses
 // this entry point; Harness never classifies a user intent or routes implicitly.
 func (runner *Runner) StartAgentTurn(ctx context.Context, request StartRequest) (Snapshot, error) {
+	return runner.admitAgentTurn(ctx, request, false)
+}
+
+// PrepareAgentTurn persists the original Session, Turn, Invocation, Context
+// and native Run using the same admission as StartAgentTurn. It does not call
+// a model, dispatch a tool, or start a worker. ResumeTurnAtRevision drives the
+// exact prepared Run after the host returns its durable admission receipt.
+func (runner *Runner) PrepareAgentTurn(ctx context.Context, request StartRequest) (Snapshot, error) {
+	return runner.admitAgentTurn(ctx, request, true)
+}
+
+func (runner *Runner) admitAgentTurn(ctx context.Context, request StartRequest, prepareOnly bool) (Snapshot, error) {
 	envelope, err := runner.prepareTopLevelStartEnvelope(ctx, request, rootAdmission{})
 	if err != nil {
 		return Snapshot{}, err
@@ -625,7 +637,7 @@ func (runner *Runner) StartAgentTurn(ctx context.Context, request StartRequest) 
 		if err := runner.repairStartItems(ctx, createdTurn, invocation); err != nil {
 			return Snapshot{}, err
 		}
-		return runner.resumeAgentStart(ctx, createdTurn, invocation, request, config)
+		return runner.resumeAgentStart(ctx, createdTurn, invocation, request, config, prepareOnly)
 	}
 	if err = runner.recordHostMessageItems(ctx, createdTurn, request.InputMessage, request.OutputMessage); err != nil {
 		return Snapshot{}, err
@@ -648,7 +660,7 @@ func (runner *Runner) StartAgentTurn(ctx context.Context, request StartRequest) 
 		}
 		runCtx = withContextWindowBinding(runCtx, createdTurn.ID, ContextWindowOwner)
 	}
-	runtimeSnapshot, startErr := runner.startAgentPhysical(runCtx, invocation, request, config)
+	runtimeSnapshot, startErr := runner.startAgentPhysical(runCtx, invocation, request, config, prepareOnly)
 	return runner.finishTopLevelStart(ctx, createdTurn, invocation, runtimeSnapshot, startErr)
 }
 
