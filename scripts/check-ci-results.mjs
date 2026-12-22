@@ -20,7 +20,7 @@ export function ciResultViolations(needs, event, draft, gate = "full") {
   const violations = Object.keys(needs).filter((job) => !expectedJobs.includes(job))
     .map((job) => `unrecognized CI dependency: ${job}`);
   for (const job of expectedJobs) {
-    const expected = job === "observability" && event !== "push" ? "skipped" : "success";
+    const expected = job === "observability" && event === "pull_request" ? "skipped" : "success";
     if (needs[job]?.result !== expected) {
       violations.push(`${job}: expected ${expected}, received ${needs[job]?.result ?? "missing"}`);
     }
@@ -36,7 +36,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
       JSON.parse(process.env.CI_PR_DRAFT ?? "null"), gate);
     if (violations.length) throw new Error(violations.join("\n"));
     console.log(gate === "fast" ? "Draft Fast CI passed; not Full merge authorization." :
-      "All required Full CI jobs passed; Collector E2E is mandatory on main pushes.");
+      "All required Full CI jobs passed; Collector E2E is mandatory on main pushes and manual milestones.");
   } catch (error) {
     console.error(error.message);
     process.exitCode = 1;

@@ -443,7 +443,9 @@ jobs:
 
   observability:
     name: OpenTelemetry Collector E2E
-    if: github.event_name == 'push'
+    # Manual milestone runs verify the branch under test, without promoting main
+    # or minting the protected non-Draft merge aggregate.
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-26.04
     timeout-minutes: 15
     steps:

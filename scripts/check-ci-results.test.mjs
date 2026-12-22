@@ -4,15 +4,15 @@ import test from "node:test";
 import { ciResultViolations, requiredJobs, fastJobs } from "./check-ci-results.mjs";
 
 const results = (event, jobs = requiredJobs) => Object.fromEntries(jobs.map((job) => [job, {
-  result: job === "observability" && event !== "push" ? "skipped" : "success",
+  result: job === "observability" && event === "pull_request" ? "skipped" : "success",
 }]));
 
-test("the Full gate requires every original job and integration shard, except the established non-main Collector skip", () => {
+test("the Full gate requires every original job and integration shard, except the established PR Collector skip", () => {
   for (const [event,draft,gate] of [["pull_request",false,"full"],["push",null,"full"],["workflow_dispatch",null,"milestone"]]) {
     assert.deepEqual(ciResultViolations(results(event),event,draft,gate), []);
     for (const job of requiredJobs) {
       for (const result of ["failure", "cancelled", "skipped", "pending", undefined]) {
-        if (job === "observability" && event !== "push" && result === "skipped") continue;
+        if (job === "observability" && event === "pull_request" && result === "skipped") continue;
         const needs = results(event);
         needs[job] = { result };
         assert.notDeepEqual(ciResultViolations(needs,event,draft,gate), [], `${event}/${job}/${result}`);
@@ -71,6 +71,8 @@ test("workflow keeps exact protected contexts, distinct milestone names and non-
   }
   assert.match(workflow,/converted_to_draft/u);
   assert.match(workflow,/workflow_dispatch:/u);
+  assert.match(blocks.observability, /if: github.event_name == 'push' \|\| github.event_name == 'workflow_dispatch'/u);
+  assert.match(blocks.observability, /run: node scripts\/run-ci-targets\.mjs integration-otel/u);
   assert.match(workflow,/group: ci-\$\{\{ github.event_name \}\}-\$\{\{ github.ref \}\}/u);
   assert.doesNotMatch(blocks.quality,/continue-on-error/u);
   assert.doesNotMatch(blocks.integration,/continue-on-error/u);
