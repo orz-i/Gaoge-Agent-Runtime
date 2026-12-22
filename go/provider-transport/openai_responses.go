@@ -1012,7 +1012,13 @@ func parseResponsesOutput(adapter string, parsed map[string]interface{}, result 
 	if err := validateResponsesCompletion(parsed); err != nil {
 		return err
 	}
-	phaseItems := append([]any(nil), asSlice(parsed[valueOutputAD4FEFDA])...)
+	outputItems := asSlice(parsed[valueOutputAD4FEFDA])
+	if NormalizeAdapter(adapter) == AdapterOpenAIResponses {
+		if err := validateNativeResponsesCalls(outputItems); err != nil {
+			return err
+		}
+	}
+	phaseItems := append([]any(nil), outputItems...)
 	phaseItems = append(phaseItems, asSlice(parsed["tool_calls"])...)
 	phaseText, phased, refused, err := projectResponsesPhase(phaseItems)
 	if err != nil {
@@ -1021,7 +1027,6 @@ func parseResponsesOutput(adapter string, parsed map[string]interface{}, result 
 	result.responsesPhased = phased
 	result.Refused = refused
 	result.Text = getString(parsed[valueOutputTextFDC62B9B])
-	outputItems := asSlice(parsed[valueOutputAD4FEFDA])
 	if NormalizeAdapter(adapter) == AdapterOpenAIResponses {
 		result.ReplayStateJSON = encodeProviderReplayItems(AdapterOpenAIResponses, outputItems)
 	}

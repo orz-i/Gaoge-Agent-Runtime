@@ -679,5 +679,137 @@
     "errorCategory": "none",
     "stopReason": "end_turn",
     "tools": []
+  },
+  {
+    "name": "native-function-missing-arguments",
+    "output": [
+      {
+        "type": "function_call",
+        "call_id": "test-1",
+        "name": "example",
+        "status": "completed"
+      }
+    ],
+    "reject": true,
+    "errorCategory": "invalid_output",
+    "stopReason": "not_deliverable",
+    "tools": []
+  },
+  {
+    "name": "native-function-null-arguments",
+    "output": [
+      {
+        "type": "function_call",
+        "call_id": "test-1",
+        "name": "example",
+        "arguments": null,
+        "status": "completed"
+      }
+    ],
+    "reject": true,
+    "errorCategory": "invalid_output",
+    "stopReason": "not_deliverable",
+    "tools": []
+  },
+  {
+    "name": "native-function-non-object-arguments",
+    "output": [
+      {
+        "type": "function_call",
+        "call_id": "test-1",
+        "name": "example",
+        "arguments": "[]",
+        "status": "completed"
+      }
+    ],
+    "reject": true,
+    "errorCategory": "invalid_output",
+    "stopReason": "not_deliverable",
+    "tools": []
+  },
+  {
+    "name": "native-function-malformed-arguments",
+    "output": [
+      {
+        "type": "function_call",
+        "call_id": "test-1",
+        "name": "example",
+        "arguments": "{",
+        "status": "completed"
+      }
+    ],
+    "reject": true,
+    "errorCategory": "invalid_output",
+    "stopReason": "not_deliverable",
+    "tools": []
+  },
+  {
+    "name": "native-function-missing-call-id",
+    "output": [
+      {
+        "type": "function_call",
+        "name": "example",
+        "arguments": "{}",
+        "status": "completed",
+        "id": "provider-item"
+      }
+    ],
+    "reject": true,
+    "errorCategory": "invalid_output",
+    "stopReason": "not_deliverable",
+    "tools": []
+  },
+  {
+    "name": "native-function-padded-call-id",
+    "output": [
+      {
+        "type": "function_call",
+        "call_id": " test-1 ",
+        "name": "example",
+        "arguments": "{}",
+        "status": "completed"
+      }
+    ],
+    "reject": true,
+    "errorCategory": "invalid_output",
+    "stopReason": "not_deliverable",
+    "tools": []
+  },
+  {
+    "name": "native-function-missing-name",
+    "output": [
+      {
+        "type": "function_call",
+        "call_id": "test-1",
+        "arguments": "{}",
+        "status": "completed"
+      }
+    ],
+    "reject": true,
+    "errorCategory": "invalid_output",
+    "stopReason": "not_deliverable",
+    "tools": []
+  },
+  {
+    "name": "native-function-status-omitted",
+    "output": [
+      {
+        "type": "function_call",
+        "call_id": "test-1",
+        "name": "example",
+        "arguments": "{}"
+      }
+    ],
+    "text": "",
+    "calls": 1,
+    "errorCategory": "none",
+    "stopReason": "tool_calls",
+    "tools": [
+      {
+        "id": "test-1",
+        "name": "example",
+        "arguments": "{}"
+      }
+    ]
   }
 ]

@@ -1,6 +1,7 @@
 package transport
 
 import (
+	"encoding/json"
 	"errors"
 	"strings"
 )
@@ -22,6 +23,27 @@ func validateResponsesCompletion(envelope map[string]any) error {
 	}
 	if envelope["error"] != nil || envelope["incomplete_details"] != nil {
 		return errInvalidResponsesEnvelope
+	}
+	return nil
+}
+
+// The standard Responses function_call has three required physical fields.
+// Run this only on final OpenAI output items, never on incremental tool deltas
+// or vendor-specific custom tools. In particular, an omitted arguments string
+// is not evidence of a valid no-argument call; the latter has an explicit "{}".
+func validateNativeResponsesCalls(items []any) error {
+	for _, raw := range items {
+		item := asMap(raw)
+		if item["type"] != "function_call" {
+			continue
+		}
+		callID, _ := item["call_id"].(string)
+		name, _ := item["name"].(string)
+		arguments, _ := item["arguments"].(string)
+		if callID == "" || strings.TrimSpace(callID) != callID || name == "" || strings.TrimSpace(name) != name ||
+			!strings.HasPrefix(strings.TrimSpace(arguments), "{") || !json.Valid([]byte(arguments)) {
+			return errInvalidResponsesEnvelope
+		}
 	}
 	return nil
 }

@@ -266,3 +266,16 @@ func TestGenerateRejectsEmptyCompletedResponsesMessage(t *testing.T) {
 	require.ErrorIs(t, err, errInvalidResponsesPhase)
 	require.Nil(t, out)
 }
+
+func TestNativeResponsesCallValidationScopes(t *testing.T) {
+	// OpenRouter and the vendor extension list are not the official output schema.
+	alias := map[string]any{"type": "function_call", "id": "vendor-id", "name": "example", "input": map[string]any{}}
+	tests := []struct{ adapter, field string }{
+		{AdapterOpenRouterResponses, "output"}, {AdapterOpenAIResponses, "tool_calls"},
+	}
+	for _, tc := range tests {
+		out, err := buildGenerateOutputFromParsedForAdapter(EndpointResponses, tc.adapter, map[string]any{tc.field: []any{alias}}, false)
+		require.NoError(t, err)
+		require.Len(t, out.ToolCalls, 1)
+	}
+}
