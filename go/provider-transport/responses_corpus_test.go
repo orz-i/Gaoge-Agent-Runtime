@@ -13,6 +13,7 @@ func TestSharedResponsesCorpus(t *testing.T) {
 	}
 	var cases []struct {
 		Name, Text      string
+		Calls           int
 		Reject, Refused bool
 		Output          json.RawMessage
 	}
@@ -32,8 +33,8 @@ func TestSharedResponsesCorpus(t *testing.T) {
 			if (err != nil) != tc.Reject {
 				t.Fatalf("reject=%v error=%v", tc.Reject, err)
 			}
-			if err == nil && (out.Text != tc.Text || out.Refused != tc.Refused) {
-				t.Fatalf("text=%q refused=%v", out.Text, out.Refused)
+			if err == nil && (len(out.ToolCalls) != tc.Calls || out.Text != tc.Text || out.Refused != tc.Refused) {
+				t.Fatalf("calls=%d text=%q refused=%v", len(out.ToolCalls), out.Text, out.Refused)
 			}
 		})
 	}

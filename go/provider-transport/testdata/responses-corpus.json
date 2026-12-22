@@ -182,5 +182,118 @@
       }
     ],
     "reject": true
+  },
+  {
+    "name": "legacy-refusal-null",
+    "output": [
+      {
+        "type": "message",
+        "content": [
+          {
+            "type": "refusal",
+            "refusal": null
+          }
+        ]
+      }
+    ],
+    "reject": true
+  },
+  {
+    "name": "legacy-null-text-sibling",
+    "output": [
+      {
+        "type": "message",
+        "content": [
+          {
+            "type": "output_text",
+            "text": null
+          },
+          {
+            "type": "output_text",
+            "text": "ok"
+          }
+        ]
+      }
+    ],
+    "reject": true
+  },
+  {
+    "name": "unfinished-function",
+    "output": [
+      {
+        "type": "function_call",
+        "call_id": "test-1",
+        "name": "example",
+        "arguments": "{}",
+        "status": "in_progress"
+      }
+    ],
+    "reject": true
+  },
+  {
+    "name": "completed-intermediate-with-tool",
+    "output": [
+      {
+        "type": "message",
+        "content": [
+          {
+            "type": "output_text",
+            "text": "step"
+          }
+        ],
+        "phase": "commentary"
+      },
+      {
+        "type": "function_call",
+        "call_id": "test-1",
+        "name": "example",
+        "arguments": "{}",
+        "status": "completed"
+      }
+    ],
+    "text": "step",
+    "calls": 1
+  },
+  {
+    "name": "text-mixed-phases",
+    "output": [
+      {
+        "type": "message",
+        "content": [
+          {
+            "type": "output_text",
+            "text": "old"
+          }
+        ]
+      },
+      {
+        "type": "message",
+        "content": [
+          {
+            "type": "output_text",
+            "text": "done"
+          }
+        ],
+        "phase": "final_answer"
+      }
+    ],
+    "reject": true
+  },
+  {
+    "name": "valid-final-refusal",
+    "output": [
+      {
+        "type": "message",
+        "content": [
+          {
+            "type": "refusal",
+            "refusal": "no"
+          }
+        ],
+        "phase": "final_answer"
+      }
+    ],
+    "text": "no",
+    "refused": true
   }
 ]

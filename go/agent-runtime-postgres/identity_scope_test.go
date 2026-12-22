@@ -83,3 +83,45 @@ func TestPostgresFrozenIdentityPagesAndUnknown(t *testing.T) {
 		t.Fatal(count, e)
 	}
 }
+
+func TestRealPostgresPositiveIdentityShape(t *testing.T) {
+	db, _ := openIsolatedRealPostgres(t, requireRecoveryPostgres(t))
+	if err := Migrate(db); err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	actor := kernel.ActorRef{TenantID: "tenant", ActorID: "actor"}
+	store := NewKernelStore(db)
+	for _, id := range []string{"positive-decision", "positive-tenant", "positive-actor"} {
+		if _, err := store.Create(ctx, snapshotTestRecord(id), nil); err != nil {
+			t.Fatal(err)
+		}
+		if err := VerifyPositiveRunIdentities(ctx, db, actor, []string{id}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fields := []struct{ id, column string }{
+		{"positive-decision", "decision_json"}, {"positive-tenant", "tenant_id"}, {"positive-actor", "actor_id"},
+	}
+	for _, f := range fields {
+		if err := db.Model(&models.KernelRunIdentityRecord{}).Where("run_id=?", f.id).Update(f.column, "unexpected").Error; err == nil {
+			t.Fatalf("constraint accepted positive identity with %s", f.column)
+		}
+	}
+	// Only this test's isolated schema can be corrupted. Verification must not
+	// take a live Run as proof that its permanent reservation is well-formed.
+	if err := db.Exec("ALTER TABLE agent_kernel_run_identities DROP CONSTRAINT ck_kernel_identity_state").Error; err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range fields {
+		if err := db.Model(&models.KernelRunIdentityRecord{}).Where("run_id=?", f.id).Update(f.column, "unexpected").Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := VerifyPositiveRunIdentities(ctx, db, actor, []string{f.id}); !errors.Is(err, kernel.ErrConflict) {
+			t.Fatalf("verify %s: %v", f.column, err)
+		}
+		if _, err := store.LoadCreationDecision(ctx, f.id); !errors.Is(err, kernel.ErrConflict) {
+			t.Fatalf("load %s: %v", f.column, err)
+		}
+	}
+}

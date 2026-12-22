@@ -10,9 +10,19 @@ import (
 	"github.com/caelis-labs/acp-go-sdk/transport/stdio"
 )
 
-type agent struct{ conn *wire.AgentSideConnection }
+type agent struct {
+	conn  *wire.AgentSideConnection
+	ready chan struct{}
+}
 
-func (*agent) Initialize(context.Context, wire.InitializeRequest) (wire.InitializeResponse, error) {
+func (a *agent) Initialize(ctx context.Context, _ wire.InitializeRequest) (wire.InitializeResponse, error) {
+	// The SDK starts its reader before returning. Publish the reverse connection
+	// before acknowledging the handshake or accepting a prompt.
+	select {
+	case <-a.ready:
+	case <-ctx.Done():
+		return wire.InitializeResponse{}, ctx.Err()
+	}
 	return wire.InitializeResponse{ProtocolVersion: wire.ProtocolVersion(wire.WireProtocolVersion),
 		AgentInfo: &wire.Implementation{Name: "gaoge-test-agent", Version: "1.0"}, AuthMethods: []wire.AuthMethod{}}, nil
 }
@@ -53,13 +63,14 @@ func main() {
 	if len(os.Args) == 2 && os.Args[1] == "--require-audit-marker" && os.Getenv("GAOGE_PR151_SYNTHETIC_SECRET") != "host-only-audit-marker" {
 		os.Exit(77)
 	}
-	a := &agent{}
+	a := &agent{ready: make(chan struct{})}
 	conn, err := stdio.NewAgentConnection(a, wire.ConnectionOptions{})
 	if err != nil {
 		log.Print(err)
 		os.Exit(1)
 	}
 	a.conn = conn
+	close(a.ready)
 	defer conn.Close()
 	if err = conn.Wait(context.Background()); err != nil && !errors.Is(err, wire.ErrPeerClosed) {
 		log.Print(err)

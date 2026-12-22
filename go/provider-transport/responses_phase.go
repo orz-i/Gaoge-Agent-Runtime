@@ -17,6 +17,9 @@ func projectResponsesPhase(items []any) (string, bool, bool, error) {
 		item := asMap(raw)
 		kind := getString(item["type"])
 		if isResponsesClientToolCallType(kind) {
+			if status, present := item["status"]; present && status != "completed" {
+				return "", false, false, errInvalidResponsesPhase
+			}
 			hasCall = true
 			continue
 		}
@@ -40,15 +43,15 @@ func projectResponsesPhase(items []any) (string, bool, bool, error) {
 		if status, present := item["status"]; present && status != "completed" {
 			return "", false, false, errInvalidResponsesPhase
 		}
+		text, err := responsesPhaseMessageText(item)
+		if err != nil {
+			return "", explicit, refused, err
+		}
 		if !explicit {
 			legacy = true
 			continue
 		}
 		phased = true
-		text, err := responsesPhaseMessageText(item)
-		if err != nil {
-			return "", true, refused, err
-		}
 		switch phase {
 		case "commentary":
 			if hasFinal {

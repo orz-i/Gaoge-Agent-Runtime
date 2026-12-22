@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"errors"
+	"fmt"
 	"slices"
 	"testing"
 
@@ -116,5 +117,78 @@ func TestEraseScopePreservesOtherRunsAndPermanentIdentities(t *testing.T) {
 	}
 	if _, err := store.Create(ctx, snapshotTestRecord("run-target"), nil); !errors.Is(err, kernel.ErrAlreadyExists) {
 		t.Fatalf("reusing erased Run ID = %v", err)
+	}
+}
+
+func TestRealPostgresEraseScopeAcrossParameterBudget(t *testing.T) {
+	db, _ := openIsolatedRealPostgres(t, requireRecoveryPostgres(t))
+	if err := Migrate(db); err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	// More than PostgreSQL's maximum bind count, including retained unrelated
+	// rows, a child relation and a budget deliberately at the end of the input.
+	ids := make([]string, 65536)
+	for i := range ids {
+		ids[i] = fmt.Sprintf("synthetic-%05d", i)
+	}
+	last := ids[len(ids)-1]
+	st := NewKernelStore(db)
+	for _, id := range []string{ids[0], last, "other-tenant"} {
+		r := snapshotTestRecord(id)
+		if id == "other-tenant" {
+			r.Run.Actor.TenantID = "elsewhere"
+		}
+		if _, e := st.Create(ctx, r, []kernel.EventDraft{{Type: "created", Wakeup: true}}); e != nil {
+			t.Fatal(e)
+		}
+		if e := db.Create(&sqlledger.Record{ID: id, Revision: 1, PayloadJSON: "{}"}).Error; e != nil {
+			t.Fatal(e)
+		}
+	}
+	if e := db.Create(&models.RunRelationRecord{ChildRunID: last, ParentRunID: ids[0], OwnerNodeID: "slot"}).Error; e != nil {
+		t.Fatal(e)
+	}
+	// Force the last budget delete to fail using a real FK; earlier batches and
+	// earlier tables must remain visible once the caller's transaction aborts.
+	if e := db.Exec("CREATE TABLE erase_guard (id text PRIMARY KEY REFERENCES agent_runtime_budgets(id))").Error; e != nil {
+		t.Fatal(e)
+	}
+	if e := db.Exec("INSERT INTO erase_guard(id) VALUES (?)", last).Error; e != nil {
+		t.Fatal(e)
+	}
+	erase := func(tx *gorm.DB) error {
+		return EraseScope(ctx, tx, ScopeEraseRequest{RunIDs: ids, BudgetScopeIDs: ids})
+	}
+	if e := db.Transaction(erase); e == nil {
+		t.Fatal("lost late write failure")
+	}
+	count := func(table string, want int64) {
+		t.Helper()
+		var n int64
+		if e := db.Table(table).Count(&n).Error; e != nil || n != want {
+			t.Fatalf("%s = %d, want %d: %v", table, n, want, e)
+		}
+	}
+	for _, table := range []string{"agent_kernel_runs", "agent_kernel_events", "agent_kernel_transition_outbox", sqlledger.Table} {
+		count(table, 3)
+	}
+	count("agent_run_relations", 1)
+	if e := db.Exec("DELETE FROM erase_guard").Error; e != nil {
+		t.Fatal(e)
+	}
+	if e := db.Transaction(erase); e != nil {
+		t.Fatal(e)
+	}
+	for _, table := range []string{"agent_kernel_runs", "agent_kernel_events", "agent_kernel_transition_outbox", sqlledger.Table} {
+		count(table, 1)
+	}
+	count("agent_run_relations", 0)
+	count("agent_kernel_run_identities", 3)
+	if _, e := st.Load(ctx, "other-tenant"); e != nil {
+		t.Fatal(e)
+	}
+	if _, e := st.Create(ctx, snapshotTestRecord(last), nil); !errors.Is(e, kernel.ErrAlreadyExists) {
+		t.Fatal("erased ID reused", e)
 	}
 }

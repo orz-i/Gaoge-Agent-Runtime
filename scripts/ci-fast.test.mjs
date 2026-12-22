@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { copyFileSync, mkdirSync, mkdtempSync, writeFileSync, chmodSync, rmSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, writeFileSync, chmodSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
@@ -29,10 +29,23 @@ test("real-engine anchors need actual pass events, not empty selection, skips or
 });
 
 test("Full integration shards partition all four suites with only continuation detached", (t) => {
-  const directory = mkdtempSync(path.join(tmpdir(), "ci-integration-plan-"));
+  const directory = realpathSync(mkdtempSync(path.join(tmpdir(), "ci-integration-plan-")));
   t.after(() => rmSync(directory,{recursive:true,force:true}));
   const go = path.join(directory,"go");
-  writeFileSync(go, '#!/usr/bin/env node\nconsole.log(JSON.stringify({cwd:process.cwd(),args:process.argv.slice(2),work:process.env.GOWORK}));\n');
+  writeFileSync(go, `#!/usr/bin/env node
+const args=process.argv.slice(2);
+const plan=JSON.stringify({cwd:process.cwd(),args,work:process.env.GOWORK});
+if(!args.includes("-json")) console.log(plan);
+else {
+  console.log(JSON.stringify({Action:"output",Output:plan+"\\n"}));
+  const Package="github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-postgres";
+  for(const Test of ["TestPostgresFrozenIdentityPagesAndUnknown","TestRealPostgresPositiveIdentityShape","TestRealPostgresEraseScopeAcrossParameterBudget"]){
+    const action=Test===process.env.OMIT_PASS?"skip":"pass";
+    console.log(JSON.stringify({Action:action,Package,Test}));
+    console.log(JSON.stringify({Action:"pass",Package:"other",Test}));
+  }
+}
+`);
   chmodSync(go,0o700);
   const script = path.join(directory, "scripts", "run-integration.mjs");
   const detached = path.join(directory, "integration/continuation-e2e");
@@ -53,8 +66,10 @@ test("Full integration shards partition all four suites with only continuation d
   const shards=["kernel","harness","redis","continuation"].flatMap(suite=>parse(run("--suite="+suite)));
   assert.deepEqual(shards,full);
   const patterns = ["./go/agent-runtime-postgres/...", "./go/agent-runtime-harness-postgres/...", "./go/agent-runtime-redis/...", "./..."];
-  assert.deepEqual(full.map(row=>row.args),["^TestRealPostgres","^TestRealPostgres","^TestRealRedis","^(TestRealPostgres|TestPR151)"].map((pattern,index)=>["test","-race",patterns[index],"-run",pattern,"-count=1","-v"]));
+  assert.deepEqual(full.map(row=>row.args),["^(TestRealPostgres|TestPostgresFrozenIdentityPagesAndUnknown$)","^TestRealPostgres","^TestRealRedis","^(TestRealPostgres|TestPR151)"].map((pattern,index)=>["test","-race",patterns[index],"-run",pattern,"-count=1",index===0?"-json":"-v"]));
   assert.deepEqual(full.map(row => row.cwd), [directory, directory, directory, detached]);
   assert.deepEqual(full.map(row => row.work), ["auto", "auto", "auto", "off"]);
+  env.OMIT_PASS="TestPostgresFrozenIdentityPagesAndUnknown";
+  assert.match(run("--suite=kernel").stderr,/required passes missing: TestPostgresFrozenIdentityPagesAndUnknown/);
   for(const args of [["--suite=unknown"],["--suite=kernel","--suite=harness"],["--unknown"]]) assert.notEqual(run(...args).status,0);
 });

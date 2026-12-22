@@ -35,6 +35,8 @@ func EraseTables() []EraseTableSpec {
 	}
 }
 
+const eraseBatchSize = 512 // below both SQLite and PostgreSQL bind parameter limits
+
 // EraseScope deletes the selected rows within the caller's transaction.
 // The caller owns commit and rollback. Empty ID lists select no rows.
 func EraseScope(ctx context.Context, tx *gorm.DB, req ScopeEraseRequest) error {
@@ -47,11 +49,12 @@ func EraseScope(ctx context.Context, tx *gorm.DB, req ScopeEraseRequest) error {
 		if spec.Table == sqlledger.Table {
 			ids = budgets
 		}
-		if len(ids) == 0 {
-			continue
-		}
-		if err := tx.WithContext(ctx).Exec("DELETE FROM "+spec.Table+" WHERE "+spec.Column+" IN ?", ids).Error; err != nil {
-			return err
+		for len(ids) > 0 {
+			n := min(len(ids), eraseBatchSize)
+			if err := tx.WithContext(ctx).Exec("DELETE FROM "+spec.Table+" WHERE "+spec.Column+" IN ?", ids[:n]).Error; err != nil {
+				return err
+			}
+			ids = ids[n:]
 		}
 	}
 	return nil
