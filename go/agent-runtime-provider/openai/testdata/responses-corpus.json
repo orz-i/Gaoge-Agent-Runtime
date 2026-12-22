@@ -12,7 +12,10 @@
         ]
       }
     ],
-    "text": "ok"
+    "text": "ok",
+    "errorCategory": "none",
+    "stopReason": "end_turn",
+    "tools": []
   },
   {
     "name": "legacy-null-phase",
@@ -30,7 +33,10 @@
         "status": "completed"
       }
     ],
-    "text": "ok"
+    "text": "ok",
+    "errorCategory": "none",
+    "stopReason": "end_turn",
+    "tools": []
   },
   {
     "name": "legacy-foreign-role",
@@ -46,7 +52,10 @@
         "role": "user"
       }
     ],
-    "reject": true
+    "reject": true,
+    "errorCategory": "invalid_output",
+    "stopReason": "not_deliverable",
+    "tools": []
   },
   {
     "name": "legacy-unfinished",
@@ -62,7 +71,10 @@
         "status": "in_progress"
       }
     ],
-    "reject": true
+    "reject": true,
+    "errorCategory": "invalid_output",
+    "stopReason": "not_deliverable",
+    "tools": []
   },
   {
     "name": "explicit-foreign-role",
@@ -79,7 +91,10 @@
         "role": "user"
       }
     ],
-    "reject": true
+    "reject": true,
+    "errorCategory": "invalid_output",
+    "stopReason": "not_deliverable",
+    "tools": []
   },
   {
     "name": "explicit-unfinished",
@@ -96,7 +111,10 @@
         "status": "in_progress"
       }
     ],
-    "reject": true
+    "reject": true,
+    "errorCategory": "invalid_output",
+    "stopReason": "not_deliverable",
+    "tools": []
   },
   {
     "name": "explicit-final",
@@ -122,7 +140,10 @@
         "phase": "final_answer"
       }
     ],
-    "text": "ok"
+    "text": "ok",
+    "errorCategory": "none",
+    "stopReason": "end_turn",
+    "tools": []
   },
   {
     "name": "missing-final",
@@ -138,7 +159,10 @@
         "phase": "commentary"
       }
     ],
-    "reject": true
+    "reject": true,
+    "errorCategory": "invalid_output",
+    "stopReason": "not_deliverable",
+    "tools": []
   },
   {
     "name": "refusal-in-earlier-phase",
@@ -165,7 +189,10 @@
       }
     ],
     "text": "ok",
-    "refused": true
+    "refused": true,
+    "errorCategory": "none",
+    "stopReason": "refusal",
+    "tools": []
   },
   {
     "name": "bad-explicit-refusal",
@@ -181,7 +208,10 @@
         ]
       }
     ],
-    "reject": true
+    "reject": true,
+    "errorCategory": "invalid_output",
+    "stopReason": "not_deliverable",
+    "tools": []
   },
   {
     "name": "legacy-refusal-null",
@@ -196,7 +226,10 @@
         ]
       }
     ],
-    "reject": true
+    "reject": true,
+    "errorCategory": "invalid_output",
+    "stopReason": "not_deliverable",
+    "tools": []
   },
   {
     "name": "legacy-null-text-sibling",
@@ -215,7 +248,10 @@
         ]
       }
     ],
-    "reject": true
+    "reject": true,
+    "errorCategory": "invalid_output",
+    "stopReason": "not_deliverable",
+    "tools": []
   },
   {
     "name": "unfinished-function",
@@ -228,7 +264,10 @@
         "status": "in_progress"
       }
     ],
-    "reject": true
+    "reject": true,
+    "errorCategory": "invalid_output",
+    "stopReason": "not_deliverable",
+    "tools": []
   },
   {
     "name": "completed-intermediate-with-tool",
@@ -252,7 +291,16 @@
       }
     ],
     "text": "step",
-    "calls": 1
+    "calls": 1,
+    "errorCategory": "none",
+    "stopReason": "tool_calls",
+    "tools": [
+      {
+        "id": "test-1",
+        "name": "example",
+        "arguments": "{}"
+      }
+    ]
   },
   {
     "name": "text-mixed-phases",
@@ -277,7 +325,10 @@
         "phase": "final_answer"
       }
     ],
-    "reject": true
+    "reject": true,
+    "errorCategory": "invalid_output",
+    "stopReason": "not_deliverable",
+    "tools": []
   },
   {
     "name": "valid-final-refusal",
@@ -294,6 +345,9 @@
       }
     ],
     "text": "no",
-    "refused": true
+    "refused": true,
+    "errorCategory": "none",
+    "stopReason": "refusal",
+    "tools": []
   }
 ]

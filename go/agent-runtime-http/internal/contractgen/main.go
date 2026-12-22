@@ -18,6 +18,14 @@ import (
 func main() {
 	_, source, _, _ := runtime.Caller(0)
 	root := filepath.Clean(filepath.Join(filepath.Dir(source), "../../../.."))
+	check := len(os.Args) > 1
+	if check && (len(os.Args) != 2 || os.Args[1] != "-check") {
+		panic("usage: contractgen [-check]")
+	}
+	generate(root, check)
+}
+
+func generate(root string, check bool) {
 	raw, err := os.ReadFile(filepath.Join(root, "contracts/agent-runtime/v1/openapi.yaml"))
 	must(err)
 	var doc struct {
@@ -34,10 +42,6 @@ func main() {
 		fmt.Fprintf(&out, "export type %s = %s;\n", typeName(name, schemas), ts(schemas[name], schemas))
 	}
 	out.WriteString("export type RuntimeKind = RunDTO[\"kind\"];\nexport type RunStatus = RunDTO[\"status\"];\n")
-	check := len(os.Args) > 1
-	if check && (len(os.Args) != 2 || os.Args[1] != "-check") {
-		panic("usage: contractgen [-check]")
-	}
 	src := filepath.Join(root, "ts/agent-runtime-client/src")
 	operations, err := operationBuilders(doc.Paths)
 	must(err)

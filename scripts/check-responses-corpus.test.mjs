@@ -1,0 +1,26 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+
+test("an independently edited transport corpus fails the production checker", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "responses-corpus-"));
+  t.after(() => rmSync(dir, {recursive: true, force: true}));
+  const script = "scripts/check-responses-corpus.mjs";
+  const copy = "go/provider-transport/testdata/responses-corpus.json";
+  for (const file of [script, copy, "go/agent-runtime-provider/openai/testdata/responses-corpus.json"]) {
+    mkdirSync(join(dir, dirname(file)), {recursive: true});
+    copyFileSync(new URL("../" + file, import.meta.url), join(dir, file));
+  }
+  const run = () => spawnSync(process.execPath, [join(dir, script)], {encoding: "utf8"});
+  assert.equal(run().status, 0);
+  const corpus = JSON.parse(readFileSync(join(dir, copy), "utf8"));
+  assert.equal(corpus[0].stopReason, "end_turn");
+  corpus[0].stopReason = "tool_calls";
+  writeFileSync(join(dir, copy), JSON.stringify(corpus, null, 2) + "\n");
+  const bad = run();
+  assert.equal(bad.status, 1);
+  assert.match(bad.stderr, /Responses conformance fixtures diverged/);
+});
