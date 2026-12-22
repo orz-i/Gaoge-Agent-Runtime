@@ -4,8 +4,8 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"net/url"
-	"strings"
+
+	"github.com/orz-i/Gaoge-Agent-Runtime/go/internal/requestprep"
 )
 
 var ErrInvalidTransport = errors.New("invalid MCP transport")
@@ -66,26 +66,5 @@ func (transport *Transport) prepare(ctx context.Context, rawEndpoint string) (st
 	if transport == nil || transport.client == nil || transport.validator == nil {
 		return "", nil, ErrInvalidTransport
 	}
-	endpoint, err := normalizeEndpoint(rawEndpoint)
-	if err != nil || transport.validator.ValidateEndpoint(endpoint) != nil {
-		return "", nil, ErrInvalidTransport
-	}
-	headers := make(http.Header)
-	if transport.headers != nil {
-		provided, headerErr := transport.headers.Headers(ctx)
-		if headerErr != nil {
-			return "", nil, headerErr
-		}
-		headers = provided.Clone()
-	}
-	return endpoint, headers, nil
-}
-
-func normalizeEndpoint(raw string) (string, error) {
-	endpoint := strings.TrimSpace(raw)
-	parsed, err := url.Parse(endpoint)
-	if err != nil || parsed.Host == "" || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.User != nil {
-		return "", ErrInvalidTransport
-	}
-	return parsed.String(), nil
+	return requestprep.Prepare(ctx, rawEndpoint, transport.validator, transport.headers, ErrInvalidTransport)
 }

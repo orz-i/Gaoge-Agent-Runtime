@@ -12,8 +12,17 @@ import (
 	"gorm.io/gorm/clause"
 )
 
-func pgClaimRunIdentity(tx *gorm.DB, id, payload string) (bool, string, error) {
+func pgClaimRunIdentity(tx *gorm.DB, id, payload string, owner kernel.CreationOwner) (bool, string, error) {
 	row := models.KernelRunIdentityRecord{RunID: id, DecisionJSON: payload}
+	if payload == "" {
+		row.OwnerState = "positive"
+	} else if owner.Valid() {
+		row.OwnerState = "scoped"
+		row.TenantID = owner.Actor.TenantID
+		row.ActorID = owner.Actor.ActorID
+	} else {
+		row.OwnerState = "unknown"
+	}
 	result := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&row)
 	if result.Error != nil {
 		return false, "", translateKernelError(result.Error)
@@ -24,11 +33,35 @@ func pgClaimRunIdentity(tx *gorm.DB, id, payload string) (bool, string, error) {
 	if err := tx.Where("run_id=?", id).Take(&row).Error; err != nil {
 		return false, "", translateKernelError(err)
 	}
+	if err := validateFrozenIdentity(row); err != nil {
+		return false, "", err
+	}
 	return false, row.DecisionJSON, nil
 }
 
+// Validate the immutable claim before using its outcome, including on a retry.
+func validateFrozenIdentity(row models.KernelRunIdentityRecord) error {
+	if row.OwnerState == "positive" && row.RunID != "" && row.DecisionJSON == "" && row.TenantID == "" && row.ActorID == "" {
+		return nil
+	}
+	d, err := kernel.DecodeCreationDecision(row.RunID, row.DecisionJSON)
+	if err == nil {
+		switch row.OwnerState {
+		case "scoped":
+			if d.Owner.Valid() && row.TenantID == d.Owner.Actor.TenantID && row.ActorID == d.Owner.Actor.ActorID {
+				return nil
+			}
+		case "unknown":
+			if d.Owner == (kernel.CreationOwner{}) && row.TenantID == "" && row.ActorID == "" {
+				return nil
+			}
+		}
+	}
+	return kernel.ErrConflict
+}
+
 func pgReserveRunIdentity(tx *gorm.DB, id string) error {
-	fresh, prior, err := pgClaimRunIdentity(tx, id, "")
+	fresh, prior, err := pgClaimRunIdentity(tx, id, "", kernel.CreationOwner{})
 	if err != nil || fresh {
 		return err
 	}
@@ -49,7 +82,7 @@ func (s *KernelStore) DecideBeforeCreate(ctx context.Context, q kernel.RunCreati
 		return zero, err
 	}
 	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		fresh, prior, e := pgClaimRunIdentity(tx, q.RunID, string(raw))
+		fresh, prior, e := pgClaimRunIdentity(tx, q.RunID, string(raw), q.Owner)
 		if e != nil {
 			return e
 		}
@@ -86,6 +119,9 @@ func (s *KernelStore) LoadCreationDecision(ctx context.Context, id string) (kern
 	var row models.KernelRunIdentityRecord
 	if err := s.db.WithContext(ctx).Where("run_id=?", id).Take(&row).Error; err != nil {
 		return kernel.RunCreationDecision{}, translateKernelError(err)
+	}
+	if err := validateFrozenIdentity(row); err != nil {
+		return kernel.RunCreationDecision{}, err
 	}
 	return kernel.DecodeCreationDecision(id, row.DecisionJSON)
 }

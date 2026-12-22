@@ -22,7 +22,10 @@ export const packageGroups = [
   "go/agent-runtime-http",
 ];
 
-export const workspaceGroups = [...packageGroups, ...modules.slice(1)];
+// Internal packages need a CI owner, but are not importable release consumers.
+export const internalRootGroups = ["go/internal"];
+export const allRootGroups = [...packageGroups, ...internalRootGroups];
+export const workspaceGroups = [...allRootGroups, ...modules.slice(1)];
 
 // The same six CI shards cover distinct package groups. The root package glob
 // is narrowed to each group, avoiding redundant all-package builds and keeping
@@ -35,7 +38,7 @@ export const shards = {
   harness: ["go/agent-runtime-harness", "go/agent-runtime-harness-postgres"],
   adapters: ["go/agent-runtime-provider", "go/agent-runtime-mcp", "go/agent-runtime-otel",
     "go/agent-runtime-a2a", "go/agent-runtime-acp", "go/agent-runtime-redis",
-    "go/agent-runtime-http", "go/provider-transport"],
+    "go/agent-runtime-http", ...internalRootGroups, "go/provider-transport"],
 };
 
 export const raceShards = Object.fromEntries(Object.entries(shards).flatMap(([name, selected]) =>

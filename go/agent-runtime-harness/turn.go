@@ -61,6 +61,10 @@ type Snapshot struct {
 	Subtasks  []Subtask  `json:"subtasks,omitempty"`
 }
 
+// DesktopHostTurnKind selects Desktop's canonical public/native execution
+// namespace. It cannot supply an arbitrary Kernel identity.
+const DesktopHostTurnKind = "desktop_turn"
+
 // TurnID deterministically derives one Harness Turn identity within a Session.
 func TurnID(sessionID string, hostTurn HostRef) (string, error) {
 	sessionID = strings.TrimSpace(sessionID)
@@ -68,7 +72,11 @@ func TurnID(sessionID string, hostTurn HostRef) (string, error) {
 	if err != nil || sessionID == "" {
 		return "", ErrInvalidRequest
 	}
-	return stableID("ht", sessionID, normalized.Kind, normalized.ID), nil
+	prefix := "ht"
+	if normalized.Kind == DesktopHostTurnKind {
+		prefix = "hdt"
+	}
+	return stableID(prefix, sessionID, normalized.Kind, normalized.ID), nil
 }
 
 func turnStatusFromRuntime(status kernel.RunStatus) (TurnStatus, error) {

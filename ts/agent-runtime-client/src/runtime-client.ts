@@ -14,7 +14,7 @@ import type {
   RunFeedEventDTO,
 } from "./types.js";
 import { createAgentCapability } from "./capabilities/agent.js";
-import { pathPart } from "./capabilities/shared.js";
+import { operations, type RuntimeOperation } from "./operations.gen.js";
 
 export type RuntimeHeaders = HeadersInit | (() => HeadersInit | Promise<HeadersInit>);
 export type RuntimeClientOptions = { baseURL: string; fetch?: typeof globalThis.fetch; headers?: RuntimeHeaders };
@@ -34,8 +34,8 @@ export type HarnessTurnFeedOptions = FeedOptions & {
 };
 
 type FeedProtocol = {
-  feedPath: string;
-  snapshotPath: string;
+  feed: RuntimeOperation;
+  snapshot: RuntimeOperation;
   cursorExpiredCode: string;
   cursorHeadHeader: string;
   invalidResponseCode: string;
@@ -212,22 +212,22 @@ export class RuntimeClient {
 
   constructor(private readonly options: RuntimeClientOptions) {
     this.fetcher = options.fetch ?? globalThis.fetch.bind(globalThis);
-    const capabilityRequest = <T>(path: string, init: RequestInit = {}, request?: RequestOptions) =>
-      this.request<T>(path, init, request);
+    const capabilityRequest = <T>(op: RuntimeOperation, init: RequestInit = {}, request?: RequestOptions) =>
+      this.request<T>(op, init, request);
     this.agent = createAgentCapability(capabilityRequest);
     this.harness = {
       turns: {
         get: (turnID: string, request?: RequestOptions) =>
-          this.request<HarnessTurnSnapshotDTO>(`/harness/turns/${pathPart(turnID)}`, {}, request),
+          this.request<HarnessTurnSnapshotDTO>(operations.getHarnessTurn(turnID), {}, request),
         /** Lightweight committed state; use get() when Host output ACK matters. */
         state: (turnID: string, request?: RequestOptions) =>
-          this.request<HarnessTurnStateDTO>(`/harness/turns/${pathPart(turnID)}/state`, {}, request),
+          this.request<HarnessTurnStateDTO>(operations.getHarnessTurnState(turnID), {}, request),
         items: (turnID: string, options: HarnessTimelineOptions = {}) => {
           const parameters = new URLSearchParams();
           if (options.afterSeq !== undefined) parameters.set("afterSeq", String(options.afterSeq));
           if (options.limit !== undefined) parameters.set("limit", String(options.limit));
           const query = parameters.size > 0 ? `?${parameters.toString()}` : "";
-          return this.request<HarnessTimelinePageDTO>(`/harness/turns/${pathPart(turnID)}/items${query}`, {}, options);
+          return this.request<HarnessTimelinePageDTO>(operations.listHarnessTurnItems(turnID), {}, options, query);
         },
         feed: (turnID: string, request?: HarnessTurnFeedOptions) => this.streamHarnessTurnFeed(turnID, request),
         grantCallAllowance: (
@@ -236,8 +236,8 @@ export class RuntimeClient {
           increment: Partial<Omit<GrantHarnessCallAllowanceRequest, "expectedTurnRevision">>,
           request?: RequestOptions,
         ) => this.request<HarnessTurnSnapshotDTO>(
-          `/harness/turns/${pathPart(turnID)}/allowance`,
-          { method: "POST", body: JSON.stringify({ expectedTurnRevision, ...increment }) },
+          operations.grantHarnessCallAllowance(turnID),
+          { body: JSON.stringify({ expectedTurnRevision, ...increment }) },
           request,
         ),
         pause: (
@@ -246,8 +246,8 @@ export class RuntimeClient {
           options: Omit<PauseHarnessTurnRequest, "expectedTurnRevision"> = {},
           request?: RequestOptions,
         ) => this.request<HarnessTurnSnapshotDTO>(
-          `/harness/turns/${pathPart(turnID)}/pause`,
-          { method: "POST", body: JSON.stringify({ expectedTurnRevision, ...options }) },
+          operations.pauseHarnessTurn(turnID),
+          { body: JSON.stringify({ expectedTurnRevision, ...options }) },
           request,
         ),
         resume: (
@@ -256,8 +256,8 @@ export class RuntimeClient {
           options: Omit<ResumeHarnessTurnRequest, "expectedTurnRevision"> = {},
           request?: RequestOptions,
         ) => this.request<HarnessTurnSnapshotDTO>(
-          `/harness/turns/${pathPart(turnID)}/resume`,
-          { method: "POST", body: JSON.stringify({ expectedTurnRevision, ...options }) },
+          operations.resumeHarnessTurn(turnID),
+          { body: JSON.stringify({ expectedTurnRevision, ...options }) },
           request,
         ),
         resolveApproval: (
@@ -271,8 +271,8 @@ export class RuntimeClient {
             throw new Error("an exact approval checkpointID is required");
           }
           return this.request<HarnessTurnSnapshotDTO>(
-            `/harness/turns/${pathPart(turnID)}/approval`,
-            { method: "POST", body: JSON.stringify({ checkpointID, decision, comment }) },
+            operations.resolveHarnessApproval(turnID),
+            { body: JSON.stringify({ checkpointID, decision, comment }) },
             request,
           );
         },
@@ -282,41 +282,41 @@ export class RuntimeClient {
           response: unknown,
           request?: RequestOptions,
         ) => this.request<HarnessTurnSnapshotDTO>(
-          `/harness/turns/${pathPart(turnID)}/interactions/${pathPart(interactionID)}`,
-          { method: "POST", body: JSON.stringify({ response }) },
+          operations.resolveHarnessInteraction(turnID, interactionID),
+          { body: JSON.stringify({ response }) },
           request,
         ),
         createSubtask: (turnID: string, memberID: string, goal: string, request?: RequestOptions) =>
           this.request<HarnessTurnSnapshotDTO>(
-            `/harness/turns/${pathPart(turnID)}/subtasks`,
-            { method: "POST", body: JSON.stringify({ memberID, goal }) }, request,
+            operations.createHarnessSubtask(turnID),
+            { body: JSON.stringify({ memberID, goal }) }, request,
           ),
         cancelSubtask: (turnID: string, subtaskID: string, reason = "", request?: RequestOptions) =>
           this.request<HarnessTurnSnapshotDTO>(
-            `/harness/turns/${pathPart(turnID)}/subtasks/${pathPart(subtaskID)}/cancel`,
-            { method: "POST", body: JSON.stringify({ reason }) }, request,
+            operations.cancelHarnessSubtask(turnID, subtaskID),
+            { body: JSON.stringify({ reason }) }, request,
           ),
         resolveSubtaskApproval: (
           turnID: string, subtaskID: string, checkpointID: string,
           decision: HarnessApprovalDecision, comment = "", request?: RequestOptions,
         ) => this.request<HarnessTurnSnapshotDTO>(
-          `/harness/turns/${pathPart(turnID)}/subtasks/${pathPart(subtaskID)}/approval`,
-          { method: "POST", body: JSON.stringify({ checkpointID, decision, comment }) }, request,
+          operations.resolveHarnessSubtaskApproval(turnID, subtaskID),
+          { body: JSON.stringify({ checkpointID, decision, comment }) }, request,
         ),
       },
     };
     this.runs = {
       get: (runID: string, request?: RequestOptions) =>
-        this.request<RunSnapshotDTO>(`/runs/${pathPart(runID)}`, {}, request),
+        this.request<RunSnapshotDTO>(operations.getRun(runID), {}, request),
       events: (runID: string, options: RunEventsOptions = {}) => {
         const parameters = new URLSearchParams();
         if (options.afterSeq !== undefined) parameters.set("afterSeq", String(options.afterSeq));
         if (options.limit !== undefined) parameters.set("limit", String(options.limit));
         const query = parameters.size > 0 ? `?${parameters.toString()}` : "";
-        return this.request<RunEventPageDTO>(`/runs/${pathPart(runID)}/events${query}`, {}, options);
+        return this.request<RunEventPageDTO>(operations.listRunEvents(runID), {}, options, query);
       },
       cancel: (runID: string, payload: CancelRunRequest, request?: RequestOptions) =>
-        this.request<RunSnapshotDTO>(`/runs/${pathPart(runID)}/cancel`, { method: "POST", body: JSON.stringify(payload) }, request),
+        this.request<RunSnapshotDTO>(operations.cancelRun(runID), { body: JSON.stringify(payload) }, request),
       feed: (runID: string, request?: RunFeedOptions) => this.streamRunFeed(runID, request),
     };
   }
@@ -332,10 +332,10 @@ export class RuntimeClient {
     return `${this.options.baseURL.replace(/\/$/, "")}${path}`;
   }
 
-  private async request<T>(path: string, init: RequestInit = {}, request?: RequestOptions): Promise<T> {
+  private async request<T>(op: RuntimeOperation, init: RequestInit = {}, request?: RequestOptions, query = ""): Promise<T> {
     const headers = await this.headers();
     if (init.body) headers.set("Content-Type", "application/json");
-    const response = await this.fetcher(this.url(path), { ...init, headers, signal: request?.signal });
+    const response = await this.fetcher(this.url(op.path + query), { ...init, method: op.method, headers, signal: request?.signal });
     if (!response.ok) {
       throw await runtimeAPIError(response);
     }
@@ -347,10 +347,9 @@ export class RuntimeClient {
     turnID: string,
     request: HarnessTurnFeedOptions = {},
   ): AsyncGenerator<HarnessTurnFeedEventDTO> {
-    const path = "/harness/turns/" + pathPart(turnID);
     return interruptibleFeed((signal) => this.streamFeed<HarnessTurnFeedEventDTO, HarnessTurnSnapshotDTO>({
-      feedPath: path + "/feed",
-      snapshotPath: path,
+      feed: operations.streamHarnessTurnFeed(turnID),
+      snapshot: operations.getHarnessTurn(turnID),
       cursorExpiredCode: "harness.feed_cursor_expired",
       cursorHeadHeader: "x-harness-feed-head",
       invalidResponseCode: "harness.feed_invalid_response",
@@ -360,10 +359,9 @@ export class RuntimeClient {
   }
 
   private streamRunFeed(runID: string, request: RunFeedOptions = {}): AsyncGenerator<RunFeedEventDTO> {
-    const path = "/runs/" + pathPart(runID);
     return interruptibleFeed((signal) => this.streamFeed<RunFeedEventDTO, RunSnapshotDTO>({
-      feedPath: path + "/feed",
-      snapshotPath: path,
+      feed: operations.streamRunFeed(runID),
+      snapshot: operations.getRun(runID),
       cursorExpiredCode: "runfeed.cursor_expired",
       cursorHeadHeader: "x-run-feed-head",
       invalidResponseCode: "runfeed.invalid_response",
@@ -397,8 +395,8 @@ export class RuntimeClient {
           headers.set("Accept", "text/event-stream");
           if (controller.signal.aborted) return;
           response = await this.fetcher(
-            this.url(protocol.feedPath + "?afterSeq=" + afterSeq),
-            { headers, signal: controller.signal },
+            this.url(protocol.feed.path + "?afterSeq=" + afterSeq),
+            { method: protocol.feed.method, headers, signal: controller.signal },
           );
         } catch (error) {
           if (request.signal?.aborted) return;
@@ -419,7 +417,7 @@ export class RuntimeClient {
               const headSeq = Number.parseInt(response.headers.get(protocol.cursorHeadHeader) ?? "", 10);
               if (!request.onCursorExpired || !Number.isSafeInteger(headSeq) || headSeq <= afterSeq) throw apiError;
               const snapshot = await this.request<TSnapshot>(
-                protocol.snapshotPath, {}, { signal: request.signal },
+                protocol.snapshot, {}, { signal: request.signal },
               );
               await request.onCursorExpired(snapshot);
               afterSeq = headSeq;

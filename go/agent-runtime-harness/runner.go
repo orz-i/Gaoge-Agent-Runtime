@@ -116,18 +116,18 @@ func rootAgentStartRequest(
 }
 
 func (runner *Runner) startAgentPhysical(
-	ctx context.Context, invocation Invocation, request StartRequest, config ConfigSnapshot,
+	ctx context.Context, invocation Invocation, request StartRequest, config ConfigSnapshot, prepareOnly bool,
 ) (kernel.Snapshot, error) {
 	start := rootAgentStartRequest(config, invocation.ExecutionRefID, request.Actor, request.Thread,
 		firstNonEmpty(strings.TrimSpace(request.RequestID), invocation.TurnID), request.Goal,
 		request.InitialToolKeys, request.RequiredToolKeys)
 	start.CallAllowance = request.CallAllowance
-	return runner.startOriginalRoot(ctx, invocation, start)
+	return runner.startOrPrepareOriginalRoot(ctx, invocation, start, prepareOnly)
 }
 
 func (runner *Runner) resumeAgentStart(
 	ctx context.Context, turn Turn, invocation Invocation, request StartRequest,
-	config ConfigSnapshot,
+	config ConfigSnapshot, prepareOnly bool,
 ) (Snapshot, error) {
 	if snapshot, replayed, err := runner.replayAgentStart(ctx, turn, invocation); replayed || err != nil {
 		return snapshot, err
@@ -136,7 +136,7 @@ func (runner *Runner) resumeAgentStart(
 	if err != nil {
 		return Snapshot{}, err
 	}
-	runtimeSnapshot, startErr := runner.startAgentPhysical(runCtx, invocation, request, config)
+	runtimeSnapshot, startErr := runner.startAgentPhysical(runCtx, invocation, request, config, prepareOnly)
 	return runner.finishTopLevelStart(ctx, turn, invocation, runtimeSnapshot, startErr)
 }
 
@@ -328,22 +328,9 @@ func (runner *Runner) buildContext(
 	if err != nil {
 		return contextBuildResult{}, err
 	}
-	var openRequest runtimecontext.OpenRequest
-	var expectedHeadID string
-	if config.ContextBase != nil {
-		expectedHeadID = config.ContextBase.ExpectedHeadCheckpointID
-		openRequest, err = runner.boundContextOpenRequest(ctx, scopeID, staticFingerprint, config, normalized)
-	} else {
-		var active *runtimecontext.Checkpoint
-		active, expectedHeadID, err = runner.loadActiveContextHead(ctx, scopeID)
-		if err == nil {
-			if normalized.WorkingState != nil && !normalized.SourceDelta {
-				openRequest, err = runner.frozenWorkingStateOpenRequest(ctx, scopeID, staticFingerprint, config, normalized, active)
-			} else {
-				openRequest, err = runner.contextOpenRequest(ctx, scopeID, staticFingerprint, config, normalized, active)
-			}
-		}
-	}
+	// Admission selected the base before persisting the Turn. Never use the
+	// present-day head to reconstruct a seeded Turn missing that evidence.
+	openRequest, err := runner.boundContextOpenRequest(ctx, scopeID, staticFingerprint, config, normalized)
 	if err != nil {
 		return contextBuildResult{}, err
 	}
@@ -351,16 +338,10 @@ func (runner *Runner) buildContext(
 	if err != nil {
 		return contextBuildResult{}, err
 	}
-	// Legacy Accepted Turns have no frozen open plan. Their explicit delta
-	// base remains usable, but a full-path nil update cannot safely distinguish
-	// original carried state from state that only appeared after admission.
-	if config.ContextBase == nil && !normalized.SourceDelta && normalized.WorkingState == nil && checkpoint.Window.WorkingState != nil {
-		return contextBuildResult{}, ErrConflict
-	}
 	if checkpoint.ScopeID != strings.TrimSpace(scopeID) || !validContextCheckpoint(checkpoint) {
 		return contextBuildResult{}, ErrConflict
 	}
-	return contextBuildResult{checkpoint: checkpoint, expectedHeadID: expectedHeadID}, nil
+	return contextBuildResult{checkpoint: checkpoint, expectedHeadID: config.ContextBase.ExpectedHeadCheckpointID}, nil
 }
 
 func (runner *Runner) loadActiveContextHead(
@@ -521,6 +502,10 @@ type Dependencies struct {
 	// The Host's single named-Agent selection/authorization boundary. Every
 	// manual and model Tool request must pass it before child admission.
 	DelegationPolicy DelegationToolPolicy
+	// ExternalTerminalChild optionally verifies an already terminal Host
+	// protocol-owned child which has no Harness Invocation. It never grants
+	// cancellation or execution of an unknown/nonterminal child.
+	ExternalTerminalChild func(parent kernel.Run, child kernel.Snapshot) bool
 }
 
 // RunRelationSource is the complete indexed ownership capability required
@@ -536,21 +521,22 @@ type RunRelationSource interface {
 // Runner owns durable Harness Session/Turn/Agent Invocation/Item lifecycle.
 // Native Agent and delegated Agent attempts share one original Host authority.
 type Runner struct {
-	runtime          *kernel.Runtime
-	agent            *agent.Runner
-	store            Store
-	clock            Clock
-	turnFeed         *TurnFeed
-	context          *runtimecontext.Manager
-	catalog          tools.Catalog
-	handoffs         *handoff.Coordinator
-	relations        runrelation.Recorder
-	relationReader   RunRelationSource
-	interactions     InteractionResponseHandler
-	budgets          *BudgetAuthority
-	execution        ExecutionPolicy
-	delegationPolicy DelegationToolPolicy
-	steering         *steeringCursors
+	runtime               *kernel.Runtime
+	agent                 *agent.Runner
+	store                 Store
+	clock                 Clock
+	turnFeed              *TurnFeed
+	context               *runtimecontext.Manager
+	catalog               tools.Catalog
+	handoffs              *handoff.Coordinator
+	relations             runrelation.Recorder
+	relationReader        RunRelationSource
+	interactions          InteractionResponseHandler
+	budgets               *BudgetAuthority
+	execution             ExecutionPolicy
+	externalTerminalChild func(kernel.Run, kernel.Snapshot) bool
+	delegationPolicy      DelegationToolPolicy
+	steering              *steeringCursors
 }
 
 // StartRequest starts or idempotently reloads one Harness Turn.
@@ -605,9 +591,10 @@ func NewRunner(dependencies Dependencies) (*Runner, error) {
 		context:  dependencies.Context, catalog: dependencies.Catalog,
 		handoffs: dependencies.Handoffs, relations: dependencies.Relations,
 		interactions: dependencies.Interactions, budgets: dependencies.Budget,
-		execution:        execution,
-		delegationPolicy: dependencies.DelegationPolicy,
-		steering:         &steeringCursors{heads: make(map[string]int64)},
+		execution:             execution,
+		delegationPolicy:      dependencies.DelegationPolicy,
+		externalTerminalChild: dependencies.ExternalTerminalChild,
+		steering:              &steeringCursors{heads: make(map[string]int64)},
 	}
 	runner.relationReader = dependencies.Relations
 	return runner, nil
@@ -617,6 +604,18 @@ func NewRunner(dependencies Dependencies) (*Runner, error) {
 // top-level Invocation after Session/Turn/Config creation. Host code chooses
 // this entry point; Harness never classifies a user intent or routes implicitly.
 func (runner *Runner) StartAgentTurn(ctx context.Context, request StartRequest) (Snapshot, error) {
+	return runner.admitAgentTurn(ctx, request, false)
+}
+
+// PrepareAgentTurn persists the original Session, Turn, Invocation, Context
+// and native Run using the same admission as StartAgentTurn. It does not call
+// a model, dispatch a tool, or start a worker. ResumeTurnAtRevision drives the
+// exact prepared Run after the host returns its durable admission receipt.
+func (runner *Runner) PrepareAgentTurn(ctx context.Context, request StartRequest) (Snapshot, error) {
+	return runner.admitAgentTurn(ctx, request, true)
+}
+
+func (runner *Runner) admitAgentTurn(ctx context.Context, request StartRequest, prepareOnly bool) (Snapshot, error) {
 	envelope, err := runner.prepareTopLevelStartEnvelope(ctx, request, rootAdmission{})
 	if err != nil {
 		return Snapshot{}, err
@@ -644,7 +643,7 @@ func (runner *Runner) StartAgentTurn(ctx context.Context, request StartRequest) 
 		if err := runner.repairStartItems(ctx, createdTurn, invocation); err != nil {
 			return Snapshot{}, err
 		}
-		return runner.resumeAgentStart(ctx, createdTurn, invocation, request, config)
+		return runner.resumeAgentStart(ctx, createdTurn, invocation, request, config, prepareOnly)
 	}
 	if err = runner.recordHostMessageItems(ctx, createdTurn, request.InputMessage, request.OutputMessage); err != nil {
 		return Snapshot{}, err
@@ -667,7 +666,7 @@ func (runner *Runner) StartAgentTurn(ctx context.Context, request StartRequest) 
 		}
 		runCtx = withContextWindowBinding(runCtx, createdTurn.ID, ContextWindowOwner)
 	}
-	runtimeSnapshot, startErr := runner.startAgentPhysical(runCtx, invocation, request, config)
+	runtimeSnapshot, startErr := runner.startAgentPhysical(runCtx, invocation, request, config, prepareOnly)
 	return runner.finishTopLevelStart(ctx, createdTurn, invocation, runtimeSnapshot, startErr)
 }
 

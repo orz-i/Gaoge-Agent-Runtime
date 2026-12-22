@@ -575,6 +575,10 @@ func parseOpenAIGenerateOutput(endpoint string, adapter string, body []byte, all
 	if normalizeEndpoint(endpoint) == EndpointChatCompletions && allowTextEncodedToolCalls && maybeDSMLToolCallsPrefix(result.Text) {
 		return nil, errDeepSeekDSMLToolCallsIncomplete
 	}
+	// A complete non-stream response has no earlier deltas to fall back on.
+	if normalizeEndpoint(endpoint) == EndpointResponses && parsed["status"] == "completed" && emptyResponsesResult(result) {
+		return nil, errInvalidResponsesEnvelope
+	}
 	result.RawJSON = string(body)
 	return result, nil
 }

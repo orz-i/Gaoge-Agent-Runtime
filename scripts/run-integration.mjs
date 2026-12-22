@@ -7,7 +7,7 @@ const args = process.argv.slice(2);
 const externalServices = args.includes("--external-services");
 const suite = args.find((arg) => arg.startsWith("--suite="))?.slice("--suite=".length);
 const suites = {
-  kernel: ["go/agent-runtime-postgres", "^TestRealPostgres", false],
+  kernel: ["go/agent-runtime-postgres", "^(TestRealPostgres|TestPostgresFrozenIdentityPagesAndUnknown$)", false],
   harness: ["go/agent-runtime-harness-postgres", "^TestRealPostgres", false],
   redis: ["go/agent-runtime-redis", "^TestRealRedis", false],
   continuation: ["integration/continuation-e2e", "^(TestRealPostgres|TestPR151)", true],
@@ -15,6 +15,11 @@ const suites = {
 if (new Set(args).size !== args.length || args.filter((arg) => arg.startsWith("--suite=")).length > 1 ||
     args.some((arg) => arg !== "--external-services" && !arg.startsWith("--suite=")) ||
     (suite !== undefined && !Object.hasOwn(suites, suite))) throw new Error("unknown integration suite or argument");
+const requiredKernelPasses = [
+  "TestPostgresFrozenIdentityPagesAndUnknown",
+  "TestRealPostgresPositiveIdentityShape",
+  "TestRealPostgresEraseScopeAcrossParameterBudget",
+];
 const compose = ["compose", "-p", "gaoge-agent-runtime-beta", "-f", "docker-compose.test.yml"];
 
 if (externalServices) {
@@ -42,6 +47,22 @@ function requireEnvironment() {
 function runSuites(env) {
   for (const [directory, pattern, detached] of (suite === undefined ? Object.values(suites) : [suites[suite]])) {
     const packages = detached ? "./..." : `./${directory}/...`;
+    if (directory === "go/agent-runtime-postgres") {
+      const result = spawnSync("go", ["test", "-race", packages, "-run", pattern, "-count=1", "-json"], {
+        cwd: root, env, encoding: "utf8", stdio: ["ignore", "pipe", "inherit"], maxBuffer: 100 * 1024 * 1024,
+      });
+      const missing = new Set(requiredKernelPasses);
+      for (const line of (result.stdout || "").split("\n").filter(Boolean)) {
+        const event = JSON.parse(line);
+        if (event.Output) process.stdout.write(event.Output);
+        if (event.Package === "github.com/orz-i/Gaoge-Agent-Runtime/" + directory && event.Action === "pass")
+          missing.delete(event.Test);
+      }
+      if (result.error || result.status !== 0 || missing.size) {
+        throw new Error("kernel integration: exit=" + (result.error?.message ?? result.status) + "; required passes missing: " + [...missing].join(", "));
+      }
+      continue;
+    }
     run("go", ["test", "-race", packages, "-run", pattern, "-count=1", "-v"],
       detached ? path.join(root, directory) : root, false, detached ? { ...env, GOWORK: "off" } : env);
   }

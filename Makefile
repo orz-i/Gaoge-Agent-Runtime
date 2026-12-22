@@ -1,12 +1,13 @@
-.PHONY: provider-transport-check bootstrap metadata agent-baseline agent-quality agent-quality-pilot agent-quality-distractor-pilot agent-quality-probe agent-quality-calibrate agent-baseline-test agent-quality-anchor-check benchmark-agent-policy fmt-check tidy-check go-test go-race go-vet go-lint go-coverage go-vuln ts-lint ts-typecheck ts-test ts-coverage ts-build unit coverage security eval eval-smoke benchmark benchmark-baseline benchmark-smoke benchmark-compare benchmark-integration benchmark-integration-smoke benchmark-integration-baseline benchmark-integration-compare benchmark-integration-test otel-e2e-smoke integration-compile integration integration-test integration-otel integration-otel-test a2a-product-check a2a-tck release-check check-static check-execution check-execution-no-race ci-static ci-execution-no-race ci-consumers ci-race ci-coverage check check-no-race beta
+.PHONY: provider-transport-check bootstrap metadata agent-baseline agent-quality agent-quality-pilot agent-quality-distractor-pilot agent-quality-probe agent-quality-calibrate agent-baseline-test agent-quality-anchor-check benchmark-agent-policy fmt-check tidy-check go-test go-race go-vet go-lint go-coverage go-vuln ts-lint ts-typecheck ts-test ts-coverage ts-build unit coverage security eval eval-smoke benchmark benchmark-baseline benchmark-smoke benchmark-compare benchmark-integration benchmark-integration-smoke benchmark-integration-baseline benchmark-integration-compare benchmark-integration-test otel-e2e-smoke integration-compile integration integration-test integration-otel integration-otel-test a2a-product-check a2a-docs-check a2a-tck release-check check-static check-execution check-execution-no-race ci-static ci-execution-no-race ci-consumers ci-race ci-coverage check check-no-race beta
 
 bootstrap:
 	pnpm install --frozen-lockfile
 
 metadata:
 	node --test scripts/beta-release-policy.test.mjs scripts/check-pr-body-format.test.mjs scripts/release-command.test.mjs scripts/published-go-command.test.mjs scripts/sqlite-release-policy.test.mjs scripts/go-coverage-summary.test.mjs scripts/provider-transport-policy.test.mjs
-	node --test scripts/activate-pr-description-check.test.mjs scripts/check-ci-results.test.mjs scripts/setup-sqlite.test.mjs scripts/ci-timings.test.mjs scripts/go-test-timings.test.mjs scripts/go-task-agent-shards.test.mjs scripts/go-workspace-shards.test.mjs scripts/ci-impact.test.mjs scripts/ci-fast.test.mjs
+	node --test scripts/check-responses-corpus.test.mjs scripts/activate-pr-description-check.test.mjs scripts/check-ci-results.test.mjs scripts/setup-sqlite.test.mjs scripts/a2a-gate-separation.test.mjs scripts/ci-timings.test.mjs scripts/go-test-timings.test.mjs scripts/go-task-agent-shards.test.mjs scripts/go-workspace-shards.test.mjs scripts/ci-impact.test.mjs scripts/ci-fast.test.mjs
 	node scripts/check-beta.mjs
+	node scripts/check-responses-corpus.mjs
 
 agent-baseline:
 	python3 scripts/run-agent-baseline.py
@@ -173,6 +174,9 @@ integration-otel-test:
 a2a-product-check:
 	node scripts/check-a2a-product.mjs
 
+a2a-docs-check:
+	node scripts/check-a2a-docs.mjs
+
 a2a-tck:
 	node scripts/run-a2a-tck.mjs
 
@@ -183,7 +187,7 @@ release-check:
 	node scripts/check-release.mjs
 
 # CI runs the race shards on isolated runners.
-CHECK_STATIC_TARGETS := metadata agent-baseline-test fmt-check tidy-check ts-lint ts-typecheck integration-compile go-vet go-lint
+CHECK_STATIC_TARGETS := metadata a2a-docs-check agent-baseline-test fmt-check tidy-check ts-lint ts-typecheck integration-compile go-vet go-lint
 CHECK_EXECUTION_TARGETS := provider-transport-check go-test go-race ts-test ts-build eval-smoke benchmark-smoke otel-e2e-smoke a2a-product-check release-check
 CHECK_TARGETS := $(CHECK_STATIC_TARGETS) $(CHECK_EXECUTION_TARGETS)
 

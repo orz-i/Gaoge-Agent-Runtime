@@ -35,7 +35,7 @@ test("documentation/TypeScript/Transport suggestions never change actual full ex
     assert.equal(result.recommendation, recommendation);
     assert.equal(result.mode, "shadow");
     assert.equal(result.execution, "full");
-    assert.equal(result.coveragePolicy, "complete-15-package-group-union-required");
+    assert.equal(result.coveragePolicy, "complete-16-package-group-union-required");
     assert.ok(!Object.hasOwn(result, "skip") && !Object.hasOwn(result, "runJobs"));
     assert.ok(result.checks.includes("security") && result.checks.includes("codeql"));
   }
@@ -43,7 +43,12 @@ test("documentation/TypeScript/Transport suggestions never change actual full ex
 });
 
 test("the longest package group wins and reverse dependencies include nested examples and detached E2E", () => {
-  assert.equal(Object.keys(graph).length, 17);
+  assert.equal(Object.keys(graph).length, 18);
+  const prep = plan(["go/internal/requestprep/prepare.go"]);
+  assert.deepEqual(prep.directGoModules, ["go/internal"]);
+  for (const consumer of ["go/agent-runtime-a2a", "go/agent-runtime-mcp"]) {
+    assert.ok(prep.affectedGoModules.includes(consumer), consumer);
+  }
   assert.deepEqual(graph["go/agent-runtime-harness"], ["go/agent-runtime"]);
   assert.deepEqual(graph["go/provider-transport"], []);
   const nested = plan(["go/agent-runtime-harness/examples/task-agent/main.go"]);

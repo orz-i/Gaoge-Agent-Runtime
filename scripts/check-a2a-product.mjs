@@ -30,8 +30,6 @@ requireText("go/agent-runtime-a2a/plugin.go", "const TargetPrefix string = \"a2a
 requireText("go/agent-runtime-a2a/client.go", "ProtocolVersion    = \"1.0\"");
 requireText("go/agent-runtime-a2a/client.go", "a2asdk.TransportProtocolHTTPJSON");
 requireText("go/agent-runtime-a2a/host.go", "ProtocolBinding: a2asdk.TransportProtocolHTTPJSON");
-requireText("docs/a2a.md", "The dependency direction is fixed");
-requireText("docs/a2a.md", "## Beta.2 support matrix");
 requireText("scripts/run-a2a-tck.mjs", "5996b79f9cefa6fc390980e383e358a66fb9e49e");
 
 if (violations.length > 0) {

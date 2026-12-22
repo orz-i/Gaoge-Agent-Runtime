@@ -3,6 +3,8 @@ package acp
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"sync"
 	"testing"
 	"time"
@@ -18,7 +20,7 @@ func TestACPStdioHostCallbacksCannotBlockCancelOrTeardown(t *testing.T) {
 	binary := buildACPTestPeer(t, "./testdata/sdkagent")
 	t.Run("blocked-stream", func(t *testing.T) {
 		cwd := t.TempDir()
-		client, err := NewStdioClient(StdioConfig{Cwd: cwd, Command: stdio.Command{Executable: binary}})
+		client, err := NewStdioClient(StdioConfig{Cwd: cwd, Command: callbackPeerCommand(t, binary)})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -113,7 +115,7 @@ func TestACPStdioHostCallbacksCannotBlockCancelOrTeardown(t *testing.T) {
 		release := func() { releaseOnce.Do(func() { close(releasePermission) }) }
 		defer release()
 		client, err := NewStdioClient(StdioConfig{
-			Cwd: cwd, Command: stdio.Command{Executable: binary},
+			Cwd: cwd, Command: callbackPeerCommand(t, binary),
 			Permission: func(_ context.Context, _ string, _ wire.RequestPermissionRequest) (wire.PermissionOptionId, bool) {
 				select {
 				case entered <- struct{}{}:
@@ -185,4 +187,23 @@ func TestACPStdioHostCallbacksCannotBlockCancelOrTeardown(t *testing.T) {
 			t.Fatal("Prompt did not return after revoked permission and process teardown")
 		}
 	})
+}
+
+// Keep the physical test peer's own error when a pipe closes: an EOF at the
+// client alone cannot distinguish a protocol rejection from a process exit.
+func callbackPeerCommand(t *testing.T, binary string) stdio.Command {
+	t.Helper()
+	f, err := os.Create(filepath.Join(t.TempDir(), "peer-stderr"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = f.Close()
+		if t.Failed() {
+			if b, e := os.ReadFile(f.Name()); e == nil {
+				t.Logf("test peer stderr: %s", b)
+			}
+		}
+	})
+	return stdio.Command{Executable: binary, Stderr: f}
 }

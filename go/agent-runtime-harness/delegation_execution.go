@@ -245,6 +245,11 @@ func (r *Runner) nativeChildSelection(ctx context.Context, turn Turn, owner Invo
 
 func (r *Runner) nativeChildCreationSelection(ctx context.Context, turn Turn, d handoff.Delegation, parentRunID string, input json.RawMessage, status kernel.RunStatus, reason string) (kernel.RunCreationDecision, error) {
 	q := kernel.RunCreationDecision{RunID: d.ChildRunID, LogicalParentRunID: parentRunID, OriginFingerprint: agent.FrozenOriginFingerprint(input), Status: status, Reason: strings.TrimSpace(reason)}
+	var err error
+	q.Owner, err = r.frozenCreationOwner(ctx, turn)
+	if err != nil {
+		return q, err
+	}
 	config, err := loadSealedConfig(ctx, r.store, turn.ConfigSnapshotID)
 	if err != nil {
 		return q, err

@@ -1,26 +1,75 @@
 package transport
 
 import (
+	"encoding/json"
 	"errors"
 	"strings"
 )
 
-var errInvalidResponsesPhase = errors.New("invalid or ambiguous Responses message phase")
+var (
+	errInvalidResponsesPhase     = errors.New("invalid or ambiguous Responses message phase")
+	errInvalidResponsesEnvelope  = errors.New("invalid Responses completion envelope")
+	errIncompleteResponsesOutput = errors.New("incomplete Responses output")
+)
+
+// Compatible endpoints may omit a status; an explicit terminal receipt
+// cannot authorize delivery when it also declares failure or truncation.
+func validateResponsesCompletion(envelope map[string]any) error {
+	if status, present := envelope["status"]; present && status != "completed" {
+		if status == "incomplete" {
+			return errIncompleteResponsesOutput
+		}
+		return errInvalidResponsesEnvelope
+	}
+	if envelope["error"] != nil || envelope["incomplete_details"] != nil {
+		return errInvalidResponsesEnvelope
+	}
+	return nil
+}
+
+// The standard Responses function_call has three required physical fields.
+// Run this only on final OpenAI output items, never on incremental tool deltas
+// or vendor-specific custom tools. In particular, an omitted arguments string
+// is not evidence of a valid no-argument call; the latter has an explicit "{}".
+func validateNativeResponsesCalls(items []any) error {
+	for _, raw := range items {
+		item := asMap(raw)
+		if item["type"] != "function_call" {
+			continue
+		}
+		callID, _ := item["call_id"].(string)
+		name, _ := item["name"].(string)
+		arguments, _ := item["arguments"].(string)
+		if callID == "" || strings.TrimSpace(callID) != callID || name == "" || strings.TrimSpace(name) != name ||
+			!strings.HasPrefix(strings.TrimSpace(arguments), "{") || !json.Valid([]byte(arguments)) {
+			return errInvalidResponsesEnvelope
+		}
+	}
+	return nil
+}
+
+func emptyResponsesResult(out *GenerateOutput) bool {
+	return out.Text == "" && len(out.ToolCalls) == 0 && len(out.ServerToolCalls) == 0 && len(out.GeneratedImages) == 0
+}
 
 // Missing/null phases retain the existing compatible-endpoint projection.
 // Once phase is explicit, commentary is intermediate and cannot certify a final.
 func projectResponsesPhase(items []any) (string, bool, bool, error) {
 	var commentary strings.Builder
 	var final string
-	var phased, legacy, hasFinal, hasCall, refused bool
+	var phased, legacy, legacyText, hasFinal, hasCall, hasHostedCall, refused bool
 	for _, raw := range items {
 		item := asMap(raw)
 		kind := getString(item["type"])
 		if isResponsesClientToolCallType(kind) {
+			if status, present := item["status"]; present && status != "completed" {
+				return "", false, false, errInvalidResponsesPhase
+			}
 			hasCall = true
 			continue
 		}
 		if kind != "message" {
+			hasHostedCall = hasHostedCall || isResponsesServerToolCallItem(item)
 			continue
 		}
 		phase, explicit, err := responsesMessagePhase(item)
@@ -32,11 +81,8 @@ func projectResponsesPhase(items []any) (string, bool, bool, error) {
 				refused = true
 			}
 		}
-		if !explicit {
-			legacy = true
-			continue
-		}
-		phased = true
+		// Missing phase changes projection, not who may author a completed
+		// response. Missing role/status remain allowed on compatible endpoints.
 		if role, present := item["role"]; present && role != "assistant" {
 			return "", false, false, errInvalidResponsesPhase
 		}
@@ -45,8 +91,14 @@ func projectResponsesPhase(items []any) (string, bool, bool, error) {
 		}
 		text, err := responsesPhaseMessageText(item)
 		if err != nil {
-			return "", true, refused, err
+			return "", explicit, refused, err
 		}
+		if !explicit {
+			legacy = true
+			legacyText = legacyText || text != ""
+			continue
+		}
+		phased = true
 		switch phase {
 		case "commentary":
 			if hasFinal {
@@ -62,7 +114,9 @@ func projectResponsesPhase(items []any) (string, bool, bool, error) {
 		}
 	}
 	if !phased {
-		if refused && hasCall {
+		// A physical empty message cannot be replaced by a top-level text
+		// shortcut. An empty tool step, however, is not an empty answer.
+		if refused && hasCall || legacy && !legacyText && !hasCall && !hasHostedCall {
 			return "", false, refused, errInvalidResponsesPhase
 		}
 		return "", false, refused, nil

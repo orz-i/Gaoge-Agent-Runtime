@@ -60,6 +60,9 @@ func AgentExecutionRefID(invocationID string) string {
 	if invocationID == "" {
 		return ""
 	}
+	if strings.HasPrefix(invocationID, "hdiv_") {
+		return stableIDLength("exec", 32, invocationID)
+	}
 	return stableID("hr", invocationID)
 }
 
@@ -70,6 +73,9 @@ func invocationExecutionRefID(invocationID string, attempt int) string {
 	}
 	if attempt == 1 {
 		return AgentExecutionRefID(invocationID)
+	}
+	if strings.HasPrefix(invocationID, "hdiv_") {
+		return stableIDLength("exec", 32, invocationID, attemptString(attempt))
 	}
 	return stableID("hr", invocationID, attemptString(attempt))
 }
@@ -107,7 +113,11 @@ func AgentInvocationID(turnID, parentItemID, requestID string) (string, error) {
 	if turnID == "" || requestID == "" {
 		return "", ErrInvalidRequest
 	}
-	return stableID("hiv", turnID, parentItemID, agentInvocationDomain, requestID), nil
+	prefix := "hiv"
+	if parentItemID == "" && strings.HasPrefix(turnID, "hdt_") {
+		prefix = "hdiv"
+	}
+	return stableID(prefix, turnID, parentItemID, agentInvocationDomain, requestID), nil
 }
 
 type agentInvocationInput struct {
