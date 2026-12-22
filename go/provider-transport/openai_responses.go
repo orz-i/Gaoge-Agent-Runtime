@@ -585,6 +585,7 @@ var responsesStreamEventHandlers = map[string]func(responsesStreamEventContext) 
 	"response.reasoning_text.delta":          handleResponsesReasoningDeltaStreamEvent,
 	"response.thinking.delta":                handleResponsesReasoningDeltaStreamEvent,
 	"response.completed":                     handleResponsesCompletedStreamEvent,
+	"response.incomplete":                    func(responsesStreamEventContext) error { return errIncompleteResponsesOutput },
 	"response.failed":                        handleResponsesErrorStreamEvent,
 	"response.error":                         handleResponsesErrorStreamEvent,
 }
@@ -815,9 +816,14 @@ func applyResponsesCompletedEvent(
 	result *GenerateOutput,
 	onEvent func(GenerateStreamEvent) error,
 ) error {
-	output, err := buildGenerateOutputFromParsedForAdapter(EndpointResponses, adapter, asMap(parsed["response"]), false)
+	envelope := asMap(parsed["response"])
+	output, err := buildGenerateOutputFromParsedForAdapter(EndpointResponses, adapter, envelope, false)
 	if err != nil {
 		return err
+	}
+	// Sparse final SSE receipts may legitimately confirm earlier deltas or tools.
+	if envelope["status"] == "completed" && emptyResponsesResult(output) && emptyResponsesResult(result) {
+		return errInvalidResponsesEnvelope
 	}
 	visibleText := output.Text
 	if visibleText == "" && !output.responsesPhased {
@@ -1003,6 +1009,9 @@ func parseResponsesStreamErrorEvent(parsed map[string]interface{}, rawBody strin
 }
 
 func parseResponsesOutput(adapter string, parsed map[string]interface{}, result *GenerateOutput) error {
+	if err := validateResponsesCompletion(parsed); err != nil {
+		return err
+	}
 	phaseItems := append([]any(nil), asSlice(parsed[valueOutputAD4FEFDA])...)
 	phaseItems = append(phaseItems, asSlice(parsed["tool_calls"])...)
 	phaseText, phased, refused, err := projectResponsesPhase(phaseItems)

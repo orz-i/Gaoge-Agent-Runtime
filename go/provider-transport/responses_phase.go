@@ -5,14 +5,37 @@ import (
 	"strings"
 )
 
-var errInvalidResponsesPhase = errors.New("invalid or ambiguous Responses message phase")
+var (
+	errInvalidResponsesPhase     = errors.New("invalid or ambiguous Responses message phase")
+	errInvalidResponsesEnvelope  = errors.New("invalid Responses completion envelope")
+	errIncompleteResponsesOutput = errors.New("incomplete Responses output")
+)
+
+// Compatible endpoints may omit a status; an explicit terminal receipt
+// cannot authorize delivery when it also declares failure or truncation.
+func validateResponsesCompletion(envelope map[string]any) error {
+	if status, present := envelope["status"]; present && status != "completed" {
+		if status == "incomplete" {
+			return errIncompleteResponsesOutput
+		}
+		return errInvalidResponsesEnvelope
+	}
+	if envelope["error"] != nil || envelope["incomplete_details"] != nil {
+		return errInvalidResponsesEnvelope
+	}
+	return nil
+}
+
+func emptyResponsesResult(out *GenerateOutput) bool {
+	return out.Text == "" && len(out.ToolCalls) == 0 && len(out.ServerToolCalls) == 0 && len(out.GeneratedImages) == 0
+}
 
 // Missing/null phases retain the existing compatible-endpoint projection.
 // Once phase is explicit, commentary is intermediate and cannot certify a final.
 func projectResponsesPhase(items []any) (string, bool, bool, error) {
 	var commentary strings.Builder
 	var final string
-	var phased, legacy, hasFinal, hasCall, refused bool
+	var phased, legacy, legacyText, hasFinal, hasCall, hasHostedCall, refused bool
 	for _, raw := range items {
 		item := asMap(raw)
 		kind := getString(item["type"])
@@ -24,6 +47,7 @@ func projectResponsesPhase(items []any) (string, bool, bool, error) {
 			continue
 		}
 		if kind != "message" {
+			hasHostedCall = hasHostedCall || isResponsesServerToolCallItem(item)
 			continue
 		}
 		phase, explicit, err := responsesMessagePhase(item)
@@ -49,6 +73,7 @@ func projectResponsesPhase(items []any) (string, bool, bool, error) {
 		}
 		if !explicit {
 			legacy = true
+			legacyText = legacyText || text != ""
 			continue
 		}
 		phased = true
@@ -67,7 +92,9 @@ func projectResponsesPhase(items []any) (string, bool, bool, error) {
 		}
 	}
 	if !phased {
-		if refused && hasCall {
+		// A physical empty message cannot be replaced by a top-level text
+		// shortcut. An empty tool step, however, is not an empty answer.
+		if refused && hasCall || legacy && !legacyText && !hasCall && !hasHostedCall {
 			return "", false, refused, errInvalidResponsesPhase
 		}
 		return "", false, refused, nil

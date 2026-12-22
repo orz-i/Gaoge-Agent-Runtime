@@ -349,5 +349,335 @@
     "errorCategory": "none",
     "stopReason": "refusal",
     "tools": []
+  },
+  {
+    "name": "legacy-completed-empty-text",
+    "output": [
+      {
+        "type": "message",
+        "content": [
+          {
+            "type": "output_text",
+            "text": ""
+          }
+        ],
+        "role": "assistant",
+        "status": "completed"
+      }
+    ],
+    "reject": true,
+    "errorCategory": "invalid_output",
+    "stopReason": "not_deliverable",
+    "tools": []
+  },
+  {
+    "name": "legacy-null-phase-empty-content",
+    "output": [
+      {
+        "type": "message",
+        "phase": null,
+        "content": []
+      }
+    ],
+    "reject": true,
+    "errorCategory": "invalid_output",
+    "stopReason": "not_deliverable",
+    "tools": []
+  },
+  {
+    "name": "empty-final-output-list",
+    "output": [],
+    "reject": true,
+    "errorCategory": "invalid_output",
+    "stopReason": "not_deliverable",
+    "tools": []
+  },
+  {
+    "name": "legacy-empty-text-with-aggregate",
+    "output": [
+      {
+        "type": "message",
+        "content": [
+          {
+            "type": "output_text",
+            "text": ""
+          }
+        ]
+      }
+    ],
+    "envelope": {
+      "output_text": "summary"
+    },
+    "reject": true,
+    "errorCategory": "invalid_output",
+    "stopReason": "not_deliverable",
+    "tools": []
+  },
+  {
+    "name": "explicit-empty-final",
+    "output": [
+      {
+        "type": "message",
+        "content": [
+          {
+            "type": "output_text",
+            "text": ""
+          }
+        ],
+        "phase": "final_answer"
+      }
+    ],
+    "reject": true,
+    "errorCategory": "invalid_output",
+    "stopReason": "not_deliverable",
+    "tools": []
+  },
+  {
+    "name": "legacy-empty-and-valid-sibling",
+    "output": [
+      {
+        "type": "message",
+        "content": [
+          {
+            "type": "output_text",
+            "text": ""
+          }
+        ]
+      },
+      {
+        "type": "message",
+        "content": [
+          {
+            "type": "output_text",
+            "text": "ok"
+          }
+        ]
+      }
+    ],
+    "text": "ok",
+    "errorCategory": "none",
+    "stopReason": "end_turn",
+    "tools": []
+  },
+  {
+    "name": "legacy-empty-with-completed-tool",
+    "output": [
+      {
+        "type": "message",
+        "content": [
+          {
+            "type": "output_text",
+            "text": ""
+          }
+        ]
+      },
+      {
+        "type": "function_call",
+        "call_id": "test-1",
+        "name": "example",
+        "arguments": "{}",
+        "status": "completed"
+      }
+    ],
+    "text": "",
+    "calls": 1,
+    "errorCategory": "none",
+    "stopReason": "tool_calls",
+    "tools": [
+      {
+        "id": "test-1",
+        "name": "example",
+        "arguments": "{}"
+      }
+    ]
+  },
+  {
+    "name": "empty-commentary-with-completed-tool",
+    "output": [
+      {
+        "type": "message",
+        "content": [
+          {
+            "type": "output_text",
+            "text": ""
+          }
+        ],
+        "phase": "commentary"
+      },
+      {
+        "type": "function_call",
+        "call_id": "test-1",
+        "name": "example",
+        "arguments": "{}",
+        "status": "completed"
+      }
+    ],
+    "text": "",
+    "calls": 1,
+    "errorCategory": "none",
+    "stopReason": "tool_calls",
+    "tools": [
+      {
+        "id": "test-1",
+        "name": "example",
+        "arguments": "{}"
+      }
+    ]
+  },
+  {
+    "name": "completed-tool-only",
+    "output": [
+      {
+        "type": "function_call",
+        "call_id": "test-1",
+        "name": "example",
+        "arguments": "{}",
+        "status": "completed"
+      }
+    ],
+    "text": "",
+    "calls": 1,
+    "errorCategory": "none",
+    "stopReason": "tool_calls",
+    "tools": [
+      {
+        "id": "test-1",
+        "name": "example",
+        "arguments": "{}"
+      }
+    ]
+  },
+  {
+    "name": "incomplete-envelope-with-text",
+    "output": [
+      {
+        "type": "message",
+        "content": [
+          {
+            "type": "output_text",
+            "text": "partial"
+          }
+        ]
+      }
+    ],
+    "envelope": {
+      "status": "incomplete",
+      "incomplete_details": {
+        "reason": "max_output_tokens"
+      }
+    },
+    "reject": true,
+    "errorCategory": "incomplete_output",
+    "stopReason": "not_deliverable",
+    "tools": []
+  },
+  {
+    "name": "in-progress-envelope-with-tool",
+    "output": [
+      {
+        "type": "function_call",
+        "call_id": "test-1",
+        "name": "example",
+        "arguments": "{}",
+        "status": "completed"
+      }
+    ],
+    "envelope": {
+      "status": "in_progress"
+    },
+    "reject": true,
+    "errorCategory": "invalid_output",
+    "stopReason": "not_deliverable",
+    "tools": []
+  },
+  {
+    "name": "failed-envelope-with-text",
+    "output": [
+      {
+        "type": "message",
+        "content": [
+          {
+            "type": "output_text",
+            "text": "partial"
+          }
+        ]
+      }
+    ],
+    "envelope": {
+      "status": "failed",
+      "error": {
+        "message": "failed"
+      }
+    },
+    "reject": true,
+    "errorCategory": "invalid_output",
+    "stopReason": "not_deliverable",
+    "tools": []
+  },
+  {
+    "name": "completed-envelope-with-error",
+    "output": [
+      {
+        "type": "function_call",
+        "call_id": "test-1",
+        "name": "example",
+        "arguments": "{}",
+        "status": "completed"
+      }
+    ],
+    "envelope": {
+      "error": {
+        "message": "failed"
+      }
+    },
+    "reject": true,
+    "errorCategory": "invalid_output",
+    "stopReason": "not_deliverable",
+    "tools": []
+  },
+  {
+    "name": "completed-envelope-with-incomplete-details",
+    "output": [
+      {
+        "type": "message",
+        "content": [
+          {
+            "type": "output_text",
+            "text": "partial"
+          }
+        ]
+      }
+    ],
+    "envelope": {
+      "incomplete_details": {
+        "reason": "max_output_tokens"
+      }
+    },
+    "reject": true,
+    "errorCategory": "invalid_output",
+    "stopReason": "not_deliverable",
+    "tools": []
+  },
+  {
+    "name": "completed-envelope-with-null-details",
+    "output": [
+      {
+        "type": "message",
+        "content": [
+          {
+            "type": "output_text",
+            "text": "ok"
+          }
+        ]
+      }
+    ],
+    "envelope": {
+      "error": null,
+      "incomplete_details": null
+    },
+    "text": "ok",
+    "errorCategory": "none",
+    "stopReason": "end_turn",
+    "tools": []
   }
 ]

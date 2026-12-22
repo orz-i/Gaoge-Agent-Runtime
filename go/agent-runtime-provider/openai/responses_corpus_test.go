@@ -23,6 +23,7 @@ func TestSharedResponsesCorpus(t *testing.T) {
 		Calls                                 int
 		Reject, Refused                       bool
 		Output                                json.RawMessage
+		Envelope                              map[string]any
 	}
 	if err = json.Unmarshal(data, &cases); err != nil {
 		t.Fatal(err)
@@ -32,11 +33,19 @@ func TestSharedResponsesCorpus(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.Name, func(t *testing.T) {
-			var items []json.RawMessage
-			if err := json.Unmarshal(tc.Output, &items); err != nil {
+			envelope := map[string]any{"id": "resp-corpus", "object": "response", "status": "completed", "output": tc.Output}
+			for k, v := range tc.Envelope {
+				envelope[k] = v
+			}
+			data, err := json.Marshal(envelope)
+			if err != nil {
 				t.Fatal(err)
 			}
-			out, err := decodeResponse(responseBody{ID: "resp-corpus", Object: "response", Status: "completed", Output: items}, map[string]string{"example": "corpus/tool"}, false)
+			var response responseBody
+			if err := json.Unmarshal(data, &response); err != nil {
+				t.Fatal(err)
+			}
+			out, err := decodeResponse(response, map[string]string{"example": "corpus/tool"}, false)
 			text, refused := out.Content, out.Refused
 			var calls []corpusTool
 			for _, c := range out.ToolCalls {
@@ -47,6 +56,8 @@ func TestSharedResponsesCorpus(t *testing.T) {
 			}
 			category, stop := "none", "end_turn"
 			switch {
+			case errors.Is(err, ErrIncomplete):
+				category, stop = "incomplete_output", "not_deliverable"
 			case errors.Is(err, ErrUnsupported):
 				category, stop = "invalid_output", "not_deliverable"
 			case err != nil:

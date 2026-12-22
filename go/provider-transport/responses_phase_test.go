@@ -246,3 +246,23 @@ func TestResponsesItemIdentityIsImmutable(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, [2]int{}, key)
 }
+
+// An absent final message can confirm earlier SSE output, but cannot create it.
+func TestResponsesTerminalEvidence(t *testing.T) {
+	envelope := map[string]any{"status": "completed", "output": []any{}}
+	completed := map[string]any{"response": envelope}
+	require.ErrorIs(t, applyResponsesStreamEvent(AdapterOpenAIResponses, "response.completed", completed, "", &GenerateOutput{}, nil), errInvalidResponsesEnvelope)
+	retained := &GenerateOutput{Text: "answer"}
+	require.NoError(t, applyResponsesStreamEvent(AdapterOpenAIResponses, "response.completed", completed, "", retained, nil))
+	require.Equal(t, "answer", retained.Text)
+	require.ErrorIs(t, applyResponsesStreamEvent(AdapterOpenAIResponses, "response.incomplete", nil, "", retained, nil), errIncompleteResponsesOutput)
+	envelope["error"] = map[string]any{"message": "failed"}
+	require.ErrorIs(t, applyResponsesStreamEvent(AdapterOpenAIResponses, "response.completed", completed, "", retained, nil), errInvalidResponsesEnvelope)
+}
+
+func TestGenerateRejectsEmptyCompletedResponsesMessage(t *testing.T) {
+	server, _ := miniMaxFixtureServer(t, testResponsesEndpointPath, `{"id":"r","object":"response","status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":""}]}]}`)
+	out, err := newTestProviderClient().Generate(t.Context(), RouteConfig{Protocol: AdapterOpenAIResponses, BaseURL: server.URL + "/v1", APIKey: miniMaxFixtureAPIKey, UpstreamModel: "test"}, GenerateInput{Messages: []Message{{Role: "user", Content: "hello"}}})
+	require.ErrorIs(t, err, errInvalidResponsesPhase)
+	require.Nil(t, out)
+}

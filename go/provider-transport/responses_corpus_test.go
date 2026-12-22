@@ -23,6 +23,7 @@ func TestSharedResponsesCorpus(t *testing.T) {
 		Calls                                 int
 		Reject, Refused                       bool
 		Output                                json.RawMessage
+		Envelope                              map[string]any
 	}
 	if err = json.Unmarshal(data, &cases); err != nil {
 		t.Fatal(err)
@@ -32,11 +33,15 @@ func TestSharedResponsesCorpus(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.Name, func(t *testing.T) {
-			var items []any
-			if err := json.Unmarshal(tc.Output, &items); err != nil {
+			envelope := map[string]any{"id": "resp-corpus", "object": "response", "status": "completed", "output": tc.Output}
+			for k, v := range tc.Envelope {
+				envelope[k] = v
+			}
+			data, err := json.Marshal(envelope)
+			if err != nil {
 				t.Fatal(err)
 			}
-			out, err := buildGenerateOutputFromParsedForAdapter(EndpointResponses, AdapterOpenAIResponses, map[string]any{"id": "resp-corpus", "object": "response", "status": "completed", "output": items}, false)
+			out, err := parseOpenAIGenerateOutput(EndpointResponses, AdapterOpenAIResponses, data, false)
 			var text string
 			var refused bool
 			var calls []corpusTool
@@ -51,7 +56,9 @@ func TestSharedResponsesCorpus(t *testing.T) {
 			}
 			category, stop := "none", "end_turn"
 			switch {
-			case errors.Is(err, errInvalidResponsesPhase):
+			case errors.Is(err, errIncompleteResponsesOutput):
+				category, stop = "incomplete_output", "not_deliverable"
+			case errors.Is(err, errInvalidResponsesPhase), errors.Is(err, errInvalidResponsesEnvelope):
 				category, stop = "invalid_output", "not_deliverable"
 			case err != nil:
 				t.Fatalf("unexpected error class: %v", err)
