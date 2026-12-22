@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"errors"
+	"fmt"
 	"reflect"
 	"slices"
 	"sync"
@@ -174,12 +175,12 @@ func (runner *Runner) executeModelInvocation(
 		var receiptErr, planErr error
 		ledgerMutation, response, receiptErr, planErr = atomicBudget.planModelReceipt(accounting, invocation, physicalResponse, physicalErr)
 		if planErr != nil {
-			return snapshot, state, errors.Join(ErrModelOutcomeUnknown, planErr)
+			return snapshot, state, errors.Join(ErrModelOutcomeUnknown, fmt.Errorf("model receipt plan: %w", planErr))
 		}
 		response, err = authority.settle(response, receiptErr)
 		knownRejection = model.IsResponseRejectedError(err) && response.Usage != nil && model.ValidUsage(response.Usage)
 		if err != nil && !knownRejection {
-			return snapshot, state, errors.Join(ErrModelOutcomeUnknown, err)
+			return snapshot, state, errors.Join(ErrModelOutcomeUnknown, fmt.Errorf("model receipt qualify: %w", err))
 		}
 	}
 	// The accounting reducer has seen the original physical receipt,
@@ -208,7 +209,7 @@ func (runner *Runner) executeModelInvocation(
 	for attempt := 0; atomicBudget != nil && errors.Is(err, runtimebudget.ErrLedgerConflict) && attempt < 7; attempt++ {
 		replanned, receipt, receiptErr, planErr := atomicBudget.planModelReceipt(accounting, invocation, physicalResponse, physicalErr)
 		if planErr != nil {
-			err = errors.Join(err, planErr)
+			err = errors.Join(err, fmt.Errorf("model receipt replan: %w", planErr))
 			break
 		}
 		code := model.ClassifiedErrorCode(receiptErr)
@@ -224,7 +225,7 @@ func (runner *Runner) executeModelInvocation(
 	}
 	if err != nil {
 		runner.finishModelTelemetry(ctx, started, snapshot.Run, observability.PhaseFailed, "receipt_persist_failed", &response)
-		return snapshot, state, errors.Join(ErrModelOutcomeUnknown, err)
+		return snapshot, state, errors.Join(ErrModelOutcomeUnknown, fmt.Errorf("model receipt persist: %w", err))
 	}
 	if next.Run.Revision > snapshot.Run.Revision+1 {
 		if decoded, decodeErr := decodeState(next.State); decodeErr == nil {
@@ -242,7 +243,7 @@ func (runner *Runner) executeModelInvocation(
 		if projectErr := atomicBudget.ports.Project(accounting, ledgerMutation.Next()); projectErr != nil {
 			// The original receipt and charge have already committed. The projection
 			// cannot replace their result or grant another provider dispatch.
-			return next, state, errors.Join(ErrModelOutcomeUnknown, projectErr)
+			return next, state, errors.Join(ErrModelOutcomeUnknown, fmt.Errorf("model receipt project: %w", projectErr))
 		}
 	}
 	if late {
