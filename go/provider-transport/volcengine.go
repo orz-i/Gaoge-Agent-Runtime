@@ -151,7 +151,7 @@ func buildVolcengineImageGenerationRequestBody(model string, input GenerateInput
 			return nil, fmt.Errorf("invalid Seedream output_format: expected png or jpeg")
 		}
 		if strings.HasPrefix(model, "doubao-seedream-4-") {
-			return nil, fmt.Errorf("Seedream 4 does not support output_format")
+			return nil, fmt.Errorf("output_format is not supported by Seedream 4")
 		}
 		payload["output_format"] = format
 	}
