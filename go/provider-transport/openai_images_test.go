@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"testing"
 	"time"
 )
@@ -84,6 +85,56 @@ func TestBuildOpenAIImageGenerationRequestBody(t *testing.T) {
 	}
 	if _, ok := payload[valuePartialImages8165608A]; ok {
 		t.Fatalf("partial_images must not be passed without upstream image streaming: %#v", payload)
+	}
+}
+
+func TestImageCompressionAcrossGenerationAndEdit(t *testing.T) {
+	for _, tc := range []struct {
+		name, format string
+		value        any
+		want         int
+		present      bool
+	}{
+		{"omitted", "webp", nil, 0, false},
+		{"zero", "jpeg", json.Number("0"), 0, true},
+		{"zeroFloat", "webp", float64(0), 0, true},
+		{"maximum", "webp", 100, 100, true},
+		{"png", "png", 70, 0, false},
+		{"defaultFormat", "", 0, 0, false},
+		{"fraction", "jpeg", 0.5, 0, false},
+		{"negative", "jpeg", -1, 0, false},
+		{"overflow", "jpeg", 101, 0, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			options := map[string]any{valueOutputFormatA54B283B: tc.format}
+			if tc.value != nil {
+				options[valueOutputCompression3E726BAB] = tc.value
+			}
+			input := GenerateInput{Messages: []Message{{Role: valueUser95B1918A, Content: valueACleanProductRender0CB078AE}}, Options: options}
+			payload, err := buildOpenAIImageGenerationRequestBody(valueGptImage2DD41528C, input)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got, ok := payload[valueOutputCompression3E726BAB]; ok != tc.present || ok && got != tc.want {
+				t.Fatalf("generation compression = %v, present = %v", got, ok)
+			}
+			input.Messages[0] = Message{Role: valueUser95B1918A, Parts: []ContentPart{
+				{Kind: ContentPartText, Text: valueReplaceTheBackgroundE380DDBC},
+				{Kind: ContentPartImage, MimeType: valueImagePng7655D3D8, FileName: "source.png", Data: []byte("source")},
+			}}
+			body, contentType, _, err := buildOpenAIImageEditMultipartRequest(valueGptImage2DD41528C, input, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/images/edits", bytes.NewReader(body))
+			req.Header.Set("Content-Type", contentType)
+			if err := req.ParseMultipartForm(10 << 20); err != nil {
+				t.Fatal(err)
+			}
+			if got, ok := req.MultipartForm.Value[valueOutputCompression3E726BAB]; ok != tc.present || ok && (len(got) != 1 || got[0] != strconv.Itoa(tc.want)) {
+				t.Fatalf("edit compression = %v, present = %v", got, ok)
+			}
+		})
 	}
 }
 

@@ -99,7 +99,7 @@ func verifyNativeColumns(db *gorm.DB, ns string, s *schema.Schema, names []strin
 		if f == nil {
 			return schemaMismatch("invalid required field %s.%s", s.Table, col.Name)
 		}
-		typ := strings.Replace(db.Dialector.DataTypeOf(f), "varchar(", "character varying(", 1)
+		typ := strings.Replace(db.DataTypeOf(f), "varchar(", "character varying(", 1)
 		def := ""
 		if f.HasDefaultValue {
 			// These model fields have literal string defaults. Do not strip casts or

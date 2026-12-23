@@ -4,10 +4,10 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"github.com/google/uuid"
 	"strings"
 	"testing"
 
+	"github.com/google/uuid"
 	"gorm.io/gorm"
 )
 
@@ -72,7 +72,7 @@ func TestRealPostgresNativeSchemaReadOnly(t *testing.T) {
 				}
 				for i := 0; i < 2; i++ {
 					if err := VerifyNativeSchema(tx); !errors.Is(err, ErrUnsupportedSchema) {
-						return fmt.Errorf("defect was not classified: %v", err)
+						return fmt.Errorf("defect was not classified: %w", err)
 					}
 				}
 				after, e := snap()

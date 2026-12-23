@@ -116,7 +116,20 @@ func (c *Client) generateVolcengineImage(ctx context.Context, route RouteConfig,
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return nil, parseUpstreamError(resp.StatusCode, body, upstreamDebugSnapshot(req, payload, resp, body))
 	}
-	return parseOpenAIImageOutput(body, "")
+	return parseOpenAIImageOutput(body, volcengineImageFormat(requestBody))
+}
+
+func volcengineImageFormat(body map[string]any) string {
+	if format := modelParamString(body, "output_format"); format != "" {
+		return format
+	}
+	// Ark documents JPEG as the native default for 4.x and 5.0 only;
+	// don't impose that default on newer models or unknown endpoints.
+	model := modelParamString(body, valueModel37CF506F)
+	if strings.HasPrefix(model, "doubao-seedream-4-") || strings.HasPrefix(model, "doubao-seedream-5-0") {
+		return "jpeg"
+	}
+	return ""
 }
 
 func buildVolcengineImageGenerationRequestBody(model string, input GenerateInput) (map[string]interface{}, error) {
@@ -131,6 +144,16 @@ func buildVolcengineImageGenerationRequestBody(model string, input GenerateInput
 	}
 	if images := volcengineImageInputs(input.Messages); len(images) > 0 {
 		payload["image"] = images
+	}
+	if raw, supplied := input.Options["output_format"]; supplied {
+		format, ok := raw.(string)
+		if !ok || (format != "png" && format != "jpeg") {
+			return nil, fmt.Errorf("invalid Seedream output_format: expected png or jpeg")
+		}
+		if strings.HasPrefix(model, "doubao-seedream-4-") {
+			return nil, fmt.Errorf("output_format is not supported by Seedream 4")
+		}
+		payload["output_format"] = format
 	}
 	applyVolcengineImageGenerationParams(payload, input.Options)
 	return payload, nil

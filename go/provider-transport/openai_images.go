@@ -517,6 +517,21 @@ func applyOpenAIImageEditParams(fields map[string]string, model string, options 
 	applyOpenAIImageEditGPTParams(fields, model, options)
 }
 
+// Explicit zero is distinct from an omitted compression value. The Images API
+// accepts compression only for JPEG and WebP, including on multipart edits.
+func openAIImageCompression(options map[string]any) (int, bool) {
+	switch strings.ToLower(modelParamString(options, "output_format")) {
+	case "jpeg", "webp":
+		n, ok := modelParamIntValue(options, "output_compression")
+		if f, isFloat := options["output_compression"].(float64); isFloat && float64(n) != f {
+			return 0, false
+		}
+		return n, ok && n >= 0 && n <= 100
+	default:
+		return 0, false
+	}
+}
+
 func applyOpenAIImageEditGPTParams(fields map[string]string, model string, options map[string]interface{}) {
 	if !openAIImageEditModelSupportsGPTImageParams(model) {
 		return
@@ -531,7 +546,7 @@ func applyOpenAIImageEditGPTParams(fields map[string]string, model string, optio
 			fields["input_fidelity"] = value
 		}
 	}
-	if value := modelParamInt(options, "output_compression"); value > 0 {
+	if value, ok := openAIImageCompression(options); ok {
 		fields["output_compression"] = fmt.Sprintf("%d", value)
 	}
 }
@@ -607,7 +622,7 @@ func applyOpenAIImageGenerationGPTParams(payload map[string]interface{}, model s
 				payload[key] = value
 			}
 		}
-		if value := modelParamInt(options, "output_compression"); value > 0 {
+		if value, ok := openAIImageCompression(options); ok {
 			payload["output_compression"] = value
 		}
 	}
