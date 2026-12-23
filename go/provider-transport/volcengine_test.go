@@ -101,7 +101,7 @@ func TestVolcengineImageGenerationAdapterSendsNativeRequest(t *testing.T) {
 		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
 			t.Errorf("decode request body: %v", err)
 		}
-		if payload["model"] != volcengineTestImageModel || payload["prompt"] != "生成一只橘猫" {
+		if payload["model"] != volcengineTestImageModel || payload["prompt"] != "生成一只橘猫" || payload["output_format"] != "jpeg" {
 			t.Errorf("unexpected request payload: %#v", payload)
 		}
 		w.Header().Set("Content-Type", "application/json")
@@ -115,11 +115,43 @@ func TestVolcengineImageGenerationAdapterSendsNativeRequest(t *testing.T) {
 		BaseURL:       server.URL + "/api/v3",
 		APIKey:        apiKey,
 		UpstreamModel: volcengineTestImageModel,
-	}, GenerateInput{Messages: []Message{{Role: valueUserF1E3DFF7, Content: "生成一只橘猫"}}})
+	}, GenerateInput{Messages: []Message{{Role: valueUserF1E3DFF7, Content: "生成一只橘猫"}}, Options: map[string]any{"output_format": "jpeg"}})
 	if err != nil {
 		t.Fatalf("generate image: %v", err)
 	}
 	if output == nil {
 		t.Fatal("expected image generation output")
+	}
+}
+
+func TestSeedreamOutputFormatBoundary(t *testing.T) {
+	input := GenerateInput{Messages: []Message{{Role: "user", Content: "City"}}, Options: map[string]any{}}
+	for _, f := range []string{"png", "jpeg", "webp", "PNG"} {
+		input.Options["output_format"] = f
+		wire, err := buildVolcengineImageGenerationRequestBody(volcengineTestImageModel, input)
+		if f == "png" || f == "jpeg" {
+			if err != nil || wire["output_format"] != f {
+				t.Errorf("format %s: %v, %v", f, wire, err)
+			}
+		} else if err == nil {
+			t.Errorf("accepted unsupported %s", f)
+		}
+	}
+	input.Options["output_format"] = "png"
+	if _, err := buildVolcengineImageGenerationRequestBody("doubao-seedream-4-5", input); err == nil {
+		t.Fatal("4.5 accepted configurable format")
+	}
+	delete(input.Options, "output_format")
+	wire, err := buildVolcengineImageGenerationRequestBody(volcengineTestImageModel, input)
+	if _, ok := wire["output_format"]; err != nil || ok {
+		t.Fatalf("unexpected default wire: %v %v", wire, err)
+	}
+}
+
+func TestVolcengineImageMIMEUsesDeclaredModelDefaults(t *testing.T) {
+	for _, tc := range []struct{ model, want string }{{"doubao-seedream-5-0-260128", "jpeg"}, {"doubao-seedream-4-5", "jpeg"}, {"dola-seedream-5-5", ""}, {"opaque-endpoint", ""}} {
+		if got := volcengineImageFormat(map[string]any{"model": tc.model}); got != tc.want {
+			t.Errorf("model %q format = %q, want %q", tc.model, got, tc.want)
+		}
 	}
 }
