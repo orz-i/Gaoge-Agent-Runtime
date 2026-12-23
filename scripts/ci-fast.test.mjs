@@ -39,7 +39,7 @@ if(!args.includes("-json")) console.log(plan);
 else {
   console.log(JSON.stringify({Action:"output",Output:plan+"\\n"}));
   const Package="github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-postgres";
-  for(const Test of ["TestPostgresFrozenIdentityPagesAndUnknown","TestRealPostgresPositiveIdentityShape","TestRealPostgresEraseScopeAcrossParameterBudget"]){
+  for(const Test of ["TestPostgresFrozenIdentityPagesAndUnknown","TestRealPostgresPositiveIdentityShape","TestRealPostgresNativeSchemaReadOnly","TestRealPostgresEraseScopeAcrossParameterBudget"]){
     const action=Test===process.env.OMIT_PASS?"skip":"pass";
     console.log(JSON.stringify({Action:action,Package,Test}));
     console.log(JSON.stringify({Action:"pass",Package:"other",Test}));
@@ -71,5 +71,7 @@ else {
   assert.deepEqual(full.map(row => row.work), ["auto", "auto", "auto", "off"]);
   env.OMIT_PASS="TestPostgresFrozenIdentityPagesAndUnknown";
   assert.match(run("--suite=kernel").stderr,/required passes missing: TestPostgresFrozenIdentityPagesAndUnknown/);
+  env.OMIT_PASS="TestRealPostgresNativeSchemaReadOnly";
+  assert.match(run("--suite=kernel").stderr,/required passes missing: TestRealPostgresNativeSchemaReadOnly/);
   for(const args of [["--suite=unknown"],["--suite=kernel","--suite=harness"],["--unknown"]]) assert.notEqual(run(...args).status,0);
 });
