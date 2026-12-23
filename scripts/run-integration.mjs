@@ -18,6 +18,7 @@ if (new Set(args).size !== args.length || args.filter((arg) => arg.startsWith("-
 const requiredKernelPasses = [
   "TestPostgresFrozenIdentityPagesAndUnknown",
   "TestRealPostgresPositiveIdentityShape",
+  "TestRealPostgresNativeSchemaReadOnly",
   "TestRealPostgresEraseScopeAcrossParameterBudget",
 ];
 const compose = ["compose", "-p", "gaoge-agent-runtime-beta", "-f", "docker-compose.test.yml"];
