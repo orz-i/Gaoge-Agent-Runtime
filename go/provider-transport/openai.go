@@ -334,6 +334,10 @@ func buildOpenAIRequestURL(baseURL string, endpoint string) string {
 		return buildVersionedEndpointURL(baseURL, "v1", "/images/generations")
 	case EndpointImageEdits:
 		return buildVersionedEndpointURL(baseURL, "v1", "/images/edits")
+	case EndpointSpeechGenerations:
+		return buildVersionedEndpointURL(baseURL, "v1", "/audio/speech")
+	case EndpointAudioTranscriptions:
+		return buildVersionedEndpointURL(baseURL, "v1", "/audio/transcriptions")
 	default:
 		return buildVersionedEndpointURL(baseURL, "v1", "/responses")
 	}

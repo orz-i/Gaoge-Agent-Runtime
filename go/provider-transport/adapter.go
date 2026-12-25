@@ -39,6 +39,8 @@ const (
 	AdapterOpenAIChatCompletions  = "openai_chat_completions"     // POST /v1/chat/completions
 	AdapterOpenAIImageGenerations = "openai_image_generations"    // POST /v1/images/generations
 	AdapterOpenAIImageEdits       = "openai_image_edits"          // POST /v1/images/edits
+	AdapterOpenAISpeech           = "openai_speech_generation"    // POST /v1/audio/speech
+	AdapterOpenAITranscription    = "openai_audio_transcription"  // POST /v1/audio/transcriptions
 	AdapterAnthropicMessages      = "anthropic_messages"          // POST /v1/messages
 	AdapterGoogleInteractions     = "google_interactions"         // POST /v1/interactions
 	AdapterGoogleImageGeneration  = "google_image_generation"     // POST /v1beta/models/{model}:generateContent
@@ -78,7 +80,7 @@ func NormalizeAdapter(raw string) string {
 // IsImplementedAdapter 返回协议是否已有可用的传输层实现。
 func IsImplementedAdapter(raw string) bool {
 	switch NormalizeAdapter(raw) {
-	case AdapterOpenAIResponses, AdapterOpenRouterChat, AdapterOpenRouterResponses, AdapterOpenAIChatCompletions, AdapterOpenAIImageGenerations, AdapterOpenAIImageEdits, AdapterXAIResponses,
+	case AdapterOpenAIResponses, AdapterOpenRouterChat, AdapterOpenRouterResponses, AdapterOpenAIChatCompletions, AdapterOpenAIImageGenerations, AdapterOpenAIImageEdits, AdapterOpenAISpeech, AdapterOpenAITranscription, AdapterXAIResponses,
 		AdapterAnthropicMessages, AdapterGoogleInteractions, AdapterGoogleImageGeneration, AdapterXAIImage, AdapterXAIImageEdits,
 		AdapterVolcengineResponses, AdapterVolcengineImage, AdapterVolcengineVideo, AdapterMiniMaxChat, AdapterMiniMaxAnthropic, AdapterMiniMaxImage, AdapterMiniMaxVideo, AdapterMiniMaxSpeech, AdapterMiniMaxMusic, AdapterMiMoSpeech, AdapterBailianChat, AdapterBailianImage, AdapterBailianVideo, AdapterBailianWorld, AdapterBailian3D, AdapterBailianSpeech, AdapterBailianAudio, AdapterBailianTranscription, AdapterBailianMusic, AdapterBailianEmbedding, AdapterBailianRerank, AdapterSenseAudioChat, AdapterSenseAudioImage, AdapterSenseAudioVideo, AdapterSenseAudioSpeech, AdapterSenseAudioMusic:
 		return true
@@ -163,6 +165,8 @@ var adapterDefaultEndpoints = map[string]string{
 	AdapterSenseAudioImage:        EndpointImageGenerations,
 	AdapterOpenAIImageEdits:       EndpointImageEdits,
 	AdapterXAIImageEdits:          EndpointImageEdits,
+	AdapterOpenAISpeech:           EndpointSpeechGenerations,
+	AdapterOpenAITranscription:    EndpointAudioTranscriptions,
 	AdapterMiniMaxAnthropic:       EndpointMessages,
 	AdapterMiniMaxVideo:           EndpointVideoGenerations,
 	AdapterBailianVideo:           EndpointVideoGenerations,

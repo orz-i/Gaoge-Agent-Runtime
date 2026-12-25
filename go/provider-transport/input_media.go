@@ -3,6 +3,7 @@ package transport
 import (
 	"errors"
 	"fmt"
+	"net/http"
 	"slices"
 	"strings"
 )
@@ -24,6 +25,18 @@ func validateNativeMediaInput(route RouteConfig, input GenerateInput) error {
 }
 
 func validateNativeMediaPart(route RouteConfig, role string, part ContentPart, modalities []string, fileBytes *int64) error {
+	if NormalizeAdapter(route.Protocol) == AdapterOpenAITranscription || NormalizeAdapter(route.Protocol) == AdapterBailianTranscription {
+		mimeType := strings.ToLower(strings.TrimSpace(part.MimeType))
+		if mimeType == "" && len(part.Data) > 0 {
+			mimeType = strings.ToLower(http.DetectContentType(part.Data))
+		}
+		if part.Kind == ContentPartAudio || (part.Kind == ContentPartFile && strings.HasPrefix(mimeType, "audio/")) {
+			if len(part.Data) == 0 || !strings.HasPrefix(mimeType, "audio/") {
+				return fmt.Errorf("%w: invalid audio input for %s", errUnsupportedNativeMediaInput, route.Protocol)
+			}
+			return nil
+		}
+	}
 	if part.Kind == ContentPartFile && len(part.Data) > 0 {
 		*fileBytes += int64(len(part.Data))
 		return validateNativeFilePart(route, role, part, *fileBytes)

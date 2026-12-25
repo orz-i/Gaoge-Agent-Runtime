@@ -251,7 +251,7 @@ func TestBailianFileTranscriptDownloadsWithoutCredentials(t *testing.T) {
 				w.WriteHeader(http.StatusBadRequest)
 				return
 			}
-			assert.Equal(t, map[string]interface{}{}, payload[bailianParameters])
+			assert.Equal(t, map[string]interface{}{"timestamp_alignment_enabled": true}, payload[bailianParameters])
 			_, _ = io.WriteString(w, bailianFixturePending)
 			return
 		}
@@ -264,7 +264,8 @@ func TestBailianFileTranscriptDownloadsWithoutCredentials(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, valueHello29F339F3, output.Text)
 	require.Len(t, output.GeneratedAssets, 1)
-	assert.Contains(t, output.GeneratedAssets[0].MetadataJSON, `"speaker_id":2`)
+	assert.Contains(t, output.GeneratedAssets[0].MetadataJSON, `"schemaVersion":"transcript.v1"`)
+	assert.Contains(t, output.GeneratedAssets[0].MetadataJSON, `"speaker":"2"`)
 	assert.Zero(t, output.Usage.OutputTokens)
 }
 
