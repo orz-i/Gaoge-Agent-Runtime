@@ -116,8 +116,8 @@ func TestOpenAITranscriptionAdapterNormalizesMultipartVerboseJSON(t *testing.T) 
 		require.Equal(t, "audio/wav", files[0].Header.Get("Content-Type"))
 		file, fileErr := files[0].Open()
 		require.NoError(t, fileErr)
-		defer file.Close()
 		data, readErr := io.ReadAll(file)
+		require.NoError(t, file.Close())
 		require.NoError(t, readErr)
 		require.Equal(t, []byte("wav-bytes"), data)
 		_, _ = io.WriteString(w, `{"text":"hello world","language":"en","duration":1.234,"segments":[{"start":0,"end":0.6,"text":"hello"},{"start":0.6,"end":1.234,"text":"world"}],"words":[{"start":0.1,"end":0.2,"word":"hello"},{"start":0.7,"end":0.8,"word":"world"}]}`)
@@ -167,6 +167,29 @@ func TestOpenAITranscriptionAdapterFallsBackToJSON(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "fallback transcript", output.Text)
 	require.EqualValues(t, 2, calls.Load())
+}
+
+func TestOpenAITranscriptionSingleProviderAttemptKeepsFirstError(t *testing.T) {
+	for _, status := range []int{http.StatusBadRequest, http.StatusUnprocessableEntity} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			var calls atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				calls.Add(1)
+				w.WriteHeader(status)
+				_, _ = io.WriteString(w, `{"error":{"message":"verbose json unsupported"}}`)
+			}))
+			defer server.Close()
+
+			_, err := newTestProviderClient().Generate(t.Context(), RouteConfig{
+				Protocol: AdapterOpenAITranscription, BaseURL: server.URL, UpstreamModel: "asr", SingleProviderAttempt: true,
+			}, GenerateInput{Options: map[string]interface{}{"audio_data": "data:audio/mpeg;base64,QUJD"}})
+			require.EqualValues(t, 1, calls.Load())
+			var upstream *UpstreamError
+			require.ErrorAs(t, err, &upstream)
+			require.Equal(t, status, upstream.StatusCode)
+			require.Equal(t, "verbose json unsupported", upstream.Message)
+		})
+	}
 }
 
 func TestOpenAITranscriptionAdapterAllowsSilentEmptyTextResponse(t *testing.T) {

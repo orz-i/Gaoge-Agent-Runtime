@@ -185,9 +185,6 @@ func openAISpeechResponseMIME(contentType, responseFormat string) string {
 	if strings.HasPrefix(mediaType, "audio/") {
 		return mediaType
 	}
-	if mediaType != "application/octet-stream" {
-		mediaType = ""
-	}
 	if fallback, ok := map[string]string{
 		"mp3":  "audio/mpeg",
 		"wav":  "audio/wav",
@@ -274,18 +271,18 @@ func (c *Client) generateOpenAITranscription(ctx context.Context, route RouteCon
 
 	requestCtx, cancel := context.WithTimeout(ctx, resolveReadTimeout(route.ReadTimeoutMS))
 	defer cancel()
-	send := func(responseFormat string, granularities []string) ([]byte, *http.Response, *http.Request, []byte, error) {
+	send := func(responseFormat string, granularities []string) ([]byte, int, *UpstreamDebugSnapshot, error) {
 		payload, contentType, debugPayload, buildErr := buildOpenAITranscriptionMultipart(route.UpstreamModel, audio, input, responseFormat, granularities)
 		if buildErr != nil {
-			return nil, nil, nil, nil, buildErr
+			return nil, 0, nil, buildErr
 		}
 		requestURL := buildOpenAIRequestURL(route.BaseURL, EndpointAudioTranscriptions)
 		if requestURL == "" {
-			return nil, nil, nil, nil, errCategory8FDD2C1D16
+			return nil, 0, nil, errCategory8FDD2C1D16
 		}
 		req, requestErr := http.NewRequestWithContext(requestCtx, http.MethodPost, requestURL, bytes.NewReader(payload))
 		if requestErr != nil {
-			return nil, nil, nil, nil, requestErr
+			return nil, 0, nil, requestErr
 		}
 		req.Header.Set("Content-Type", contentType)
 		setBearerAuthHeader(req, route.APIKey)
@@ -293,30 +290,29 @@ func (c *Client) generateOpenAITranscription(ctx context.Context, route RouteCon
 		setAdditionalHeaders(req, route.HeadersJSON)
 		resp, requestErr := c.httpClientForRoute(route).Do(req)
 		if requestErr != nil {
-			return nil, nil, nil, nil, requestErr
+			return nil, 0, nil, requestErr
 		}
+		defer func() { _ = resp.Body.Close() }()
 		body, readErr := readUpstreamBody(resp.Body)
-		_ = resp.Body.Close()
 		if readErr != nil {
-			return nil, resp, req, debugPayload, readErr
+			return nil, 0, nil, readErr
 		}
-		return body, resp, req, debugPayload, nil
+		return body, resp.StatusCode, upstreamDebugSnapshot(req, debugPayload, resp, body), nil
 	}
 
 	responseFormat, granularities := openAITranscriptionResponseFormat(timestamps)
-	body, resp, req, debugPayload, err := send(responseFormat, granularities)
+	body, status, debug, err := send(responseFormat, granularities)
 	if err != nil {
 		return nil, err
 	}
-	if responseFormat == "verbose_json" && (resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusUnprocessableEntity) {
-		body, resp, req, debugPayload, err = send("json", nil)
+	if !route.SingleProviderAttempt && responseFormat == "verbose_json" && (status == http.StatusBadRequest || status == http.StatusUnprocessableEntity) {
+		body, status, debug, err = send("json", nil)
 		if err != nil {
 			return nil, err
 		}
 	}
-	debug := upstreamDebugSnapshot(req, debugPayload, resp, body)
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, parseUpstreamError(resp.StatusCode, body, debug)
+	if status < 200 || status >= 300 {
+		return nil, parseUpstreamError(status, body, debug)
 	}
 	transcript, err := parseOpenAITranscription(body)
 	if err != nil {
@@ -338,7 +334,7 @@ func openAITranscriptionAudioInput(input GenerateInput) (openAITranscriptionAudi
 	for _, message := range input.Messages {
 		for _, part := range message.Parts {
 			mimeType := strings.ToLower(strings.TrimSpace(part.MimeType))
-			if part.Kind != ContentPartAudio && !(part.Kind == ContentPartFile && strings.HasPrefix(mimeType, "audio/")) {
+			if part.Kind != ContentPartAudio && (part.Kind != ContentPartFile || !strings.HasPrefix(mimeType, "audio/")) {
 				continue
 			}
 			if len(part.Data) == 0 {

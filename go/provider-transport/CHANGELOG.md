@@ -2,7 +2,19 @@
 
 This module is independently versioned. Root Runtime versions do not release it.
 
-## [0.1.0-beta.1] — unreleased
+## [0.1.0-beta.2]
+
+- Add OpenAI speech synthesis and transcription adapters. OpenAI and Bailian
+  transcription return `transcript.v1` asset metadata with optional segment and
+  word timings in milliseconds. `GenerateOutput.Text` retains the transcript.
+  With `SingleProviderAttempt`, OpenAI transcription returns the original HTTP
+  error without resubmitting the audio in a different response format.
+- Preserve explicit zero compression in OpenAI image requests and send the
+  selected image encoding to Seedream.
+- Reject incomplete Responses envelopes, invalid final function calls and
+  ambiguous message phases. Compatible endpoints may still omit the phase.
+
+## [0.1.0-beta.1]
 
 - Physically extract the 38 provider protocol adapters from
   `go/agent-runtime-provider/transport` at source commit

@@ -114,7 +114,7 @@ func bailianTranscriptionSource(input GenerateInput) (string, string, error) {
 	for _, message := range input.Messages {
 		for _, part := range message.Parts {
 			mimeType := strings.ToLower(strings.TrimSpace(part.MimeType))
-			if part.Kind != ContentPartAudio && !(part.Kind == ContentPartFile && strings.HasPrefix(mimeType, "audio/")) {
+			if part.Kind != ContentPartAudio && (part.Kind != ContentPartFile || !strings.HasPrefix(mimeType, "audio/")) {
 				continue
 			}
 			if mimeType == "" && len(part.Data) > 0 {
@@ -177,14 +177,6 @@ func buildBailianShortASR(model string, input GenerateInput, audioURL, audioData
 		}
 	}
 	return bailianRequest{path: "/compatible-mode/v1/chat/completions", payload: payload}
-}
-
-func bailianTranscriptText(transcript map[string]interface{}) (string, error) {
-	normalized, err := normalizeBailianTranscript(transcript)
-	if err != nil {
-		return "", err
-	}
-	return normalized.Text, nil
 }
 
 func bailianTranscriptionPrompt(input GenerateInput) string {
