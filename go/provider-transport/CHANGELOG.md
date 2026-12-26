@@ -7,6 +7,8 @@ This module is independently versioned. Root Runtime versions do not release it.
 - Add OpenAI speech synthesis and transcription adapters. OpenAI and Bailian
   transcription return `transcript.v1` asset metadata with optional segment and
   word timings in milliseconds. `GenerateOutput.Text` retains the transcript.
+  With `SingleProviderAttempt`, OpenAI transcription returns the original HTTP
+  error without resubmitting the audio in a different response format.
 - Preserve explicit zero compression in OpenAI image requests and send the
   selected image encoding to Seedream.
 - Reject incomplete Responses envelopes, invalid final function calls and

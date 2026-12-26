@@ -305,7 +305,7 @@ func (c *Client) generateOpenAITranscription(ctx context.Context, route RouteCon
 	if err != nil {
 		return nil, err
 	}
-	if responseFormat == "verbose_json" && (status == http.StatusBadRequest || status == http.StatusUnprocessableEntity) {
+	if !route.SingleProviderAttempt && responseFormat == "verbose_json" && (status == http.StatusBadRequest || status == http.StatusUnprocessableEntity) {
 		body, status, debug, err = send("json", nil)
 		if err != nil {
 			return nil, err
