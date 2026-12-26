@@ -119,16 +119,21 @@ func verifyNativeColumns(db *gorm.DB, ns string, s *schema.Schema, names []strin
 }
 
 func verifyIdentityKeys(db *gorm.DB, ns string, s *schema.Schema) error {
+	// pgClaimRunIdentity uses ON CONFLICT DO NOTHING without a target. Even
+	// an initially immediate deferrable key can prevent that insert.
 	var pk []string
 	err := db.Raw(`SELECT a.attname FROM pg_catalog.pg_constraint c JOIN pg_catalog.pg_class r ON r.oid=c.conrelid
  JOIN pg_catalog.pg_namespace n ON n.oid=r.relnamespace CROSS JOIN LATERAL unnest(c.conkey) WITH ORDINALITY k(num,ord)
  JOIN pg_catalog.pg_attribute a ON a.attrelid=r.oid AND a.attnum=k.num
- WHERE n.nspname=? AND r.relname=? AND c.contype='p' AND c.convalidated ORDER BY k.ord`, ns, s.Table).Scan(&pk).Error
+ WHERE n.nspname=? AND r.relname=? AND c.contype='p' AND c.convalidated
+ AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_constraint d
+   WHERE d.conrelid=c.conrelid AND d.contype IN ('p','u','x') AND d.condeferrable)
+ ORDER BY k.ord`, ns, s.Table).Scan(&pk).Error
 	if err != nil {
 		return err
 	}
 	if strings.Join(pk, ",") != strings.Join(s.PrimaryFieldDBNames, ",") {
-		return schemaMismatch("invalid primary key on %s", s.Table)
+		return schemaMismatch("invalid primary key or deferrable conflict constraint on %s", s.Table)
 	}
 	for _, idx := range s.ParseIndexes() {
 		var rows []nativeKey

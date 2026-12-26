@@ -3,6 +3,11 @@
 All notable changes are documented here. This project follows Semantic
 Versioning once it reaches `v1.0.0`; prereleases use SemVer prerelease labels.
 
+## [0.1.0-beta.30] — candidate
+
+- Add `postgres.VerifyNativeSchema` so hosts can check an existing PostgreSQL Kernel schema in a read-only transaction. The verifier reports missing tables and incompatible identity, effect and run definitions without changing data or running migrations.
+- Require the real PostgreSQL integration suite to verify that repeated checks detect schema defects and leave both the schema and stored records intact.
+
 ## [0.1.0-beta.29] — candidate
 
 - Expose durable, separate prepare/dispatch boundaries for desktop turns; verify child cancellation before settling the parent.
