@@ -169,6 +169,29 @@ func TestOpenAITranscriptionAdapterFallsBackToJSON(t *testing.T) {
 	require.EqualValues(t, 2, calls.Load())
 }
 
+func TestOpenAITranscriptionSingleProviderAttemptKeepsFirstError(t *testing.T) {
+	for _, status := range []int{http.StatusBadRequest, http.StatusUnprocessableEntity} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			var calls atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				calls.Add(1)
+				w.WriteHeader(status)
+				_, _ = io.WriteString(w, `{"error":{"message":"verbose json unsupported"}}`)
+			}))
+			defer server.Close()
+
+			_, err := newTestProviderClient().Generate(t.Context(), RouteConfig{
+				Protocol: AdapterOpenAITranscription, BaseURL: server.URL, UpstreamModel: "asr", SingleProviderAttempt: true,
+			}, GenerateInput{Options: map[string]interface{}{"audio_data": "data:audio/mpeg;base64,QUJD"}})
+			require.EqualValues(t, 1, calls.Load())
+			var upstream *UpstreamError
+			require.ErrorAs(t, err, &upstream)
+			require.Equal(t, status, upstream.StatusCode)
+			require.Equal(t, "verbose json unsupported", upstream.Message)
+		})
+	}
+}
+
 func TestOpenAITranscriptionAdapterAllowsSilentEmptyTextResponse(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.WriteString(w, `{"text":"","segments":[]}`)
