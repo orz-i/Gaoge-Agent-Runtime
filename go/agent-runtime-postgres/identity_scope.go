@@ -5,6 +5,7 @@ import (
 
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-postgres/models"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
+	"github.com/orz-i/Gaoge-Agent-Runtime/go/internal/transaction"
 	"gorm.io/gorm"
 )
 
@@ -13,12 +14,15 @@ import (
 // erasure. after is the last returned RunID; a short page is the end of the snapshot.
 // Callers must hold their writer fence and use the same transaction on every page.
 func ScopedCreationDecisions(ctx context.Context, tx *gorm.DB, actor kernel.ActorRef, after string, limit int) ([]kernel.RunCreationDecision, error) {
-	if tx == nil || ctx == nil || actor.TenantID == "" || actor.ActorID == "" || limit < 1 || limit > 512 {
+	if err := transaction.Require(ctx, tx); err != nil {
+		return nil, err
+	}
+	if !validScope(actor.TenantID) || !validScope(actor.ActorID) || limit < 1 || limit > 512 {
 		return nil, kernel.ErrInvalidInput
 	}
 	db := tx.WithContext(ctx).Model(&models.KernelRunIdentityRecord{})
 	var unknown bool
-	if e := tx.WithContext(ctx).Raw("SELECT EXISTS(SELECT 1 FROM agent_kernel_run_identities WHERE owner_state = ?)", "unknown").Scan(&unknown).Error; e != nil {
+	if e := tx.WithContext(ctx).Raw("SELECT EXISTS(SELECT 1 FROM "+models.KernelRunIdentityRecord{}.TableName()+" WHERE owner_state = ?)", "unknown").Scan(&unknown).Error; e != nil {
 		return nil, e
 	}
 	if unknown {
@@ -40,16 +44,18 @@ func ScopedCreationDecisions(ctx context.Context, tx *gorm.DB, actor kernel.Acto
 	return out, nil
 }
 
-// VerifyPositiveRunIdentities checks both the permanent reservation and the current
+// verifyPositiveRunIdentities checks both the permanent reservation and the current
 // scoped native run, on the caller's transaction. An erased reservation is not a run.
-func VerifyPositiveRunIdentities(ctx context.Context, tx *gorm.DB, actor kernel.ActorRef, ids []string) error {
-	if tx == nil || ctx == nil || actor.TenantID == "" || actor.ActorID == "" {
-		return kernel.ErrInvalidInput
+func verifyPositiveRunIdentities(ctx context.Context, tx *gorm.DB, actor kernel.ActorRef, ids []string) error {
+	if err := transaction.Require(ctx, tx); err != nil {
+		return err
 	}
 	for len(ids) > 0 {
 		n := min(len(ids), 256)
 		var count int64
-		if e := tx.WithContext(ctx).Table("agent_kernel_run_identities i").Joins("JOIN agent_kernel_runs r ON r.run_id=i.run_id").Where("i.run_id IN ? AND i.owner_state='positive' AND i.decision_json='' AND i.tenant_id='' AND i.actor_id='' AND r.tenant_id=? AND r.actor_id=?", ids[:n], actor.TenantID, actor.ActorID).Count(&count).Error; e != nil {
+		if e := tx.WithContext(ctx).Table(models.KernelRunIdentityRecord{}.TableName()+" i").
+			Joins("JOIN "+models.KernelRunRecord{}.TableName()+" r ON r.run_id=i.run_id").
+			Where("i.run_id IN ? AND i.owner_state='positive' AND i.decision_json='' AND i.tenant_id='' AND i.actor_id='' AND r.tenant_id=? AND r.actor_id=?", ids[:n], actor.TenantID, actor.ActorID).Count(&count).Error; e != nil {
 			return e
 		}
 		if count != int64(n) {

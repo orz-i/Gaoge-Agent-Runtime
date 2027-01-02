@@ -74,7 +74,8 @@ func TestOpenAIContradictoryAddedItemStatusNeverExecutesLocalTool(t *testing.T) 
 				t.Fatal(err)
 			}
 			run, callErr := runner.StartRun(t.Context(), agent.StartRequest{
-				ID: "added-status-" + tc.name, RequestID: "added-status-request-" + tc.name,
+				MaxModelOutputTokens: 128,
+				ID:                   "added-status-" + tc.name, RequestID: "added-status-request-" + tc.name,
 				Actor:  kernel.ActorRef{TenantID: "audit", ActorID: "reviewer"},
 				Thread: kernel.ThreadRef{Kind: "conversation", ID: tc.name},
 				Goal:   "must call lookup", Model: "openai/audit-model",

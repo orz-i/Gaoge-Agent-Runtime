@@ -24,7 +24,8 @@ func TestNativeChildReusesStableIdentity(t *testing.T) {
 		t.Fatal(err)
 	}
 	parent := persistHandoffParent(t, rt, verifiedHandoffParent())
-	d := handoff.Delegation{ID: "delegate", MemberID: "local", NativeLocal: true,
+	d := handoff.Delegation{
+		MaxModelOutputTokens: 128, ID: "delegate", MemberID: "local", NativeLocal: true,
 		ChildRunID: "child", Goal: "research", Status: handoff.StatusQueued}
 	frozen := []byte("{\"intent\":\"research\"}")
 	first, err := c.StartNative(t.Context(), rt, child, parent, d, frozen)
@@ -205,7 +206,8 @@ func TestHandoffForwardsOnlyAuthorizedChildInitialToolKeys(t *testing.T) {
 		t.Fatal(err)
 	}
 	parent := persistHandoffParent(t, rt, verifiedHandoffParent())
-	d := handoff.Delegation{ID: "authorized-context", MemberID: "researcher", NativeLocal: true,
+	d := handoff.Delegation{
+		MaxModelOutputTokens: 128, ID: "authorized-context", MemberID: "researcher", NativeLocal: true,
 		ChildRunID: "child-context", Goal: "Summarize evidence", Status: handoff.StatusQueued,
 		ToolKeys: keys, InitialToolKeys: []string{contextReadKey}}
 	frozen := []byte("{}")

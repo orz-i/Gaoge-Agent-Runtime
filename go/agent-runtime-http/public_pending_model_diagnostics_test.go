@@ -37,7 +37,7 @@ func TestPendingModelDiagnosticPrivateAcrossOwnerHTTPReads(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = runner.StartRun(t.Context(), agent.StartRequest{ID: "pending-private", Actor: actor, Thread: kernel.ThreadRef{Kind: "test", ID: "pending-thread"}, Goal: "author-visible goal", Model: "test-model"})
+	_, err = runner.StartRun(t.Context(), agent.StartRequest{ID: "pending-private", Actor: actor, Thread: kernel.ThreadRef{Kind: "test", ID: "pending-thread"}, Goal: "author-visible goal", Model: "test-model", MaxModelOutputTokens: 1024})
 	if !errors.Is(err, agent.ErrModelOutcomeUnknown) {
 		t.Fatalf("expected dispatched unknown: %v", err)
 	}

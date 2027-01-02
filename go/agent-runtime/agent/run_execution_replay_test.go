@@ -77,7 +77,8 @@ func TestNativeToolUnknownOutcomeBlocksReplayAfterExpiry(t *testing.T) {
 	}
 	first := mkRunner("first-owner")
 	run, err := first.StartRun(t.Context(), agent.StartRequest{
-		ID: "tool-retry-expiry", Actor: kernel.ActorRef{TenantID: "p", ActorID: "a"},
+		MaxModelOutputTokens: 128,
+		ID:                   "tool-retry-expiry", Actor: kernel.ActorRef{TenantID: "p", ActorID: "a"},
 		Thread: kernel.ThreadRef{Kind: "conversation", ID: "t"}, Goal: "effect", ToolKeys: []string{"effect"},
 	})
 	if err == nil {

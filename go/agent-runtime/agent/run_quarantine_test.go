@@ -33,7 +33,8 @@ func TestNativeAgentCannotBypassRunQuarantine(t *testing.T) {
 		t.Fatal(err)
 	}
 	started, err := runner.StartRun(t.Context(), agent.StartRequest{
-		ID: "native-verified-quarantine", Actor: kernel.ActorRef{TenantID: "t", ActorID: "a"},
+		MaxModelOutputTokens: 128,
+		ID:                   "native-verified-quarantine", Actor: kernel.ActorRef{TenantID: "t", ActorID: "a"},
 		Thread: kernel.ThreadRef{Kind: "conversation", ID: "thread"},
 		Goal:   "quarantine before external work",
 	})

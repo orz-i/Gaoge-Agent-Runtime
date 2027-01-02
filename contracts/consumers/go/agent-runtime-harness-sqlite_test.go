@@ -30,7 +30,7 @@ func TestStandaloneHarnessSQLiteConsumerReopensSession(t *testing.T) {
 	if _, fresh, err := store.CreateSession(ctx, session); err != nil || !fresh {
 		t.Fatalf("create session: %t %v", fresh, err)
 	}
-	config, err := harness.SealConfigSnapshot("turn", harness.ConfigSnapshot{AgentSpec: harness.AgentSpec{Model: "local"}}, now)
+	config, err := harness.SealConfigSnapshot("turn", harness.ConfigSnapshot{AgentSpec: harness.AgentSpec{Model: "local", MaxModelOutputTokens: 1024}}, now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -53,7 +53,7 @@ func TestStandaloneHarnessSQLiteConsumerReopensSession(t *testing.T) {
 	if err != nil || saved.Actor != session.Actor || saved.HostThread != session.HostThread {
 		t.Fatalf("reopen session: %+v %v", saved, err)
 	}
-	query := harnesssqlite.TurnConfigQuery{TenantID: session.Actor.TenantID, ActorID: session.Actor.ActorID, TurnIDs: []string{turn.ID}}
+	query := harness.TurnConfigQuery{TenantID: session.Actor.TenantID, ActorID: session.Actor.ActorID, TurnIDs: []string{turn.ID}}
 	rows, err := reopened.ListTurnConfigs(ctx, query)
 	if err != nil || len(rows) != 1 || rows[0].Config.ID != config.ID {
 		t.Fatalf("owner lookup: %+v %v", rows, err)

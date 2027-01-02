@@ -23,7 +23,7 @@ func TestRoutesSeparateLocalProofFromRemoteResolution(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	local := handoff.Delegation{ID: "local", MemberID: "local", NativeLocal: true, ChildRunID: "local-child", Goal: "finish", Model: "test", Status: handoff.StatusQueued}
+	local := handoff.Delegation{MaxModelOutputTokens: 128, ID: "local", MemberID: "local", NativeLocal: true, ChildRunID: "local-child", Goal: "finish", Model: "test", Status: handoff.StatusQueued}
 	remote := handoff.Delegation{ID: "remote", MemberID: "remote", Remote: true, ChildRunID: "remote-child", Goal: "remote goal", Status: handoff.StatusQueued}
 	if !c.ObservesLocalDelegation(rt, local) || c.LocalAgent(rt) != original {
 		t.Fatal("original native Agent was not selected")

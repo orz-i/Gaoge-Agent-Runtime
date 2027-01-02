@@ -292,7 +292,8 @@ func newRecoveryAgent(t *testing.T, store kernel.Store, provider model.Client) (
 
 func recoveryStartRequest() agent.StartRequest {
 	return agent.StartRequest{
-		ID: agentCrashRunID, RequestID: "recovery-request", Goal: "verify durable recovery",
+		MaxModelOutputTokens: 128,
+		ID:                   agentCrashRunID, RequestID: "recovery-request", Goal: "verify durable recovery",
 		Actor:  kernel.ActorRef{TenantID: "tenant", ActorID: "actor"},
 		Thread: kernel.ThreadRef{Kind: "conversation", ID: "thread"},
 	}

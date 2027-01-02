@@ -39,7 +39,7 @@ func TestHostSelectedAgentRequestCannotInventPhysicalAuthority(t *testing.T) {
 		})
 	}
 	selected, err := normalizeDelegateRequest(DelegateRequest{MemberID: "researcher", MemberRevision: "v2", Goal: "research",
-		Agent: agent.StartRequest{Model: "specialist", Instructions: "host-chosen", HostedToolGrants: []agent.HostedToolGrant{{Key: "hosted.search", DefinitionVersion: "v1"}}},
+		Agent: agent.StartRequest{MaxModelOutputTokens: 128, Model: "specialist", Instructions: "host-chosen", HostedToolGrants: []agent.HostedToolGrant{{Key: "hosted.search", DefinitionVersion: "v1"}}},
 	})
 	if err != nil || selected.MemberRevision != "v2" || selected.Agent.Model != "specialist" {
 		t.Fatalf("Host-selected Agent config rejected: %+v %v", selected, err)

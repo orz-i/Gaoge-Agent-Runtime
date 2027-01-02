@@ -2,9 +2,11 @@ package postgres
 
 import (
 	"errors"
+	"fmt"
 
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-postgres/models"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/budget/sqlledger"
+	"github.com/orz-i/Gaoge-Agent-Runtime/go/internal/pgschema"
 	"gorm.io/gorm"
 )
 
@@ -13,54 +15,63 @@ var ErrUnsupportedSchema = errors.New("unsupported PostgreSQL Kernel profile: st
 
 // Models returns the GORM schema models managed by this adapter.
 // Hosts use Migrate(db) to initialize or verify the current profile.
-func Models() []interface{} {
-	return []interface{}{
+func Models() []any {
+	return []any{
 		&models.KernelRunRecord{}, &models.KernelStateHistoryRecord{}, &models.KernelRunIdentityRecord{}, &models.KernelEventRecord{}, &models.KernelTransitionOutboxRecord{},
 		&models.KernelEffectRecord{},
 		&models.RunRelationRecord{}, &sqlledger.Record{},
 	}
 }
 
+// SchemaVersion is the storage cohort encoded in the Effect phase CHECK.
+func SchemaVersion() int { return 18 }
+
+// Migrate initializes an absent kernel or verifies a complete kernel in
+// place. It never repairs partial tables, indexes or incompatible records.
 func Migrate(db *gorm.DB) error {
 	if db == nil {
 		return ErrNilDatabase
 	}
+	if db.Name() != "postgres" {
+		return ErrUnsupportedSchema
+	}
 	return db.Transaction(func(tx *gorm.DB) error {
-		// Reject retired layouts before AutoMigrate can change any objects.
-		migrator := tx.Migrator()
-		for _, old := range []string{"agent_harness_budgets", "agent_kernel_child_effect_grants", "agent_kernel_grant_identities", "agent_kernel_owned_retirements", "agent_kernel_managed_transfers", "agent_kernel_managed_authority", "agent_kernel_managed_history", "agent_kernel_effect_owners"} {
-			if migrator.HasTable(old) {
-				return ErrUnsupportedSchema
+		models := Models()
+		present, err := pgschema.Present(tx, models)
+		if err != nil {
+			return err
+		}
+		if !present {
+			if err := rejectRetiredTables(tx); err != nil {
+				return err
+			}
+			if err := tx.Migrator().CreateTable(models...); err != nil {
+				return err
 			}
 		}
-		runs := &models.KernelRunRecord{}
-		effects := &models.KernelEffectRecord{}
-		// The named constraint distinguishes this wire format even when an
-		// earlier draft has the same columns and contains no outstanding Effects.
-		if (migrator.HasTable(runs) || migrator.HasTable(effects)) &&
-			(!migrator.HasConstraint(effects, "agent_kernel_effects_v18_phase") || !migrator.HasColumn(effects, "InputJSON") ||
-				!migrator.HasColumn(runs, "Frontier") || !migrator.HasTable(&models.KernelStateHistoryRecord{})) {
-			return ErrUnsupportedSchema
-		}
-		if err := tx.AutoMigrate(Models()...); err != nil {
+		if err := VerifyNativeSchema(tx); err != nil {
 			return err
 		}
-		if err := validateNativeBudgetBindings(tx); err != nil {
-			return err
-		}
-
-		return nil
+		return validateNativeBudgetBindings(tx)
 	})
+}
+
+func rejectRetiredTables(db *gorm.DB) error {
+	retired := []string{"agent_harness_budgets", "agent_kernel_child_effect_grants", "agent_kernel_grant_identities", "agent_kernel_owned_retirements", "agent_kernel_managed_transfers", "agent_kernel_managed_authority", "agent_kernel_managed_history", "agent_kernel_effect_owners"}
+	found, err := pgschema.AnyNamed(db, retired)
+	if err != nil {
+		return err
+	}
+	if found {
+		return ErrUnsupportedSchema
+	}
+	return nil
 }
 
 // Validate matching native bindings on initialization and reinitialization.
 func validateNativeBudgetBindings(db *gorm.DB) error {
 	members := `SELECT b.id AS scope, x.key AS run_id, COALESCE(x.value->>'parentRunID','') AS parent
 		FROM agent_runtime_budgets b CROSS JOIN LATERAL jsonb_each(COALESCE(NULLIF(b.payload_json::jsonb->'runs','null'::jsonb),'{}'::jsonb)) x`
-	if db.Name() == "sqlite" {
-		members = `SELECT b.id AS scope, x.key AS run_id, COALESCE(json_extract(x.value,'$.parentRunID'),'') AS parent
-			FROM agent_runtime_budgets b, json_each(b.payload_json,'$.runs') x`
-	}
 	var invalid int64
 	err := db.Raw(`WITH members AS (` + members + `)
 		SELECT COUNT(*) FROM (
@@ -75,7 +86,7 @@ func validateNativeBudgetBindings(db *gorm.DB) error {
 		return err
 	}
 	if invalid != 0 {
-		return errors.New("postgres kernel migration requires reconciling inconsistent native budget bindings with the previous writer")
+		return fmt.Errorf("%w: inconsistent native budget bindings", ErrUnsupportedSchema)
 	}
 	return nil
 }

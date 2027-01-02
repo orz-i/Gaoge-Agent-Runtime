@@ -50,7 +50,8 @@ func TestAutoAllowanceRunPersistsAndResumesAcrossSQLStoreReopen(t *testing.T) {
 	}
 	_, firstWorker := newWorker()
 	waiting, err := firstWorker.StartRun(t.Context(), agent.StartRequest{
-		ID: "auto-sql-run", RequestID: "auto-sql-request", Goal: "complete with a correction",
+		MaxModelOutputTokens: 128,
+		ID:                   "auto-sql-run", RequestID: "auto-sql-request", Goal: "complete with a correction",
 		Actor:  kernel.ActorRef{TenantID: "tenant", ActorID: "operator"},
 		Thread: kernel.ThreadRef{Kind: "conversation", ID: "auto-thread"},
 		CallAllowance: &agent.CallAllowance{LLMCalls: 1, Renewal: &agent.AutoAllowancePolicy{

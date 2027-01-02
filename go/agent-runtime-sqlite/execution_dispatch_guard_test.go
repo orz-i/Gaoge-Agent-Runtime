@@ -38,7 +38,8 @@ func TestUnboundFencedResumeDoesNotExecuteToolBeforeCAS(t *testing.T) {
 		t.Fatal(err)
 	}
 	waiting, err := initial.StartRun(ctx, agent.StartRequest{
-		ID: "fenced-resume-side-effect", Actor: kernel.ActorRef{TenantID: "p", ActorID: "a"},
+		MaxModelOutputTokens: 128,
+		ID:                   "fenced-resume-side-effect", Actor: kernel.ActorRef{TenantID: "p", ActorID: "a"},
 		Thread: kernel.ThreadRef{Kind: "conversation", ID: "t"}, Goal: "two calls", Model: "fixture",
 		ToolKeys: []string{"publish"},
 	})

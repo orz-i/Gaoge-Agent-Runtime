@@ -78,9 +78,10 @@ func main() {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	snapshot, err := runner.StartRun(ctx, agent.StartRequest{
-		Actor:  kernel.ActorRef{TenantID: "local", ActorID: "operator"},
-		Thread: kernel.ThreadRef{Kind: "conversation", ID: "provider-demo"},
-		Goal:   strings.Join(os.Args[1:], " "), Instructions: "Use the echo tool, then report its returned value.",
+		MaxModelOutputTokens: 128,
+		Actor:                kernel.ActorRef{TenantID: "local", ActorID: "operator"},
+		Thread:               kernel.ThreadRef{Kind: "conversation", ID: "provider-demo"},
+		Goal:                 strings.Join(os.Args[1:], " "), Instructions: "Use the echo tool, then report its returned value.",
 		Model: kind + "/" + modelID, ToolKeys: []string{"echo:v1"}, RequiredToolKeys: []string{"echo:v1"},
 	})
 	if err != nil {

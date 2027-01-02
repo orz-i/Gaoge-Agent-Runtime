@@ -113,7 +113,7 @@ func newReadFaultApprovalHarness(t *testing.T) (*harness.Runner, *harness.Memory
 		ToolPolicies: []harness.ToolPolicySnapshot{{
 			Key: approvalTestToolKey, DefinitionVersion: "v1",
 			ApprovalCapability: approvalTestCapabilityPerCall, ApprovalMode: "always",
-		}}, AgentSpec: harness.AgentSpec{ToolKeys: []string{approvalTestToolKey}},
+		}}, AgentSpec: harness.AgentSpec{MaxModelOutputTokens: 128, ToolKeys: []string{approvalTestToolKey}},
 	}
 	waiting := startApprovalHarness(t, runner, config)
 	return runner, store, runtime, fault, waiting

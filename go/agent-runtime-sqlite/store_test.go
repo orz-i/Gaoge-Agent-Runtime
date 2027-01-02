@@ -90,7 +90,7 @@ func TestReopenSnapshotCheckpointEventAndTransition(t *testing.T) {
 	if err := first.Close(); err != nil {
 		t.Fatal(err)
 	}
-	restored, err := sqlite.Open(ctx, path)
+	restored, err := sqlite.OpenExisting(ctx, path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -185,7 +185,7 @@ func TestRejectUnknownSchemaWithoutDataLoss(t *testing.T) {
 	if err = os.Chmod(path, 0600); err != nil {
 		t.Fatal(err)
 	}
-	_, err = sqlite.Open(context.Background(), path)
+	_, err = sqlite.OpenExisting(context.Background(), path)
 	if !errors.Is(err, sqlite.ErrUnsupportedSchema) {
 		t.Fatalf("unversioned unknown database: %v", err)
 	}

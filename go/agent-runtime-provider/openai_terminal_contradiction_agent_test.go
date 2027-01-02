@@ -68,7 +68,8 @@ func TestOpenAIContradictoryOuterCompletionNeverExecutesLocalTool(t *testing.T) 
 				t.Fatal(err)
 			}
 			run, callErr := runner.StartRun(t.Context(), agent.StartRequest{
-				ID: "outer-" + tc.name, RequestID: "outer-request-" + tc.name,
+				MaxModelOutputTokens: 128,
+				ID:                   "outer-" + tc.name, RequestID: "outer-request-" + tc.name,
 				Actor:  kernel.ActorRef{TenantID: "audit", ActorID: "reviewer"},
 				Thread: kernel.ThreadRef{Kind: "conversation", ID: tc.name},
 				Goal:   "must call lookup", Model: "openai/audit-model",

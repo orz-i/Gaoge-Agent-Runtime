@@ -46,7 +46,8 @@ func TestRootCancelMustNotControlForeignPhysicalRun(t *testing.T) {
 // already admitted original request may project a physical result.
 func TestRootRejectsWrongOriginalRequestID(t *testing.T) {
 	runner, store, turn, root, actor, thread := rootOutputOwnedNativeFixture(t)
-	startRootFixtureResult(t, runner, agent.StartRequest{ID: root.ExecutionRefID, Actor: actor, Thread: thread,
+	startRootFixtureResult(t, runner, agent.StartRequest{
+		MaxModelOutputTokens: 128, ID: root.ExecutionRefID, Actor: actor, Thread: thread,
 		RequestID: "unrelated-request-not-native-owned", Goal: "answer"}, "UNRELATED-REQUEST-RESULT")
 	result, refreshErr := runner.Refresh(t.Context(), turn.ID)
 	persisted, err := store.GetTurn(t.Context(), turn.ID)
@@ -104,7 +105,7 @@ func TestRootRetryRequestIDUsesFrozenAttemptDerivation(t *testing.T) {
 				t.Fatal(err)
 			}
 			runner.agent = native
-			physical, err := native.StartRun(t.Context(), agent.StartRequest{ID: second.ExecutionRefID, Actor: actor, Thread: thread, RequestID: requestID, Goal: "answer"})
+			physical, err := native.StartRun(t.Context(), agent.StartRequest{MaxModelOutputTokens: 128, ID: second.ExecutionRefID, Actor: actor, Thread: thread, RequestID: requestID, Goal: "answer"})
 			if err != nil || physical.Run.Status != kernel.RunStatusCompleted {
 				t.Fatalf("native fixture: %+v %v", physical.Run, err)
 			}

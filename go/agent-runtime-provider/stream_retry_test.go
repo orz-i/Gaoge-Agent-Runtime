@@ -78,7 +78,8 @@ func TestAgentPersistsAndResumesTransientStreamFailures(t *testing.T) {
 			}
 			runtime, runner := newRunner()
 			first, err := runner.StartRun(t.Context(), agent.StartRequest{
-				ID: tc.name, Actor: kernel.ActorRef{TenantID: "fixture", ActorID: "owner"},
+				MaxModelOutputTokens: 128,
+				ID:                   tc.name, Actor: kernel.ActorRef{TenantID: "fixture", ActorID: "owner"},
 				Thread: kernel.ThreadRef{Kind: "conversation", ID: "thread"}, Goal: "answer",
 			})
 			if !errors.Is(err, agent.ErrModelOutcomeUnknown) || model.IsRetryableError(err) != tc.retryable || requests != 1 {

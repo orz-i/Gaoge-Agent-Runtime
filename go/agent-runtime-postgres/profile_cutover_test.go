@@ -127,8 +127,13 @@ func verifyEarlyKernelEffectProfile(t *testing.T, db *gorm.DB, version int) {
 	}
 }
 
-func TestRetiredKernelProfilesGORM(t *testing.T) {
-	verifyRetiredKernelProfiles(t, openKernelStoreTestDB(t))
+func TestPostgresProfileRejectsSQLite(t *testing.T) {
+	db := openKernelStoreTestDB(t)
+	for _, check := range []func(*gorm.DB) error{Migrate, VerifyNativeSchema} {
+		if err := check(db); !errors.Is(err, ErrUnsupportedSchema) {
+			t.Fatalf("SQLite dialect admitted: %v", err)
+		}
+	}
 }
 
 func TestRealPostgresRetiredKernelProfiles(t *testing.T) {

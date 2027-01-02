@@ -77,7 +77,8 @@ func TestNativeDirectAndContinuationWorkerCompeteUnderSameLease(t *testing.T) {
 	direct := build("direct-runner")
 	hosted := build("continuation-worker")
 	started, err := direct.StartRun(t.Context(), agent.StartRequest{
-		ID: "competing-native-run", Actor: kernel.ActorRef{TenantID: "t", ActorID: "a"},
+		MaxModelOutputTokens: 128,
+		ID:                   "competing-native-run", Actor: kernel.ActorRef{TenantID: "t", ActorID: "a"},
 		Thread: kernel.ThreadRef{Kind: "conversation", ID: "thread"},
 		Goal:   "one authoritative model permit",
 	})

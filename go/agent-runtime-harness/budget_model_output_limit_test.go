@@ -2,6 +2,7 @@ package harness
 
 import (
 	"context"
+	"errors"
 	"strconv"
 	"testing"
 
@@ -30,10 +31,13 @@ func TestSharedTokenReservationOnlyTightensFrozenOutputLimit(t *testing.T) {
 				t.Fatal(err)
 			}
 			prepared, reservation, err := shared.modelReservation(t.Context(), ledger, request)
-			want := int64(512)
-			if ceiling > 0 && ceiling < want {
-				want = ceiling
+			if ceiling == 0 {
+				if !errors.Is(err, ErrInvalidRequest) {
+					t.Fatalf("unbounded request received reservation: %v", err)
+				}
+				return
 			}
+			want := min(ceiling, int64(512))
 			if err != nil || prepared.MaxOutputTokens != want || reservation.Requested.OutputTokens != want {
 				t.Fatalf("fresh reservation widened a frozen ceiling: request=%d reserved=%d want=%d err=%v", prepared.MaxOutputTokens, reservation.Requested.OutputTokens, want, err)
 			}

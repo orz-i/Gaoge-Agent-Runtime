@@ -74,7 +74,8 @@ func TestContextStaticFingerprintIgnoresSamplingOnlyModelOptions(t *testing.T) {
 		}},
 	}
 	base := ConfigSnapshot{
-		Environment: VersionRef{ID: "general", Revision: 7}, AgentSpec: AgentSpec{Instructions: "stable system instructions",
+		Environment: VersionRef{ID: "general", Revision: 7}, AgentSpec: AgentSpec{
+			MaxModelOutputTokens: 128, Instructions: "stable system instructions",
 			Model: "model-a", ModelOptions: json.RawMessage(`{"temperature":0.2,"reasoning":{"effort":"medium"}}`)},
 	}
 	first, err := contextStaticFingerprint(base, seed, nil)
@@ -109,7 +110,7 @@ func TestContextStaticFingerprintIncludesProviderVisibleToolName(t *testing.T) {
 			Message: model.Message{Role: model.RoleUser, Content: model.TextParts("use the configured tool")},
 		}},
 	}
-	config := ConfigSnapshot{AgentSpec: AgentSpec{Model: "model-a", ToolKeys: []string{"lookup"}}}
+	config := ConfigSnapshot{AgentSpec: AgentSpec{MaxModelOutputTokens: 128, Model: "model-a", ToolKeys: []string{"lookup"}}}
 	definition := tools.Definition{
 		Key: "lookup", Name: "lookup_v1", Description: "lookup data", InputSchema: json.RawMessage(`{"type":"object"}`),
 	}
@@ -139,7 +140,7 @@ func TestContextStaticFingerprintUsesFrozenDefinitionVersionForHostedTool(t *tes
 
 		ToolPolicies: []ToolPolicySnapshot{{
 			Key: hostedContextFingerprintToolKey, DefinitionVersion: "hosted-definition-v1",
-		}}, AgentSpec: AgentSpec{Model: "model-a", ToolKeys: []string{hostedContextFingerprintToolKey}},
+		}}, AgentSpec: AgentSpec{MaxModelOutputTokens: 128, Model: "model-a", ToolKeys: []string{hostedContextFingerprintToolKey}},
 	}
 	first, err := contextStaticFingerprint(base, seed, contextFingerprintCatalog{})
 	if err != nil {
@@ -167,7 +168,7 @@ func TestContextStaticFingerprintRejectsUnknownToolWithoutFrozenDefinition(t *te
 		}},
 	}
 	_, err := contextStaticFingerprint(
-		ConfigSnapshot{AgentSpec: AgentSpec{Model: "model-a", ToolKeys: []string{"missing.tool"}}},
+		ConfigSnapshot{AgentSpec: AgentSpec{MaxModelOutputTokens: 128, Model: "model-a", ToolKeys: []string{"missing.tool"}}},
 		seed,
 		contextFingerprintCatalog{},
 	)

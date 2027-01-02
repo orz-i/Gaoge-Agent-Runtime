@@ -63,7 +63,8 @@ func TestNativeExternalSignalBeforeToolWaitIsRetryable(t *testing.T) {
 		t.Fatal(err)
 	}
 	started, err := runner.StartRun(ctx, agent.StartRequest{
-		ID: signal.RunID, Actor: kernel.ActorRef{TenantID: "p", ActorID: "a"},
+		MaxModelOutputTokens: 128,
+		ID:                   signal.RunID, Actor: kernel.ActorRef{TenantID: "p", ActorID: "a"},
 		Thread: kernel.ThreadRef{Kind: "conversation", ID: "t"}, Goal: "ready before wait", ToolKeys: []string{"test.external"},
 	})
 	if err != nil || effects != 1 || started.Run.Status != kernel.RunStatusRunning {

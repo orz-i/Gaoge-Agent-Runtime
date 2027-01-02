@@ -2,15 +2,13 @@ package postgres
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"errors"
-	"math"
 	"strings"
 	"time"
 
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-postgres/models"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
+	"github.com/orz-i/Gaoge-Agent-Runtime/go/internal/kernelstore"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -26,20 +24,6 @@ func pgStoreNow(tx *gorm.DB) (time.Time, error) {
 		return time.Time{}, err
 	}
 	return now.UTC(), nil
-}
-func pgLeaseToken() (string, error) {
-	var token [16]byte
-	if _, err := rand.Read(token[:]); err != nil {
-		return "", err
-	}
-	return hex.EncodeToString(token[:]), nil
-}
-func pgLeaseDurationValid(ttl time.Duration) bool {
-	return ttl >= time.Millisecond && ttl <= 24*time.Hour
-}
-func pgExecutionLeaseValid(l kernel.ExecutionLease) bool {
-	return strings.TrimSpace(l.RunID) != "" && strings.TrimSpace(l.OwnerID) != "" && strings.TrimSpace(l.LeaseID) != "" &&
-		l.Epoch > 0 && l.Epoch <= math.MaxInt64 && !l.ExpiresAt.IsZero()
 }
 
 // A SQLite GORM conformance fixture can return SQLITE_BUSY when two read
@@ -70,16 +54,10 @@ func lockKernelRun(tx *gorm.DB, runID string) (models.KernelRunRecord, error) {
 	}
 	return record, nil
 }
-func pgLeaseMatches(current models.KernelRunRecord, lease kernel.ExecutionLease, now time.Time) bool {
-	return current.ExecutionEpoch > 0 && current.ExecutionEpoch == lease.Epoch &&
-		current.ExecutionOwner == lease.OwnerID && current.ExecutionLeaseID == lease.LeaseID &&
-		current.ExecutionExpiresAt != nil &&
-		now.Before(*current.ExecutionExpiresAt)
-}
 
 func (store *KernelStore) AcquireExecution(ctx context.Context, request kernel.ExecutionAcquireRequest) (kernel.ExecutionLease, error) {
 	if store == nil || store.db == nil || ctx == nil || strings.TrimSpace(request.RunID) == "" ||
-		strings.TrimSpace(request.OwnerID) == "" || !pgLeaseDurationValid(request.LeaseDuration) {
+		strings.TrimSpace(request.OwnerID) == "" || !kernelstore.ValidDuration(request.LeaseDuration) {
 		return kernel.ExecutionLease{}, kernel.ErrInvalidInput
 	}
 	var lease kernel.ExecutionLease
@@ -92,7 +70,7 @@ func (store *KernelStore) AcquireExecution(ctx context.Context, request kernel.E
 		if err != nil {
 			return err
 		}
-		id, err := pgLeaseToken()
+		id, err := kernelstore.LeaseID()
 		if err != nil {
 			return err
 		}
@@ -128,7 +106,7 @@ func (store *KernelStore) AcquireExecution(ctx context.Context, request kernel.E
 	return lease, nil
 }
 func (store *KernelStore) RenewExecution(ctx context.Context, req kernel.ExecutionRenewRequest) (kernel.ExecutionLease, error) {
-	if store == nil || store.db == nil || ctx == nil || !pgExecutionLeaseValid(req.Lease) || !pgLeaseDurationValid(req.LeaseDuration) {
+	if store == nil || store.db == nil || ctx == nil || !kernelstore.ValidExecutionLease(req.Lease) || !kernelstore.ValidDuration(req.LeaseDuration) {
 		return kernel.ExecutionLease{}, kernel.ErrInvalidInput
 	}
 	lease := req.Lease
@@ -141,7 +119,7 @@ func (store *KernelStore) RenewExecution(ctx context.Context, req kernel.Executi
 		if err != nil {
 			return err
 		}
-		if !pgLeaseMatches(current, lease, now) {
+		if !kernelstore.LeaseMatches(pgExecutionLease(current), lease, now) {
 			return kernel.ErrExecutionConflict
 		}
 		query := tx.Model(&models.KernelRunRecord{}).
@@ -175,7 +153,7 @@ func (store *KernelStore) RenewExecution(ctx context.Context, req kernel.Executi
 	return lease, nil
 }
 func (store *KernelStore) ReleaseExecution(ctx context.Context, lease kernel.ExecutionLease) error {
-	if store == nil || store.db == nil || ctx == nil || !pgExecutionLeaseValid(lease) {
+	if store == nil || store.db == nil || ctx == nil || !kernelstore.ValidExecutionLease(lease) {
 		return kernel.ErrInvalidInput
 	}
 	return store.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
@@ -187,7 +165,7 @@ func (store *KernelStore) ReleaseExecution(ctx context.Context, lease kernel.Exe
 		if err != nil {
 			return err
 		}
-		if !pgLeaseMatches(current, lease, now) {
+		if !kernelstore.LeaseMatches(pgExecutionLease(current), lease, now) {
 			return kernel.ErrExecutionConflict
 		}
 		query := tx.Model(&models.KernelRunRecord{}).
@@ -230,7 +208,7 @@ func (store *KernelStore) executionCommitConflict(tx *gorm.DB, runID string, lea
 	if current.Status != string(kernel.RunStatusRunning) {
 		return kernel.ErrExecutionRequired
 	}
-	if !pgLeaseMatches(current, *lease, now) {
+	if !kernelstore.LeaseMatches(pgExecutionLease(current), *lease, now) {
 		return kernel.ErrExecutionConflict
 	}
 	return kernel.ErrConflict
@@ -251,35 +229,10 @@ func (store *KernelStore) CheckExecution(ctx context.Context, runID string, leas
 			return err
 		}
 
-		switch kernel.RunStatus(record.Status) {
-		case kernel.RunStatusCompleted, kernel.RunStatusFailed, kernel.RunStatusCancelled:
-			return kernel.ErrTerminal
-		case kernel.RunStatusRunning, kernel.RunStatusWaitingInput, kernel.RunStatusPausedBudget, kernel.RunStatusPausedUser:
-		default:
-			return kernel.ErrExecutionRequired
-		}
-		if record.ExecutionQuarantineRevision != 0 {
-			return kernel.ErrExecutionQuarantined
-		}
-		if lease == nil {
-			if record.ExecutionEpoch > 0 {
-				return kernel.ErrExecutionRequired
-			}
-			return nil
-		}
-		if !pgExecutionLeaseValid(*lease) || lease.RunID != runID {
-			return kernel.ErrExecutionConflict
-		}
-		if record.Status != string(kernel.RunStatusRunning) {
-			return kernel.ErrExecutionRequired
-		}
 		now, err := pgStoreNow(tx)
 		if err != nil {
 			return err
 		}
-		if !pgLeaseMatches(record, *lease, now) {
-			return kernel.ErrExecutionConflict
-		}
-		return nil
+		return kernelstore.CheckExecution(kernel.RunStatus(record.Status), pgExecutionLease(record), lease, record.ExecutionQuarantineRevision != 0, now)
 	})
 }

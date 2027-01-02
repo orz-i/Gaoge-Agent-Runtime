@@ -72,7 +72,7 @@ func TestHarnessPauseAndResumeHTTPContract(t *testing.T) {
 		Actor:      actor,
 		Thread:     kernel.ThreadRef{Kind: "conversation", ID: "pause-thread"},
 		Goal:       "run browser task",
-		Config:     harness.ConfigSnapshot{AgentSpec: harness.AgentSpec{Model: "model", ToolKeys: []string{"browser.exec"}}},
+		Config:     harness.ConfigSnapshot{AgentSpec: harness.AgentSpec{Model: "model", MaxModelOutputTokens: 1024, ToolKeys: []string{"browser.exec"}}},
 	})
 	if err != nil || paused.Turn.Status != harness.TurnPausedUser {
 		t.Fatalf("expected TurnPausedUser, got %+v err=%v", paused.Turn, err)

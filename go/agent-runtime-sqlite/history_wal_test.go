@@ -95,7 +95,8 @@ func BenchmarkSQLiteLongAgentWAL(b *testing.B) {
 		}
 		b.StartTimer()
 		finished, err := loop.StartRun(ctx, agent.StartRequest{
-			ID: "wal-fixture", Goal: "Read the fixture sequence", Model: "fixture", ToolKeys: []string{"read"},
+			MaxModelOutputTokens: 128,
+			ID:                   "wal-fixture", Goal: "Read the fixture sequence", Model: "fixture", ToolKeys: []string{"read"},
 			Actor: kernel.ActorRef{TenantID: "fixture", ActorID: "operator"}, Thread: kernel.ThreadRef{Kind: "benchmark", ID: "wal"},
 		})
 		b.StopTimer()

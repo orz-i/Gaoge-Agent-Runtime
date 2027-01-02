@@ -79,7 +79,7 @@ func TestRootInvocationFreezesOriginalAllowanceAndAutoPolicyForRetry(t *testing.
 		t.Fatal("legacy separate policy gained retry authority")
 	}
 
-	config := ConfigSnapshot{AgentSpec: AgentSpec{Model: "model", Limits: agent.Limits{MaxLLMCalls: 8, MaxToolCalls: 8}}}
+	config := ConfigSnapshot{AgentSpec: AgentSpec{MaxModelOutputTokens: 128, Model: "model", Limits: agent.Limits{MaxLLMCalls: 8, MaxToolCalls: 8}}}
 	retry := rootAgentStartRequest(config, invocation.ExecutionRefID, frozen.Actor, frozen.Thread,
 		"next-attempt", frozen.Goal, frozen.InitialToolKeys, frozen.RequiredToolKeys)
 	retry.CallAllowance = frozen.CallAllowance

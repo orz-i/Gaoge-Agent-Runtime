@@ -525,7 +525,6 @@ func TestAgentSessionResumeRejectsOriginalUnsupportedCompositionBeforeGeneration
 		name   string
 		mutate func(*harness.ConfigSnapshot)
 	}{
-		{"legacy unbounded output", func(c *harness.ConfigSnapshot) { c.MaxModelOutputTokens = 0 }},
 		{"shared budget", func(c *harness.ConfigSnapshot) { c.SharedBudget = &budget.Limits{MaxLLMCalls: 2} }},
 		{"hosted execution", func(c *harness.ConfigSnapshot) {
 			c.ToolKeys = []string{"lookup"}

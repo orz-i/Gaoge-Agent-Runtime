@@ -47,7 +47,8 @@ func TestAutoAllowanceCommittedWakeupResumesThroughSchedulerAndWorker(t *testing
 		t.Fatal(err)
 	}
 	request := agent.StartRequest{
-		ID: "p2-worker-agent", RequestID: "p2-worker-request",
+		MaxModelOutputTokens: 128,
+		ID:                   "p2-worker-agent", RequestID: "p2-worker-request",
 		Goal:          "produce a corrected answer",
 		Actor:         kernel.ActorRef{TenantID: "tenant", ActorID: "owner"},
 		Thread:        kernel.ThreadRef{Kind: "conversation", ID: "worker-thread"},

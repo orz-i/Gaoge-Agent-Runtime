@@ -107,7 +107,8 @@ func TestNamedAgentSpecOutputContractIsIndependentAndFrozen(t *testing.T) {
 	options.Relations = relations
 	options.Session.Config.DelegationPolicy = harness.DelegationPolicySnapshot{MaxDepth: 1}
 	options.NamedAgents = []harness.NamedAgent{{MemberID: "schema", MemberRevision: "r1", AgentSpec: harness.AgentSpec{
-		Model: "specialist-schema", OutputContract: &model.OutputContract{Name: "specialist_answer", Schema: json.RawMessage(specAnswerSchema)},
+		MaxModelOutputTokens: 128,
+		Model:                "specialist-schema", OutputContract: &model.OutputContract{Name: "specialist_answer", Schema: json.RawMessage(specAnswerSchema)},
 	}}}
 	session, err := harness.OpenAgentSession(options)
 	if err != nil {
@@ -128,9 +129,10 @@ func TestNamedAgentSpecOutputContractIsIndependentAndFrozen(t *testing.T) {
 	// A future Host cannot replace the frozen child schema or its name.
 	modified := options
 	modified.NamedAgents = append([]harness.NamedAgent(nil), options.NamedAgents...)
-	modified.NamedAgents[0].AgentSpec = harness.AgentSpec{Model: "specialist-schema", OutputContract: &model.OutputContract{
-		Name: "foreign_schema", Schema: json.RawMessage(specAnswerSchema),
-	}}
+	modified.NamedAgents[0].AgentSpec = harness.AgentSpec{
+		MaxModelOutputTokens: 128, Model: "specialist-schema", OutputContract: &model.OutputContract{
+			Name: "foreign_schema", Schema: json.RawMessage(specAnswerSchema),
+		}}
 	foreign, err := harness.OpenAgentSession(modified)
 	if err != nil {
 		t.Fatal(err)
@@ -156,7 +158,7 @@ func TestAgentSpecCompositionRejectsUntrustedOutputAndHostedGrants(t *testing.T)
 			o.Session.Config.OutputContract = &model.OutputContract{Name: "bad", Schema: json.RawMessage(`{"type":"string"}`)}
 		}},
 		{"invalid named output contract", func(o *harness.AgentSessionOptions) {
-			o.NamedAgents = []harness.NamedAgent{{MemberID: "worker", MemberRevision: "r1", AgentSpec: harness.AgentSpec{Model: "worker", OutputContract: &model.OutputContract{Name: "", Schema: json.RawMessage(specAnswerSchema)}}}}
+			o.NamedAgents = []harness.NamedAgent{{MemberID: "worker", MemberRevision: "r1", AgentSpec: harness.AgentSpec{MaxModelOutputTokens: 128, Model: "worker", OutputContract: &model.OutputContract{Name: "", Schema: json.RawMessage(specAnswerSchema)}}}}
 			o.Session.Config.DelegationPolicy.MaxDepth = 1
 			r, e := runrelation.New(memory.NewRunRelationStore(), nil)
 			if e != nil {
@@ -193,7 +195,8 @@ func TestAgentSpecFrozenConfigDistinctForHostedOrChildOutputChange(t *testing.T)
 	}
 	base.HostedToolGrants = nil
 	base.DelegationPolicy = harness.DelegationPolicySnapshot{MaxDepth: 1, NamedAgents: []harness.NamedAgentSnapshot{{MemberID: "child", MemberRevision: "r1", AgentSpec: harness.AgentSpec{
-		Model: "different", OutputContract: &model.OutputContract{Name: "one", Schema: json.RawMessage(specAnswerSchema)},
+		MaxModelOutputTokens: 128,
+		Model:                "different", OutputContract: &model.OutputContract{Name: "one", Schema: json.RawMessage(specAnswerSchema)},
 	}}}}
 	third, err := harness.SealConfigSnapshot("same-turn", base, agentSpecTestTime())
 	if err != nil {

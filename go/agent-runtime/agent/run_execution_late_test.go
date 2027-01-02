@@ -61,7 +61,8 @@ func assertNativeLateKnownModelResponse(t *testing.T) {
 		t.Fatal(err)
 	}
 	first, e := runner.StartRun(t.Context(), agent.StartRequest{
-		ID: "late-known-model", Actor: kernel.ActorRef{TenantID: "p", ActorID: "a"},
+		MaxModelOutputTokens: 128,
+		ID:                   "late-known-model", Actor: kernel.ActorRef{TenantID: "p", ActorID: "a"},
 		Thread: kernel.ThreadRef{Kind: "conversation", ID: "t"}, Goal: "deadline", Model: "fixture",
 	})
 	if !errors.Is(e, agent.ErrModelLateResult) || first.Run.Status != kernel.RunStatusRunning || m.calls != 1 {
@@ -109,7 +110,8 @@ func assertNativeLateKnownToolReceipt(t *testing.T) {
 		t.Fatal(err)
 	}
 	first, e := runner.StartRun(t.Context(), agent.StartRequest{
-		ID: "late-known-tool", Actor: kernel.ActorRef{TenantID: "p", ActorID: "a"},
+		MaxModelOutputTokens: 128,
+		ID:                   "late-known-tool", Actor: kernel.ActorRef{TenantID: "p", ActorID: "a"},
 		Thread: kernel.ThreadRef{Kind: "conversation", ID: "t"}, Goal: "timeout", ToolKeys: []string{"slow"},
 	})
 	if !errors.Is(e, agent.ErrToolLateResult) || first.Run.Status != kernel.RunStatusRunning || toolsCalled != 1 {

@@ -193,6 +193,48 @@ func TestCommittedNativeInteractionReplayLeavesExplicitResumeToCaller(t *testing
 	}
 }
 
+type interactionRootPolicySwap struct {
+	*memory.Store
+	rootID string
+	state  json.RawMessage
+}
+
+func (s *interactionRootPolicySwap) Load(ctx context.Context, id string) (kernel.Snapshot, error) {
+	current, err := s.Store.Load(ctx, id)
+	if err == nil && id == s.rootID {
+		current.State = s.state
+	}
+	return current, err
+}
+
+func TestInteractionChecksFrozenRootBeforeEffect(t *testing.T) {
+	other := newRootOutputBindingFixture(t, 128, 512, false)
+	changed, err := other.runs.Load(t.Context(), other.invocation.ExecutionRefID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, target := range []string{"root", "child"} {
+		t.Run(target, func(t *testing.T) {
+			runs := &interactionRootPolicySwap{Store: memory.NewStore()}
+			handler := &auditReadOnlyInteractionReconciler{}
+			var f interactionResponseFixture
+			if target == "child" {
+				var root harness.Invocation
+				f, root = newNativeChildInteractionFixture(t, runs, handler)
+				runs.rootID = root.ExecutionRefID
+			} else {
+				f = newNativeInteractionFixture(t, runs, handler)
+				runs.rootID = f.runID
+			}
+			runs.state = changed.State
+			before := f.modelCalls.Load()
+			if _, err := f.resolve(t.Context()); !errors.Is(err, harness.ErrConflict) || handler.count.Load() != 0 || f.modelCalls.Load() != before {
+				t.Fatalf("interaction ignored changed root: %v, handler=%d model=%d", err, handler.count.Load(), f.modelCalls.Load())
+			}
+		})
+	}
+}
+
 func TestCommittedChildInteractionRecoveryRespectsOtherWaits(t *testing.T) {
 	for _, scenario := range []string{"reconcile", "resolve-replay", "another-host-wait", "newer-child-receipt"} {
 		t.Run(scenario, func(t *testing.T) {

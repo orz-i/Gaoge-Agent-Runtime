@@ -45,7 +45,8 @@ func TestHandoffFreezesAndVerifiesIndependentChildOutputContract(t *testing.T) {
 	}
 	parent := persistHandoffParent(t, runtime, verifiedHandoffParent())
 	original := handoff.Delegation{
-		ID: "typed-delegation", MemberID: "named", NativeLocal: true, MemberRevision: "r1",
+		MaxModelOutputTokens: 128,
+		ID:                   "typed-delegation", MemberID: "named", NativeLocal: true, MemberRevision: "r1",
 		ChildRunID: "typed-child-run", Goal: "produce typed result", Model: "typed-child",
 		Status:         handoff.StatusQueued,
 		OutputContract: &model.OutputContract{Name: "named_answer", Schema: json.RawMessage(schema)},

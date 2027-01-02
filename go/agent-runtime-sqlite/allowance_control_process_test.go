@@ -92,7 +92,8 @@ func TestFencedAllowanceProcessChild(t *testing.T) {
 	}
 	if phase == "start" {
 		paused, e := runner.StartRun(ctx, agent.StartRequest{
-			ID: "fenced-budget", Actor: kernel.ActorRef{TenantID: "local", ActorID: "profile"},
+			MaxModelOutputTokens: 128,
+			ID:                   "fenced-budget", Actor: kernel.ActorRef{TenantID: "local", ActorID: "profile"},
 			Thread: kernel.ThreadRef{Kind: "conversation", ID: "thread"},
 			Goal:   "do lookup then ask budget grant", Model: "fixture", ToolKeys: []string{"lookup"},
 			CallAllowance: &agent.CallAllowance{LLMCalls: 1, ToolCalls: 2},

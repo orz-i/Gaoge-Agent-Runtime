@@ -11,6 +11,7 @@ import (
 
 	harness "github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-harness"
 	harnesspostgres "github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-harness-postgres"
+	"gorm.io/gorm"
 )
 
 func TestStoresEnforceOneRootInvocationPerTurn(t *testing.T) {
@@ -104,11 +105,8 @@ func assertConcurrentRootInvocationCreation(t *testing.T, stores []harness.Store
 	}
 }
 
-func TestStoreMigratesExistingInvocationsToSingleRootConstraint(t *testing.T) {
+func TestStoreReopensExistingInvocationsWithSingleRootConstraint(t *testing.T) {
 	store, db := newStoreWithDB(t)
-	if err := db.Migrator().DropIndex("agent_harness_invocations", "uk_harness_invocation_root"); err != nil {
-		t.Fatal(err)
-	}
 	if _, _, err := store.CreateInvocation(t.Context(), rootInvocationFixture("legacy-root", "turn", "")); err != nil {
 		t.Fatal(err)
 	}
@@ -118,7 +116,7 @@ func TestStoreMigratesExistingInvocationsToSingleRootConstraint(t *testing.T) {
 		}
 	}
 	if _, _, err := store.CreateInvocation(t.Context(), rootInvocationFixture("second-root", "turn", "")); !errors.Is(err, harness.ErrConflict) {
-		t.Fatalf("upgraded schema allowed another root: %v", err)
+		t.Fatalf("reopened schema allowed another root: %v", err)
 	}
 }
 
@@ -147,9 +145,6 @@ func TestStoreMigrationRejectsHistoricalWhitespaceRoots(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			store, db := newStoreWithDB(t)
-			if err := db.Migrator().DropIndex("agent_harness_invocations", "uk_harness_invocation_root"); err != nil {
-				t.Fatal(err)
-			}
 			value := rootInvocationFixture("legacy-root", "turn", "")
 			if _, _, err := store.CreateInvocation(t.Context(), value); err != nil {
 				t.Fatal(err)
@@ -166,17 +161,17 @@ func TestStoreMigrationRejectsHistoricalWhitespaceRoots(t *testing.T) {
 			if err != nil || len(values) != 1 || values[0].ParentItemID != parentItemID {
 				t.Fatalf("migration changed historical root: invocations=%#v err=%v", values, err)
 			}
-			if db.Migrator().HasIndex("agent_harness_invocations", "uk_harness_invocation_root") {
-				t.Fatal("migration installed a root constraint that omits the historical root")
+			if !db.Migrator().HasIndex("agent_harness_invocations", "uk_harness_invocation_root") {
+				t.Fatal("migration removed the existing root constraint")
 			}
 		})
 	}
 }
 
-func TestStoreRootMigrationHandlesMissingTableOrParentColumn(t *testing.T) {
+func TestStoreRootMigrationRefusesMissingTableOrParentColumn(t *testing.T) {
 	for _, missing := range []string{"table", "column"} {
 		t.Run(missing, func(t *testing.T) {
-			store, db := newStoreWithDB(t)
+			_, db := newStoreWithDB(t)
 			if missing == "table" {
 				if err := db.Migrator().DropTable("agent_harness_invocations"); err != nil {
 					t.Fatal(err)
@@ -189,11 +184,13 @@ func TestStoreRootMigrationHandlesMissingTableOrParentColumn(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if err := harnesspostgres.Migrate(db); err != nil {
-				t.Fatalf("migrate schema missing %s: %v", missing, err)
+			for _, verify := range []func(*gorm.DB) error{harnesspostgres.VerifyNativeSchema, harnesspostgres.Migrate} {
+				if err := verify(db); !errors.Is(err, harnesspostgres.ErrUnsupportedSchema) {
+					t.Fatalf("accepted missing %s: %v", missing, err)
+				}
 			}
-			if _, fresh, err := store.CreateInvocation(t.Context(), rootInvocationFixture("root", "turn", "")); err != nil || !fresh {
-				t.Fatalf("create root after schema migration: fresh=%v err=%v", fresh, err)
+			if db.Migrator().HasColumn("agent_harness_invocations", "parent_item_id") {
+				t.Fatal("repaired a partial schema at startup")
 			}
 		})
 	}

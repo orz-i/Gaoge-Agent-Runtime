@@ -66,7 +66,8 @@ func TestNativeUnknownToolDeadLetterRequeueKeepsCommitProof(t *testing.T) {
 		t.Fatal(err)
 	}
 	pending, err := runner.StartRun(t.Context(), agent.StartRequest{
-		ID: "native-dlq-proof", Actor: kernel.ActorRef{TenantID: "t", ActorID: "a"},
+		MaxModelOutputTokens: 128,
+		ID:                   "native-dlq-proof", Actor: kernel.ActorRef{TenantID: "t", ActorID: "a"},
 		Thread: kernel.ThreadRef{Kind: "conversation", ID: "thread"},
 		Goal:   "durable provider recovery", ToolKeys: []string{"test.durable_wait"},
 	})

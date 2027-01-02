@@ -159,7 +159,25 @@ func (store *KernelStore) CountEventTypes(ctx context.Context, q EventQuery) ([]
 	if err != nil {
 		return nil, err
 	}
+	return countEventTypes(db)
+}
+
+// CountThreadEventTypes restricts the aggregate to a host-owned subquery
+// selecting (tenant, actor, thread ID) in that order. The semijoin is part
+// of one statement, so duplicate admissions never multiply event counts.
+func (store *KernelStore) CountThreadEventTypes(ctx context.Context, q EventQuery, threads *gorm.DB) ([]EventTypeCount, error) {
+	if threads == nil || threads.Error != nil || !validScope(q.ThreadKind) {
+		return nil, kernel.ErrInvalidInput
+	}
+	db, err := store.eventQuery(ctx, q)
+	if err != nil {
+		return nil, err
+	}
+	return countEventTypes(db.Where("(runs.tenant_id, runs.actor_id, runs.thread_id) IN (?)", threads))
+}
+
+func countEventTypes(db *gorm.DB) ([]EventTypeCount, error) {
 	rows := make([]EventTypeCount, 0)
-	err = db.Select("events.type AS event_type, COUNT(*) AS count").Group("events.type").Order("events.type ASC").Scan(&rows).Error
+	err := db.Select("events.type AS event_type, COUNT(*) AS count").Group("events.type").Order("events.type ASC").Scan(&rows).Error
 	return rows, translateKernelError(err)
 }

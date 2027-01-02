@@ -54,7 +54,8 @@ func TestContextV2BetaAcceptanceSurvivesApprovalCompactionAndRestart(t *testing.
 			ToolPolicies: []harness.ToolPolicySnapshot{{
 				Key: betaAcceptanceToolKey, DefinitionVersion: "v1",
 				ApprovalCapability: "per_call", ApprovalMode: "always",
-			}}, AgentSpec: harness.AgentSpec{Instructions: "Answer from verified Tool output.", Model: "deterministic-beta-model",
+			}}, AgentSpec: harness.AgentSpec{
+				MaxModelOutputTokens: 128, Instructions: "Answer from verified Tool output.", Model: "deterministic-beta-model",
 				ToolKeys: []string{betaAcceptanceToolKey}},
 		},
 		Context: seed,

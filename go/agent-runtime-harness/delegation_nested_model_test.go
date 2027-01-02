@@ -20,7 +20,7 @@ func (nestedModelTestClient) Generate(context.Context, model.Request) (model.Res
 }
 
 func TestNestedMemberInheritsImmediateParentsFrozenModel(t *testing.T) {
-	f := newDelegationPolicyFixture(t, agent.StartRequest{})
+	f := newDelegationPolicyFixture(t, agent.StartRequest{MaxModelOutputTokens: 128})
 	config, err := SealConfigSnapshot(f.turn.ID, ConfigSnapshot{
 		AdmissionHash: strings.Repeat("a", 64), AgentSpec: AgentSpec{Model: "root-model", ModelOptions: json.RawMessage(`{"temperature":0.8}`),
 			MaxModelOutputTokens: 512},
@@ -53,9 +53,10 @@ func TestNestedMemberInheritsImmediateParentsFrozenModel(t *testing.T) {
 		requestedCeiling, wantCeiling           int64
 		wantError                               bool
 	}{
-		{"inherit", "", "parent-specialist", `{"temperature":0.1}`, 0, 128, false},
-		{"override", "third-model", "third-model", "", 0, 128, false},
+		{"inherit", "", "parent-specialist", `{"temperature":0.1}`, 128, 128, false},
+		{"override", "third-model", "third-model", "", 128, 128, false},
 		{"tighten", "", "parent-specialist", `{"temperature":0.1}`, 64, 64, false},
+		{"missing", "", "", "", 0, 0, true},
 		{"widen", "", "", "", 129, 0, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

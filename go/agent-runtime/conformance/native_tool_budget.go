@@ -56,7 +56,7 @@ func runNativeToolBudget(t *testing.T, factory func(*testing.T) ExecutionBudgetS
 			rt := ea1StartRuntime(t, store)
 			actor := kernel.ActorRef{TenantID: "tenant", ActorID: "actor"}
 			thread := kernel.ThreadRef{Kind: "thread", ID: "thread"}
-			start := agent.StartRequest{ID: "run", Actor: actor, Thread: thread, Goal: "finish", Model: "test", ToolKeys: []string{"effect"}}
+			start := agent.StartRequest{MaxModelOutputTokens: 128, ID: "run", Actor: actor, Thread: thread, Goal: "finish", Model: "test", ToolKeys: []string{"effect"}}
 			if tc.child {
 				if _, err := rt.Create(ctx, kernel.CreateRequest{ID: "parent", Kind: "workflow", Budget: &budget.RunEnrollment{ScopeID: "scope", Limits: budget.Limits{MaxLLMCalls: 2, MaxToolCalls: 2, MaxConcurrentRuns: 2}}, Actor: actor, Thread: thread, Goal: "parent", State: json.RawMessage(`{}`)}); err != nil {
 					t.Fatal(err)

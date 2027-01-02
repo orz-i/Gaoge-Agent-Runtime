@@ -18,8 +18,8 @@ import (
 )
 
 func TestKernelMigrateNoOpAndSchemaRejection(t *testing.T) {
-	if kernelsqlite.SchemaVersion() != 18 {
-		t.Fatalf("expected Kernel SchemaVersion=18, got %d", kernelsqlite.SchemaVersion())
+	if kernelsqlite.SchemaVersion() != expectedKernelSchemaVersion {
+		t.Fatalf("expected Kernel SchemaVersion=%d, got %d", expectedKernelSchemaVersion, kernelsqlite.SchemaVersion())
 	}
 
 	dir := testprofile.Dir(t)
@@ -36,29 +36,29 @@ func TestKernelMigrateNoOpAndSchemaRejection(t *testing.T) {
 	if err != nil {
 		t.Fatalf("current-version Migrate failed: %v", err)
 	}
-	if res.FromVersion != 18 || res.ToVersion != 18 || res.Migrated || res.BackupPath != "" {
+	if res.FromVersion != expectedKernelSchemaVersion || res.ToVersion != expectedKernelSchemaVersion || res.Migrated || res.BackupPath != "" {
 		t.Fatalf("unexpected current-version Migrate result: %+v", res)
 	}
 
 	// Future version fails closed without creating a backup.
-	setKernelUserVersion(t, nil, path, 19)
+	setKernelUserVersion(t, nil, path, expectedKernelSchemaVersion+1)
 	futureRes, err := kernelsqlite.Migrate(t.Context(), path)
 	if !errors.Is(err, kernelsqlite.ErrUnsupportedSchema) {
-		t.Fatalf("expected ErrUnsupportedSchema for v19, got %v", err)
+		t.Fatalf("expected ErrUnsupportedSchema for future version, got %v", err)
 	}
 	if futureRes.Migrated || futureRes.BackupPath != "" {
 		t.Fatalf("unexpected future Migrate result: %+v", futureRes)
 	}
 
 	// Older unregistered version creates backup, fails with ErrUnsupportedSchema, and restores cleanly.
-	setKernelUserVersion(t, nil, path, 17)
+	setKernelUserVersion(t, nil, path, 18)
 	before, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	olderRes, err := kernelsqlite.Migrate(t.Context(), path)
 	if !errors.Is(err, kernelsqlite.ErrUnsupportedSchema) {
-		t.Fatalf("expected ErrUnsupportedSchema for v17, got %v", err)
+		t.Fatalf("expected ErrUnsupportedSchema for v18, got %v", err)
 	}
 	if olderRes.Migrated || olderRes.BackupPath == "" {
 		t.Fatalf("expected backup path preserved on failed older migration: %+v", olderRes)

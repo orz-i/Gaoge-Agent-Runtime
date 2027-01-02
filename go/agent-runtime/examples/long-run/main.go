@@ -179,7 +179,8 @@ func measure(ctx context.Context, config settings) (measurements, error) {
 		return measurements{}, err
 	}
 	started := time.Now()
-	_, err = loop.StartRun(ctx, agent.StartRequest{ID: "measured-run", RequestID: "measured-request", Model: "fixture",
+	_, err = loop.StartRun(ctx, agent.StartRequest{
+		MaxModelOutputTokens: 128, ID: "measured-run", RequestID: "measured-request", Model: "fixture",
 		Actor: kernel.ActorRef{TenantID: "fixture", ActorID: "operator"}, Thread: kernel.ThreadRef{Kind: "benchmark", ID: "long-run"},
 		Goal: "Complete the bounded fixture read sequence", ToolKeys: []string{"read"}})
 	if !errors.Is(err, errCommittedReceiptACKLost) || !store.faulted {

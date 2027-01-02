@@ -31,7 +31,7 @@ func TestModelDispatchGuardRechecksAfterConcurrencyWait(t *testing.T) {
 	go func() {
 		close(started)
 		_, callErr := runner.generateModelWithPolicyGuarded(
-			ctx, model.Request{RunID: "pending_dispatch"}, nil,
+			ctx, model.Request{MaxOutputTokens: 128, RunID: "pending_dispatch"}, nil,
 			func(context.Context, model.Request) error {
 				if revoked.Load() {
 					return ErrToolDiscoveryDenied

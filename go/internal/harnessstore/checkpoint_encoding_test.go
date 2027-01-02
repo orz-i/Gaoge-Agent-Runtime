@@ -1,4 +1,4 @@
-package harnesspostgres
+package harnessstore
 
 import (
 	"crypto/sha256"

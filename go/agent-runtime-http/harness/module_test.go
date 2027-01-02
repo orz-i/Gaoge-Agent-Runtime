@@ -150,7 +150,10 @@ func TestSnapshotResponseProjectsManualDelegationMetadataAndChildRun(t *testing.
 			ID: testHarnessTurnID, HostTurn: harness.HostRef{Kind: "conversation_turn", ID: "client-1"},
 			Status: harness.TurnRunning, Revision: 2, CreatedAt: now, UpdatedAt: now,
 		},
-		Config:   harness.ConfigSnapshot{DelegationPolicy: harness.DelegationPolicySnapshot{MaxDepth: 1}},
+		Config: harness.ConfigSnapshot{
+			AgentSpec:        harness.AgentSpec{MaxModelOutputTokens: 1024},
+			DelegationPolicy: harness.DelegationPolicySnapshot{MaxDepth: 1},
+		},
 		Subtasks: []harness.Subtask{{ID: "delegation-1", RunID: "child-run-1", Kind: "delegation", Goal: "Inspect", Status: "running"}},
 	}
 	response, err := snapshotResponse(snapshot)

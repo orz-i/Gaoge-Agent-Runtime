@@ -113,8 +113,10 @@ func TestOpenAPIStartAgentRunOutputCeiling(t *testing.T) {
 		field string
 		valid bool
 	}{
-		{name: "omitted", valid: true},
-		{name: "zero", field: `,"maxModelOutputTokens":0`, valid: true},
+		{name: "omitted"},
+		{name: "zero", field: `,"maxModelOutputTokens":0`},
+		{name: "null", field: `,"maxModelOutputTokens":null`},
+		{name: "minimum", field: `,"maxModelOutputTokens":1`, valid: true},
 		{name: "bounded", field: `,"maxModelOutputTokens":1024`, valid: true},
 		{name: "negative", field: `,"maxModelOutputTokens":-1`},
 		{name: "fractional", field: `,"maxModelOutputTokens":1.5`},

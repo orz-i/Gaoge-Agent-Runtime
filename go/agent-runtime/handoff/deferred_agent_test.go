@@ -51,7 +51,7 @@ func TestDeferredAgentPreparesAndOriginalRunnerContinues(t *testing.T) {
 		t.Fatal(e)
 	}
 	parent := persistHandoffParent(t, rt, verifiedHandoffParent())
-	d := handoff.Delegation{ID: "deferred", MemberID: "local", NativeLocal: true, MemberRevision: "original", ChildRunID: "deferred-child", Goal: "finish", Instructions: "original instructions", Model: "test", ModelOptions: json.RawMessage(`{"temperature":0}`), Status: handoff.StatusQueued}
+	d := handoff.Delegation{MaxModelOutputTokens: 128, ID: "deferred", MemberID: "local", NativeLocal: true, MemberRevision: "original", ChildRunID: "deferred-child", Goal: "finish", Instructions: "original instructions", Model: "test", ModelOptions: json.RawMessage(`{"temperature":0}`), Status: handoff.StatusQueued}
 	// Cancelling the parent Tool context after Prepare must not own the later
 	// worker's context. Preparing a native Run must not dispatch.
 	ctx, cancel := context.WithCancel(t.Context())
@@ -65,7 +65,7 @@ func TestDeferredAgentPreparesAndOriginalRunnerContinues(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	request := agent.StartRequest{ID: d.ChildRunID, Actor: parent.Run.Actor, Thread: parent.Run.Thread, RequestID: parent.Run.ID + ":" + d.ID, LogicalParentRunID: parent.Run.ID, OriginFingerprint: agent.FrozenOriginFingerprint(frozen), Goal: d.Goal, Instructions: d.Instructions, Model: d.Model, ModelOptions: d.ModelOptions, DeadlineAt: parent.Run.DeadlineAt, Limits: d.Limits}
+	request := agent.StartRequest{MaxModelOutputTokens: 128, ID: d.ChildRunID, Actor: parent.Run.Actor, Thread: parent.Run.Thread, RequestID: parent.Run.ID + ":" + d.ID, LogicalParentRunID: parent.Run.ID, OriginFingerprint: agent.FrozenOriginFingerprint(frozen), Goal: d.Goal, Instructions: d.Instructions, Model: d.Model, ModelOptions: d.ModelOptions, DeadlineAt: parent.Run.DeadlineAt, Limits: d.Limits}
 	if !r.VerifyFrozenStartRequest(before, request) || !handoff.VerifiedChildRun(d, parent.Run, before) {
 		t.Fatal("original frozen request changed")
 	}

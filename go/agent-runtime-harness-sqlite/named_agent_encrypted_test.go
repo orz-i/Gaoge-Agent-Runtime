@@ -29,10 +29,11 @@ func TestNamedAgentPrivateSkillsSurviveEncryptedHarnessSchemaV4Reopen(t *testing
 	}
 	selected := harness.ConfigSnapshot{
 
-		DelegationPolicy: harness.DelegationPolicySnapshot{MaxDepth: 2, NamedAgents: []harness.NamedAgentSnapshot{{MemberID: "auditor", MemberRevision: "2026-11-23", AgentSpec: harness.AgentSpec{Model: "private-model",
+		DelegationPolicy: harness.DelegationPolicySnapshot{MaxDepth: 2, NamedAgents: []harness.NamedAgentSnapshot{{MemberID: "auditor", MemberRevision: "2026-11-23", AgentSpec: harness.AgentSpec{
+			MaxModelOutputTokens: 128, Model: "private-model",
 			ToolKeys: []string{"audit.read"},
 			Skills:   []harness.SkillSnapshot{{ID: "sensitive", Revision: 11, Title: "Audit", Markdown: "Private audit instructions stored only in the encrypted Host database"}}}},
-		}}, AgentSpec: harness.AgentSpec{Model: "root-model", Instructions: "root instructions"},
+		}}, AgentSpec: harness.AgentSpec{MaxModelOutputTokens: 128, Model: "root-model", Instructions: "root instructions"},
 	}
 	original, err := harness.SealConfigSnapshot("encrypted-turn", selected, time.Now().UTC())
 	if err != nil {

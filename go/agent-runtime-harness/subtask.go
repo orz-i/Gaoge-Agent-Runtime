@@ -158,9 +158,11 @@ func (runner *Runner) materializeSubtask(ctx context.Context, value Subtask, led
 	if snapshot.Result != nil {
 		value.Result = append(json.RawMessage(nil), snapshot.Result.Content...)
 	}
-	if view, viewErr := agent.ViewState(snapshot); viewErr == nil {
-		value.Model = view.Model
-		value.UsageKnown = ledger != nil
+	if snapshot.Run.Status != kernel.RunStatusCancelled {
+		if view, viewErr := agent.ViewState(snapshot); viewErr == nil {
+			value.Model = view.Model
+			value.UsageKnown = ledger != nil
+		}
 	}
 	if ledger != nil {
 		if _, exists := ledger.Runs[value.RunID]; exists {

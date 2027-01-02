@@ -1,4 +1,4 @@
-package harnesspostgres
+package harnessstore
 
 import (
 	"crypto/sha256"
@@ -9,9 +9,6 @@ import (
 	harness "github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-harness"
 )
 
-// An Application no longer has a selector capable of entering Agent Retry.
-// PostgreSQL rejects all old non-Agent rows at the explicit DDL cutover;
-// after the cut, the original Agent input/attempt remains mandatory.
 func TestAgentOnlySQLRetryRejectsChildAndCorruptedOriginalInput(t *testing.T) {
 	now := time.Date(2026, 11, 23, 0, 0, 0, 0, time.UTC)
 	input := []byte(`{"goal":"original Agent"}`)
@@ -20,7 +17,7 @@ func TestAgentOnlySQLRetryRejectsChildAndCorruptedOriginalInput(t *testing.T) {
 		InputHash: hex.EncodeToString(digest[:]), ExecutionRefID: "original-run",
 		Revision: 1, Attempt: 1, Status: harness.InvocationFailed,
 		CreatedAt: now, UpdatedAt: now}
-	if _, err := invocationToRecord(original); err != nil || !validStoredInvocationRetry(original, 1) {
+	if _, err := InvocationToRecord(original); err != nil || !validStoredInvocationRetry(original, 1) {
 		t.Fatalf("valid agent refused: %v", err)
 	}
 	child := original
@@ -30,7 +27,7 @@ func TestAgentOnlySQLRetryRejectsChildAndCorruptedOriginalInput(t *testing.T) {
 	}
 	wrong := original
 	wrong.InputHash = "invalid-original-hash"
-	if _, err := invocationToRecord(wrong); err == nil {
+	if _, err := InvocationToRecord(wrong); err == nil {
 		t.Fatal("tampered original Agent input accepted for SQL persistence")
 	}
 }

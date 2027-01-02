@@ -109,7 +109,8 @@ func TestOpenAIOriginalToolReplaySurvivesAgentStateAndApprovedRestart(t *testing
 		t.Fatal(err)
 	}
 	waiting, err := first.StartRun(t.Context(), agent.StartRequest{
-		ID: "openai-original-raw-restart", Actor: kernel.ActorRef{TenantID: "audit", ActorID: "tester"},
+		MaxModelOutputTokens: 128,
+		ID:                   "openai-original-raw-restart", Actor: kernel.ActorRef{TenantID: "audit", ActorID: "tester"},
 		Thread: kernel.ThreadRef{Kind: "conversation", ID: "raw-tool-replay"},
 		Goal:   "use lookup and complete", Model: "gpt-reasoning-fixture", ToolKeys: []string{definition.Key},
 	})

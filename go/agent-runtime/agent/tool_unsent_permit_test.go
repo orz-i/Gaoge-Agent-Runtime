@@ -83,7 +83,7 @@ func TestNativeToolPermitPrecedesSharedCapacity(t *testing.T) {
 			}
 			actor := kernel.ActorRef{TenantID: "tenant", ActorID: "actor"}
 			thread := kernel.ThreadRef{Kind: "test", ID: "thread"}
-			req := StartRequest{ID: "permit-root", Actor: actor, Thread: thread, Goal: "read", ToolKeys: []string{"read"}}
+			req := StartRequest{MaxModelOutputTokens: 128, ID: "permit-root", Actor: actor, Thread: thread, Goal: "read", ToolKeys: []string{"read"}}
 			if parented {
 				parent, err := rt.Create(ctx, kernel.CreateRequest{ID: "permit-parent", Kind: "workflow", Actor: actor, Thread: thread, Goal: "parent", State: json.RawMessage("{}"), Budget: &budget.RunEnrollment{ScopeID: "turn", Limits: budget.Limits{MaxToolCalls: 2}}})
 				if err != nil {

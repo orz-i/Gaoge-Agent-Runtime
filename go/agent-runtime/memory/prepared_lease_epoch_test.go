@@ -33,7 +33,7 @@ func TestPreparedRunCanCancelAfterUndispatchedLeaseExpires(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	prepared, err := r.PrepareRun(t.Context(), agent.StartRequest{ID: "prepared", Actor: kernel.ActorRef{TenantID: "t", ActorID: "a"}, Thread: kernel.ThreadRef{Kind: "test", ID: "thread"}, RequestID: "start", Goal: "prepare"})
+	prepared, err := r.PrepareRun(t.Context(), agent.StartRequest{MaxModelOutputTokens: 128, ID: "prepared", Actor: kernel.ActorRef{TenantID: "t", ActorID: "a"}, Thread: kernel.ThreadRef{Kind: "test", ID: "thread"}, RequestID: "start", Goal: "prepare"})
 	if err != nil {
 		t.Fatal(err)
 	}

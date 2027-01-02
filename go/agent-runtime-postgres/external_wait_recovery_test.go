@@ -78,7 +78,7 @@ func externalWaitStoreRecovery(t *testing.T, db *gorm.DB) {
 		return runner
 	}
 	first := compose()
-	waiting, err := first.StartRun(t.Context(), agent.StartRequest{ID: "persisted-wait", Actor: kernel.ActorRef{TenantID: "tenant", ActorID: "actor"}, Thread: kernel.ThreadRef{Kind: "test", ID: "thread"}, Goal: "wait", ToolKeys: []string{"test.persisted_wait"}})
+	waiting, err := first.StartRun(t.Context(), agent.StartRequest{MaxModelOutputTokens: 128, ID: "persisted-wait", Actor: kernel.ActorRef{TenantID: "tenant", ActorID: "actor"}, Thread: kernel.ThreadRef{Kind: "test", ID: "thread"}, Goal: "wait", ToolKeys: []string{"test.persisted_wait"}})
 	if err != nil {
 		t.Fatal(err)
 	}

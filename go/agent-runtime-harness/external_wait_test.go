@@ -45,7 +45,7 @@ func TestLocalDelegationExternalWaitDoesNotPollAndResumesBothCalls(t *testing.T)
 	}
 	store := harness.NewMemoryStore()
 	client := &localExternalDelegationModel{}
-	hostDelegationPolicy0 := hostSelectedAgentPolicy{MemberID: "researcher", Agent: agent.StartRequest{Model: "fixture", ToolKeys: []string{"test.local_external"}}}
+	hostDelegationPolicy0 := hostSelectedAgentPolicy{MemberID: "researcher", Agent: agent.StartRequest{MaxModelOutputTokens: 128, Model: "fixture", ToolKeys: []string{"test.local_external"}}}
 	handler := harness.NewDelegationToolHandler()
 	ready, executions := false, 0
 	registry, err := tools.NewRegistry([]tools.Registration{harness.DelegationToolRegistration(handler), {
@@ -101,7 +101,7 @@ func TestLocalDelegationExternalWaitDoesNotPollAndResumesBothCalls(t *testing.T)
 		HostThread: harness.HostRef{Kind: testThreadKind, ID: "local-external-thread"}, HostTurn: harness.HostRef{Kind: testContextHostKind, ID: "local-external-turn"},
 		Actor: kernel.ActorRef{TenantID: testTenant, ActorID: testActor}, Thread: kernel.ThreadRef{Kind: testThreadKind, ID: "local-external-thread"}, Goal: "delegate calculation",
 		Config: harness.ConfigSnapshot{
-			ToolPolicies: []harness.ToolPolicySnapshot{harness.DelegationToolPolicySnapshot(), {Key: "test.local_external", DefinitionVersion: "v1", ExecutionMode: "local_dispatch"}}, AgentSpec: harness.AgentSpec{Model: "fixture", ToolKeys: []string{harness.DelegationToolKey, "test.local_external"}},
+			ToolPolicies: []harness.ToolPolicySnapshot{harness.DelegationToolPolicySnapshot(), {Key: "test.local_external", DefinitionVersion: "v1", ExecutionMode: "local_dispatch"}}, AgentSpec: harness.AgentSpec{MaxModelOutputTokens: 128, Model: "fixture", ToolKeys: []string{harness.DelegationToolKey, "test.local_external"}},
 		},
 	})
 	if err != nil {

@@ -30,7 +30,8 @@ func TestWorkerResumesProviderPauseAfterRunnerRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	paused, err := runner.StartRun(t.Context(), agent.StartRequest{
-		ID: "provider-pause", RequestID: "provider-pause-request", Goal: "research",
+		MaxModelOutputTokens: 128,
+		ID:                   "provider-pause", RequestID: "provider-pause-request", Goal: "research",
 		Actor:  kernel.ActorRef{TenantID: "tenant", ActorID: "actor"},
 		Thread: kernel.ThreadRef{Kind: "conversation", ID: "provider-pause-thread"},
 	})

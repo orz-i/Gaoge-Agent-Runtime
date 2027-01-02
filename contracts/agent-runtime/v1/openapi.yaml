@@ -422,7 +422,7 @@ components:
     StartAgentRunRequest:
       type: object
       additionalProperties: false
-      required: [thread, input]
+      required: [thread, input, maxModelOutputTokens]
       properties:
         thread: {$ref: '#/components/schemas/ThreadRequest'}
         input: {$ref: '#/components/schemas/TextInputRequest'}
@@ -431,8 +431,8 @@ components:
         maxModelOutputTokens:
           type: integer
           format: int64
-          minimum: 0
-          description: Per-model-response output token ceiling. Zero or omission leaves it unspecified; this is independent of cumulative Run output-token limits.
+          minimum: 1
+          description: The caller must supply a positive output token ceiling for each model response, independent of cumulative Run limits.
         toolKeys:
           type: array
           maxItems: 128

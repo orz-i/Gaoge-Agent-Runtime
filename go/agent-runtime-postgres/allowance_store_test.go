@@ -42,7 +42,8 @@ func TestKernelStoreRetainsBudgetPauseAcrossReopenAndCASGrant(t *testing.T) {
 	ctx := t.Context()
 	first := newLoop()
 	paused, err := first.StartRun(ctx, agent.StartRequest{
-		ID: "durable-budget-run", Actor: kernel.ActorRef{TenantID: "tenant", ActorID: "operator"},
+		MaxModelOutputTokens: 128,
+		ID:                   "durable-budget-run", Actor: kernel.ActorRef{TenantID: "tenant", ActorID: "operator"},
 		Thread: kernel.ThreadRef{Kind: "conversation", ID: "thread"},
 		Goal:   "continue after allowance grant", ToolKeys: []string{"lookup"},
 		CallAllowance: &agent.CallAllowance{LLMCalls: 1, ToolCalls: 2},

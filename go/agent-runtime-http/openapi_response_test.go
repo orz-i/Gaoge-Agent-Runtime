@@ -39,7 +39,7 @@ func (contractHost) HandleInteractionResponse(context.Context, harness.Interacti
 
 func (contractHost) PrepareDelegation(_ context.Context, _ tools.ExecutionRequest, req harness.DelegateRequest) (harness.DelegateRequest, error) {
 	req.MemberRevision = "v1"
-	req.Agent = agent.StartRequest{Model: "review", ToolKeys: []string{"lookup"}}
+	req.Agent = agent.StartRequest{Model: "review", MaxModelOutputTokens: 1024, ToolKeys: []string{"lookup"}}
 	return req, nil
 }
 
@@ -119,7 +119,7 @@ func TestOpenAPIHTTPResponses(t *testing.T) {
 		return request(http.MethodPost, path, body, http.StatusOK)
 	}
 
-	const start = `{"clientRunID":%q,"model":%q,"thread":{"kind":"test","id":"thread"},"input":{"content":"Answer"}}`
+	const start = `{"clientRunID":%q,"model":%q,"maxModelOutputTokens":1024,"thread":{"kind":"test","id":"thread"},"input":{"content":"Answer"}}`
 	request(http.MethodPost, "/agent-runs", fmt.Sprintf(start, "done", "direct"), http.StatusAccepted)
 	get("/runs/done")
 	get("/runs/done/events")
@@ -132,7 +132,7 @@ func TestOpenAPIHTTPResponses(t *testing.T) {
 		HostThread: harness.HostRef{Kind: "conversation", ID: "thread"}, HostTurn: harness.HostRef{Kind: "turn", ID: "review"},
 		Actor: host.actor, Thread: kernel.ThreadRef{Kind: "conversation", ID: "thread"}, Goal: "Review",
 		Config: harness.ConfigSnapshot{
-			AgentSpec:    harness.AgentSpec{Model: "review", ToolKeys: []string{"lookup"}},
+			AgentSpec:    harness.AgentSpec{Model: "review", MaxModelOutputTokens: 1024, ToolKeys: []string{"lookup"}},
 			ToolPolicies: []harness.ToolPolicySnapshot{{Key: "lookup", DefinitionVersion: "v1", ApprovalCapability: "per_call", ApprovalMode: "always"}},
 			SharedBudget: &budget.Limits{MaxLLMCalls: 10, MaxToolCalls: 5, MaxHostedToolCalls: 3, MaxConcurrentDescendants: 2},
 		},

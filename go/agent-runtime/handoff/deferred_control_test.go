@@ -16,7 +16,7 @@ func TestRemoteControlCannotCancelDeferredNativeChild(t *testing.T) {
 		t.Fatal(err)
 	}
 	parent := persistHandoffParent(t, rt, verifiedHandoffParent())
-	local := handoff.Delegation{ID: "local", MemberID: "local", NativeLocal: true, ChildRunID: "deferred-local", Goal: "finish", Model: "test", Status: handoff.StatusQueued}
+	local := handoff.Delegation{MaxModelOutputTokens: 128, ID: "local", MemberID: "local", NativeLocal: true, ChildRunID: "deferred-local", Goal: "finish", Model: "test", Status: handoff.StatusQueued}
 	child, err := c.StartNative(t.Context(), rt, original, parent, local, []byte("{}"))
 	if err != nil || child.Run.Status != kernel.RunStatusRunning || model.calls != 0 {
 		t.Fatalf("original Prepare: %v, calls=%d", err, model.calls)

@@ -139,7 +139,7 @@ func runNativeModelBudget(t *testing.T, factory func(*testing.T) ExecutionBudget
 			if err != nil {
 				t.Fatal(err)
 			}
-			result, callErr := r.StartRun(ctx, agent.StartRequest{ID: "run", Actor: kernel.ActorRef{TenantID: "tenant", ActorID: "actor"}, Thread: kernel.ThreadRef{Kind: "thread", ID: "thread"}, Goal: "finish", Model: "test"})
+			result, callErr := r.StartRun(ctx, agent.StartRequest{MaxModelOutputTokens: 128, ID: "run", Actor: kernel.ActorRef{TenantID: "tenant", ActorID: "actor"}, Thread: kernel.ThreadRef{Kind: "thread", ID: "thread"}, Goal: "finish", Model: "test"})
 			successful := tc.name == "success" || tc.name == "receipt-contended" || tc.name == "receipt-ack"
 			if successful && (callErr != nil || result.Run.Status != kernel.RunStatusCompleted) {
 				t.Fatalf("normal completion: %s %v", result.Run.Status, callErr)

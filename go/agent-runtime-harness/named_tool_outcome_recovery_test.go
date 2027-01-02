@@ -118,7 +118,7 @@ func TestDeferredNamedAgentRecoveredToolResultReachesParent(t *testing.T) {
 				if e != nil {
 					t.Fatal(e)
 				}
-				h, e := harness.NewRunner(harness.Dependencies{Runtime: rt, Agent: native, Store: hs, Clock: fixedClock{}, Handoffs: route, Relations: relations, Budget: shared, DelegationPolicy: hostSelectedAgentPolicy{MemberID: "researcher", MemberRevision: "v3", Agent: agent.StartRequest{Model: "specialist-model", ToolKeys: []string{roleEvidenceTool}, Limits: budget.Limits{MaxLLMCalls: 2}}}})
+				h, e := harness.NewRunner(harness.Dependencies{Runtime: rt, Agent: native, Store: hs, Clock: fixedClock{}, Handoffs: route, Relations: relations, Budget: shared, DelegationPolicy: hostSelectedAgentPolicy{MemberID: "researcher", MemberRevision: "v3", Agent: agent.StartRequest{MaxModelOutputTokens: 128, Model: "specialist-model", ToolKeys: []string{roleEvidenceTool}, Limits: budget.Limits{MaxLLMCalls: 2}}}})
 				if e != nil {
 					t.Fatal(e)
 				}

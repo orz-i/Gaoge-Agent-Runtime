@@ -37,6 +37,9 @@ func (f hostDelegatePolicyFunc) PrepareDelegation(ctx context.Context, execution
 type testDelegationPolicyChain []harness.DelegationToolPolicy
 
 func (policies testDelegationPolicyChain) PrepareDelegation(ctx context.Context, execution tools.ExecutionRequest, request harness.DelegateRequest) (harness.DelegateRequest, error) {
+	if len(policies) == 0 {
+		request.Agent.MaxModelOutputTokens = 128
+	}
 	var err error
 	for _, policy := range policies {
 		request, err = policy.PrepareDelegation(ctx, execution, request)

@@ -160,6 +160,9 @@ func (authority *BudgetAuthority) bindRun(ctx context.Context, runID string) (bu
 // previewModelReservation computes all Tool visibility restrictions against the
 // ledger that would hold this reservation. It does not meter or write quota.
 func (authority *BudgetAuthority) previewModelReservation(ledger budget.Ledger, request model.Request) (model.Request, budget.Reservation, error) {
+	if request.MaxOutputTokens <= 0 {
+		return request, budget.Reservation{}, ErrInvalidRequest
+	}
 	hash, err := model.PhysicalRequestHash(request)
 	if err != nil {
 		return request, budget.Reservation{}, err
@@ -171,7 +174,7 @@ func (authority *BudgetAuthority) previewModelReservation(ledger budget.Ledger, 
 		}
 		reservation = existing
 		if ceiling := existing.Requested.OutputTokens; ceiling > 0 &&
-			(request.MaxOutputTokens == 0 || ceiling < request.MaxOutputTokens) {
+			ceiling < request.MaxOutputTokens {
 			request.MaxOutputTokens = ceiling
 		}
 		request = applyHostedReservation(request, existing.Requested.HostedToolCalls, ledger, existing.RunID)
@@ -180,15 +183,11 @@ func (authority *BudgetAuthority) previewModelReservation(ledger budget.Ledger, 
 		if ledger.HasRunTokenLimits(request.RunID) {
 			// A known output-only limit can be applied even before input is
 			// measured. The total-token ceiling is finalized after counting.
-			ceiling := request.MaxOutputTokens
-			if ceiling == 0 {
-				ceiling = math.MaxInt64
-			}
-			ceiling = remainingOutputCeiling(ledger, request.RunID, 0, ceiling)
+			ceiling := remainingOutputCeiling(ledger, request.RunID, 0, request.MaxOutputTokens)
 			// A zero remaining quota is a ledger admission fact, not a
 			// malformed request or failed Host callback. Keep a valid shape
 			// for the Runtime's pure reservation decision.
-			if ceiling > 0 && ceiling != math.MaxInt64 {
+			if ceiling > 0 {
 				request.MaxOutputTokens = ceiling
 			}
 		}
@@ -240,10 +239,7 @@ func (authority *BudgetAuthority) modelReservation(ctx context.Context, ledger b
 		if admission.InputUpperBound <= 0 || admission.MaxOutputTokens <= 0 {
 			return request, reservation, budget.ErrUnmetered
 		}
-		output := admission.MaxOutputTokens
-		if request.MaxOutputTokens > 0 {
-			output = min(output, request.MaxOutputTokens)
-		}
+		output := min(admission.MaxOutputTokens, request.MaxOutputTokens)
 		// Tighten only to an executable positive ceiling. If even that
 		// cannot fit, return a fully measured candidate; the same ledger
 		// admission rule used at Reserve determines its disposition.

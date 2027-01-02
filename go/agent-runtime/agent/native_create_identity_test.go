@@ -27,9 +27,10 @@ func TestNativeStartRequiresCallerStableRunID(t *testing.T) {
 		t.Fatal(err)
 	}
 	request := agent.StartRequest{
-		Actor:  kernel.ActorRef{TenantID: "t", ActorID: "a"},
-		Thread: kernel.ThreadRef{Kind: "conversation", ID: "thread"},
-		Goal:   "stable create",
+		MaxModelOutputTokens: 128,
+		Actor:                kernel.ActorRef{TenantID: "t", ActorID: "a"},
+		Thread:               kernel.ThreadRef{Kind: "conversation", ID: "thread"},
+		Goal:                 "stable create",
 	}
 	if _, err = runner.StartRun(t.Context(), request); !errors.Is(err, agent.ErrInvalidRequest) ||
 		modelClient.calls != 0 {

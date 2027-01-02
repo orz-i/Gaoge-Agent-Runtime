@@ -399,7 +399,7 @@ func TestModelReceiptPresenceDoesNotChangeToolExecutionAuthority(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
-					final, callErr := runner.StartRun(t.Context(), agent.StartRequest{ID: req.RunID, Actor: kernel.ActorRef{TenantID: "tenant", ActorID: "owner"}, Thread: kernel.ThreadRef{Kind: "test", ID: "presence"}, Goal: "finish", ToolKeys: []string{"lookup"}})
+					final, callErr := runner.StartRun(t.Context(), agent.StartRequest{MaxModelOutputTokens: 128, ID: req.RunID, Actor: kernel.ActorRef{TenantID: "tenant", ActorID: "owner"}, Thread: kernel.ThreadRef{Kind: "test", ID: "presence"}, Goal: "finish", ToolKeys: []string{"lookup"}})
 					if fault != "ordinary" {
 						current, e := rt.Load(t.Context(), req.RunID)
 						if e != nil {

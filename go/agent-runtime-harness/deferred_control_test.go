@@ -33,7 +33,8 @@ func testDeferredBoundedAgentCancellation(t *testing.T, withHostApprovalPolicy b
 	m := &roleBudgetModel{}
 	policy := hostSelectedAgentPolicy{
 		MemberID: "researcher", MemberRevision: "v3",
-		Agent: agent.StartRequest{Model: "specialist-model", Instructions: "Original bounded child", ToolKeys: []string{roleEvidenceTool},
+		Agent: agent.StartRequest{
+			MaxModelOutputTokens: 128, Model: "specialist-model", Instructions: "Original bounded child", ToolKeys: []string{roleEvidenceTool},
 			Limits: budget.Limits{MaxLLMCalls: 2}},
 	}
 	compose := func() (*harness.Runner, *kernel.Runtime, error) {

@@ -17,7 +17,7 @@ func TestAuditHandoffKernelCanonicalInputs(t *testing.T) {
 				t.Fatal(err)
 			}
 			parent := kernel.Snapshot{Run: kernel.Run{ID: "parent", Actor: kernel.ActorRef{TenantID: "tenant", ActorID: "actor"}, Thread: kernel.ThreadRef{Kind: "chat", ID: "thread"}}}
-			d := handoff.Delegation{ID: "delegation", MemberID: "member", NativeLocal: true, ChildRunID: "child", Goal: "task", Status: handoff.StatusQueued}
+			d := handoff.Delegation{MaxModelOutputTokens: 128, ID: "delegation", MemberID: "member", NativeLocal: true, ChildRunID: "child", Goal: "task", Status: handoff.StatusQueued}
 			switch field {
 			case "goal":
 				d.Goal = " task "

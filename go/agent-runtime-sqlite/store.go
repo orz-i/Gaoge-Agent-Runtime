@@ -8,14 +8,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math"
-	"strconv"
 	"strings"
 	"time"
 
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/budget/sqlledger"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel/statehistory"
+	"github.com/orz-i/Gaoge-Agent-Runtime/go/internal/kernelstore"
 )
 
 type encodedRecord struct {
@@ -46,69 +45,30 @@ func encodeRecord(record kernel.Record) (encodedRecord, error) {
 		return encodedRecord{}, err
 	}
 	value := encodedRecord{run: run, state: append([]byte(nil), record.State...)}
-	if record.Checkpoint != nil {
-		value.checkpoint, err = json.Marshal(record.Checkpoint)
-		if err != nil {
-			return encodedRecord{}, err
-		}
+	value.checkpoint, err = kernelstore.OptionalJSON(record.Checkpoint)
+	if err != nil {
+		return encodedRecord{}, err
 	}
-	if record.Result != nil {
-		value.result, err = json.Marshal(record.Result)
-		if err != nil {
-			return encodedRecord{}, err
-		}
+	value.result, err = kernelstore.OptionalJSON(record.Result)
+	if err != nil {
+		return encodedRecord{}, err
 	}
 	return value, nil
 }
 
-type persistedEvent struct {
-	Type             string          `json:"type"`
-	Message          string          `json:"message,omitempty"`
-	Data             json.RawMessage `json:"data,omitempty"`
-	Wakeup           bool            `json:"wakeup,omitempty"`
-	WakeupAt         *time.Time      `json:"wakeupAt,omitempty"`
-	WakeupGeneration uint64          `json:"wakeupGeneration,omitempty"`
-}
-
 func encodeEvents(drafts []kernel.EventDraft) ([]byte, error) {
-	values := make([]persistedEvent, len(drafts))
-	for i, draft := range drafts {
-		if len(draft.Data) != 0 && !json.Valid(draft.Data) {
-			return nil, ErrInvalidRecord
-		}
+	for _, draft := range drafts {
 		if draft.WakeupAt != nil {
 			if _, err := storedNanoseconds(*draft.WakeupAt); err != nil {
 				return nil, err
 			}
 		}
-		values[i] = persistedEvent{
-			Type: draft.Type, Message: draft.Message,
-			Data:   append(json.RawMessage(nil), draft.Data...),
-			Wakeup: draft.Wakeup, WakeupAt: draft.WakeupAt,
-			WakeupGeneration: draft.WakeupGeneration,
-		}
 	}
-	return json.Marshal(values)
-}
-
-func decodeEvents(raw []byte) ([]kernel.EventDraft, error) {
-	var events []persistedEvent
-	if err := json.Unmarshal(raw, &events); err != nil {
-		return nil, fmt.Errorf("%w: persisted transition events: %w", ErrInvalidRecord, err)
+	encoded, err := kernelstore.EncodeTransition(drafts)
+	if err != nil {
+		return nil, fmt.Errorf("%w: transition events: %w", ErrInvalidRecord, err)
 	}
-	result := make([]kernel.EventDraft, 0, len(events))
-	for _, event := range events {
-		if len(event.Data) != 0 && !json.Valid(event.Data) {
-			return nil, ErrInvalidRecord
-		}
-		result = append(result, kernel.EventDraft{
-			Type: event.Type, Message: event.Message,
-			Data:   append(json.RawMessage(nil), event.Data...),
-			Wakeup: event.Wakeup, WakeupAt: event.WakeupAt,
-			WakeupGeneration: event.WakeupGeneration,
-		})
-	}
-	return result, nil
+	return encoded, nil
 }
 
 func commitFingerprint(encoded encodedRecord, transitionEvents []byte) string {
@@ -152,7 +112,7 @@ func writeReady(ctx context.Context, tx *sql.Tx, run kernel.Run, events []kernel
 	if !kernel.NeedsTransitionProjection(run.Status, events) {
 		return nil
 	}
-	workID := transitionID(run.ID, run.Revision)
+	workID := kernelstore.TransitionID(run.ID, run.Revision)
 	fingerprint := readyPayloadFingerprint(workID, run.ID, string(run.Kind), string(run.Status),
 		run.Revision, timestamp, encodedEvents)
 	_, err = tx.ExecContext(ctx,
@@ -171,10 +131,6 @@ func writeCommitProof(ctx context.Context, tx *sql.Tx, run kernel.Run, fingerpri
 		`INSERT INTO runtime_commit_proofs(run_id,revision,fingerprint,committed_ns)
 		  VALUES(?,?,?,?)`, run.ID, run.Revision, fingerprint, timestamp)
 	return err
-}
-
-func transitionID(runID string, revision uint64) string {
-	return runID + ":" + strconv.FormatUint(revision, 10)
 }
 
 type queryRow interface{ Scan(...any) error }
@@ -196,39 +152,11 @@ func decodeSnapshot(ctx context.Context, q schemaQuery, row queryRow, selected *
 	if run.Revision != uint64(revision) || run.ID == "" {
 		return kernel.Snapshot{}, ErrInvalidRecord
 	}
-	hot, manifest, e := statehistory.OpenPhysical(state)
-	if e != nil {
-		return kernel.Snapshot{}, fmt.Errorf("%w: %s", ErrInvalidRecord, e.Error())
-	}
-	if selected != nil {
-		*selected = manifest
-	}
-	if !manifest.Empty() {
-		state, e = statehistory.Restore(hot, manifest, func(stream int, gen uint64, count int) ([]json.RawMessage, error) {
-			return sqliteReadHistory(ctx, q, run.ID, stream, gen, count)
-		})
-		if e != nil {
-			return kernel.Snapshot{}, fmt.Errorf("%w: %s", ErrInvalidRecord, e.Error())
-		}
-	}
-
-	// database/sql.Scan into *[]byte already makes an independent,
-	// caller-owned copy (unlike RawBytes). Transfer that buffer to the
-	// Snapshot: cloning it again only adds a full-State allocation.
-	snapshot := kernel.Snapshot{Run: run, State: json.RawMessage(state), EventHead: head}
-	if len(checkpoint) > 0 {
-		var value kernel.Checkpoint
-		if err := json.Unmarshal(checkpoint, &value); err != nil {
-			return kernel.Snapshot{}, fmt.Errorf("%w: checkpoint: %w", ErrInvalidRecord, err)
-		}
-		snapshot.Checkpoint = &value
-	}
-	if len(result) > 0 {
-		var value kernel.Result
-		if err := json.Unmarshal(result, &value); err != nil {
-			return kernel.Snapshot{}, fmt.Errorf("%w: result: %w", ErrInvalidRecord, err)
-		}
-		snapshot.Result = &value
+	snapshot, err := kernelstore.Snapshot(run, head, state, checkpoint, result, func(stream int, gen uint64, count int) ([]json.RawMessage, error) {
+		return sqliteReadHistory(ctx, q, run.ID, stream, gen, count)
+	}, selected)
+	if err != nil {
+		return kernel.Snapshot{}, fmt.Errorf("%w: %w", ErrInvalidRecord, err)
 	}
 	return snapshot, nil
 }
@@ -319,6 +247,9 @@ func (s *Store) Load(ctx context.Context, runID string) (kernel.Snapshot, error)
 
 // Commit atomically compares Run/fence, original operation and ledger.
 func (s *Store) Commit(ctx context.Context, id string, rev uint64, m kernel.StoreMutation, a kernel.CommitAuthority) (kernel.Snapshot, bool, error) {
+	if s == nil || s.db == nil || ctx == nil {
+		return kernel.Snapshot{}, false, kernel.ErrInvalidInput
+	}
 	if e := a.Validate(id, rev, m); e != nil {
 		return kernel.Snapshot{}, false, e
 	}
@@ -332,10 +263,7 @@ func (s *Store) Commit(ctx context.Context, id string, rev uint64, m kernel.Stor
 	if e != nil {
 		return kernel.Snapshot{}, false, e
 	}
-	if current.Run.Revision != rev {
-		return kernel.Snapshot{}, false, kernel.ErrConflict
-	}
-	if e = kernel.ValidateEffectCommit(current, m, a); e != nil {
+	if e = kernelstore.CheckRevision(current, rev, m, a); e != nil {
 		return kernel.Snapshot{}, false, e
 	}
 	var epoch, expiry, quarantine int64
@@ -348,32 +276,13 @@ func (s *Store) Commit(ctx context.Context, id string, rev uint64, m kernel.Stor
 	if e != nil {
 		return kernel.Snapshot{}, false, e
 	}
-	revoked := false
-	if !a.ReceiptOnly() && (a.Control == nil || a.Control.Kind != kernel.ControlCancel && a.Control.Kind != kernel.ControlDeadline) {
-		if quarantine != 0 {
-			return kernel.Snapshot{}, false, kernel.ErrExecutionQuarantined
-		}
-		if e = sqliteValidateLiveRunOwners(ctx, tx, current.Run); e != nil {
-			return kernel.Snapshot{}, false, e
-		}
+	stored := sqliteExecutionLease(id, epoch, owner, token, expiry)
+	revoked, e := kernelstore.CheckAuthority(current, m, a, stored, quarantine != 0, time.UnixMilli(now).UTC())
+	if e != nil {
+		return kernel.Snapshot{}, false, e
 	}
-	if a.Control != nil {
-		if e = kernel.ValidateControl(current, *a.Control, m, time.UnixMilli(now).UTC()); e != nil {
-			return kernel.Snapshot{}, false, e
-		}
-		if epoch == math.MaxInt64 {
-			return kernel.Snapshot{}, false, kernel.ErrExecutionConflict
-		}
-		revoked = epoch > 0
-	} else if !a.ReceiptOnly() {
-		if a.Lease == nil {
-			if epoch > 0 || m.Ledger != nil || len(m.Effects) > 0 && !a.AllowsRemoteEffects(current.Run.Kind) {
-				return kernel.Snapshot{}, false, kernel.ErrExecutionRequired
-			}
-		} else if uint64(epoch) != a.Lease.Epoch || owner != a.Lease.OwnerID || token != a.Lease.LeaseID || expiry <= now {
-			return kernel.Snapshot{}, false, kernel.ErrExecutionConflict
-		}
-		if e = a.ValidateExecutionStatus(current.Run, m.Record.Run.Status); e != nil {
+	if kernelstore.NeedsLiveOwners(a) {
+		if e = sqliteValidateLiveRunOwners(ctx, tx, current.Run); e != nil {
 			return kernel.Snapshot{}, false, e
 		}
 	}
@@ -395,28 +304,14 @@ func (s *Store) Commit(ctx context.Context, id string, rev uint64, m kernel.Stor
 	if e != nil {
 		return kernel.Snapshot{}, false, e
 	}
-	if e = kernel.PlanStoppedEffects(&m, a, effects); e != nil {
+	if e = kernelstore.PlanEffects(&m, a, effects, func(effectID string) (bool, error) {
+		var found bool
+		err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM runtime_effects WHERE effect_id=?)`, effectID).Scan(&found)
+		return found, err
+	}); e != nil {
 		return kernel.Snapshot{}, false, e
 	}
-	seen := map[string]bool{}
-	for _, c := range m.Effects {
-		if seen[c.After.ID] {
-			return kernel.Snapshot{}, false, kernel.ErrInvalidInput
-		}
-		seen[c.After.ID] = true
-		var old *kernel.Effect
-		if v, ok := effects[c.After.ID]; ok {
-			old = &v
-		}
-		if e = kernel.PlanEffect(old, c, id, a.ReceiptOnly()); e != nil {
-			return kernel.Snapshot{}, false, e
-		}
-		effects[c.After.ID] = c.After
-	}
-	if e = kernel.ValidateEffectFrontier(m.Record.Run, effects); e != nil {
-		return kernel.Snapshot{}, false, e
-	}
-	if m.Record.Run.Status == kernel.RunStatusCompleted || m.Record.Run.Status == kernel.RunStatusFailed || m.Record.Run.Status == kernel.RunStatusCancelled {
+	if kernelstore.Terminal(m.Record.Run.Status) {
 		var count int
 		e = tx.QueryRowContext(ctx, `SELECT count(*) FROM runtime_runs WHERE (json_extract(CAST(run_json AS TEXT),'$.parentRunID')=? OR json_extract(CAST(run_json AS TEXT),'$.logicalParentRunID')=?) AND status NOT IN ('completed','failed','cancelled')`, id, id).Scan(&count)
 		if e != nil {
@@ -427,22 +322,23 @@ func (s *Store) Commit(ctx context.Context, id string, rev uint64, m kernel.Stor
 		}
 	}
 	accounting := sqlledger.Store{DB: tx}
-	ledger, e := kernel.PlanRunBudgetMutation(ctx, accounting, current.Run, m, a.Control != nil)
-	if e != nil {
+	if e = kernelstore.ApplyBudget(ctx, accounting, current.Run, m, a.Control != nil); e != nil {
 		return kernel.Snapshot{}, false, e
 	}
-	if e = accounting.Apply(ctx, id, ledger); e != nil {
-		return kernel.Snapshot{}, false, e
-	}
-	for _, c := range m.Effects {
+	if e = kernelstore.WriteEffects(m.Effects, func(c kernel.EffectChange) (int64, error) {
+		var result sql.Result
+		var err error
 		if c.Before == nil {
-			_, e = tx.ExecContext(ctx, `INSERT INTO runtime_effects(effect_id,run_id,kind,phase,input_json,outcome_json) VALUES(?,?,?,?,?,?)`, c.After.ID, id, c.After.Kind, c.After.Phase, []byte(c.After.Input), []byte(c.After.Outcome))
+			result, err = tx.ExecContext(ctx, `INSERT INTO runtime_effects(effect_id,run_id,kind,phase,input_json,outcome_json) VALUES(?,?,?,?,?,?)`, c.After.ID, id, c.After.Kind, c.After.Phase, []byte(c.After.Input), []byte(c.After.Outcome))
 		} else {
-			_, e = tx.ExecContext(ctx, `UPDATE runtime_effects SET phase=?,outcome_json=? WHERE effect_id=? AND run_id=? AND phase=?`, c.After.Phase, []byte(c.After.Outcome), c.After.ID, id, c.Before.Phase)
+			result, err = tx.ExecContext(ctx, `UPDATE runtime_effects SET phase=?,outcome_json=? WHERE effect_id=? AND run_id=? AND phase=?`, c.After.Phase, []byte(c.After.Outcome), c.After.ID, id, c.Before.Phase)
 		}
-		if e != nil {
-			return kernel.Snapshot{}, false, conflictOrDatabaseError(e)
+		if err != nil {
+			return 0, conflictOrDatabaseError(err)
 		}
+		return result.RowsAffected()
+	}); e != nil {
+		return kernel.Snapshot{}, false, e
 	}
 	encoded, e := encodeRecord(m.Record)
 	if e != nil {

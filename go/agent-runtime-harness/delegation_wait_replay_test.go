@@ -18,6 +18,7 @@ func (policy *countingFrozenDelegationPolicy) PrepareDelegation(
 	_ context.Context, _ tools.ExecutionRequest, request DelegateRequest,
 ) (DelegateRequest, error) {
 	policy.calls++
+	request.Agent.MaxModelOutputTokens = 128
 	request.Goal += " [host-approved]"
 	return request, nil
 }
@@ -48,7 +49,8 @@ func TestPreparedDelegationReusesFrozenWaitingOrStartedIntent(t *testing.T) {
 				t.Fatalf("initial preparation=%+v calls=%d err=%v", prepared, policy.calls, err)
 			}
 			delegation := handoff.Delegation{
-				ID: delegationToolID(invocation, callID), MemberID: prepared.MemberID, Goal: prepared.Goal,
+				MaxModelOutputTokens: 128,
+				ID:                   delegationToolID(invocation, callID), MemberID: prepared.MemberID, Goal: prepared.Goal,
 				ChildRunID: "not-started-child", Status: handoff.StatusQueued,
 			}
 			if _, err = runner.recordDelegationItem(t.Context(), turn, invocation, delegation, status, ""); err != nil {

@@ -18,6 +18,7 @@ const request: StartAgentRunRequest = {
   clientRunID: "client-run-1",
   maxModelOutputTokens: 1024,
 };
+const ceiling: number = request.maxModelOutputTokens;
 const started: Promise<RunSnapshotDTO> = client.agent.start(request);
 const snapshot: Promise<RunSnapshotDTO> = client.runs.get("run-1");
 const pendingTool: PendingToolDTO = { kind: "external_result", callID: "call-1", toolKey: "test.external", ready: false };
@@ -31,4 +32,4 @@ const subtask: Promise<HarnessTurnSnapshotDTO> = client.harness.turns.cancelSubt
 const approval: Promise<HarnessTurnSnapshotDTO> = client.harness.turns.resolveSubtaskApproval(
   "turn-1", "child-1", "checkpoint-1", "approve", "reviewed",
 );
-void [started, snapshot, events, cancelled, feed, hostKind, turn, subtask, approval, pendingTool, waitPhase];
+void [ceiling, started, snapshot, events, cancelled, feed, hostKind, turn, subtask, approval, pendingTool, waitPhase];

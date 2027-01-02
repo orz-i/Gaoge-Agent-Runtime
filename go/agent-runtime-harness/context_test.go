@@ -101,7 +101,7 @@ func TestHarnessBuildsAndInjectsContextCheckpoint(t *testing.T) {
 		HostTurn:   harness.HostRef{Kind: testContextHostKind, ID: "turn-context"},
 		Actor:      kernel.ActorRef{TenantID: "tenant", ActorID: "actor"},
 		Thread:     kernel.ThreadRef{Kind: "conversation", ID: "thread-context"},
-		Goal:       testContextQuestion, Config: harness.ConfigSnapshot{AgentSpec: harness.AgentSpec{Instructions: "environment instructions"}},
+		Goal:       testContextQuestion, Config: harness.ConfigSnapshot{AgentSpec: harness.AgentSpec{MaxModelOutputTokens: 128, Instructions: "environment instructions"}},
 		Context: seed,
 	})
 	if err != nil {
@@ -143,7 +143,7 @@ func TestHarnessAppendsConversationDeltaAcrossTurnsWithoutChangingGeneration(t *
 	common := harness.StartRequest{
 		HostThread: harness.HostRef{Kind: "conversation", ID: "thread-prefix"},
 		Actor:      kernel.ActorRef{TenantID: "tenant", ActorID: "actor"},
-		Thread:     kernel.ThreadRef{Kind: "conversation", ID: "thread-prefix"}, Config: harness.ConfigSnapshot{},
+		Thread:     kernel.ThreadRef{Kind: "conversation", ID: "thread-prefix"}, Config: harness.ConfigSnapshot{AgentSpec: harness.AgentSpec{MaxModelOutputTokens: 128}},
 	}
 	first := common
 	first.HostTurn = harness.HostRef{Kind: testContextHostKind, ID: "turn-1"}
@@ -298,7 +298,7 @@ func newSourceDeltaHarnessFixture(t *testing.T, threadID string) sourceDeltaHarn
 		common: harness.StartRequest{
 			HostThread: harness.HostRef{Kind: "conversation", ID: threadID},
 			Actor:      kernel.ActorRef{TenantID: "tenant", ActorID: "actor"},
-			Thread:     kernel.ThreadRef{Kind: "conversation", ID: threadID}, Config: harness.ConfigSnapshot{},
+			Thread:     kernel.ThreadRef{Kind: "conversation", ID: threadID}, Config: harness.ConfigSnapshot{AgentSpec: harness.AgentSpec{MaxModelOutputTokens: 128}},
 		},
 	}
 }
@@ -441,7 +441,7 @@ func runToolResultContextHarness(t *testing.T) (harness.Snapshot, *toolResultCap
 		Goal:       testContextQuestion,
 		Config: harness.ConfigSnapshot{
 
-			ToolPolicies: []harness.ToolPolicySnapshot{{Key: testStoryListUnitsKey, DefinitionVersion: "v1"}}, AgentSpec: harness.AgentSpec{Instructions: "environment instructions", Model: "model", ToolKeys: []string{testStoryListUnitsKey}},
+			ToolPolicies: []harness.ToolPolicySnapshot{{Key: testStoryListUnitsKey, DefinitionVersion: "v1"}}, AgentSpec: harness.AgentSpec{MaxModelOutputTokens: 128, Instructions: "environment instructions", Model: "model", ToolKeys: []string{testStoryListUnitsKey}},
 		},
 		Context: seed,
 	})

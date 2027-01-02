@@ -4,8 +4,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
-
-	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
 )
 
 // readyPayloadFingerprint binds the immutable identity and transition payload.
@@ -24,9 +22,4 @@ func readyPayloadFingerprint(workID, runID, kind, status string, revision uint64
 		_, _ = digest.Write(part)
 	}
 	return hex.EncodeToString(digest.Sum(nil))
-}
-
-func validProjectedTransition(workID, runID string, revision uint64, status kernel.RunStatus, events []kernel.EventDraft) bool {
-	return revision > 0 && workID == transitionID(runID, revision) &&
-		kernel.NeedsTransitionProjection(status, events)
 }

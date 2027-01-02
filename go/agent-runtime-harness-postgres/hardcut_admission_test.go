@@ -24,7 +24,7 @@ func TestHardcutAdmissionMetadataSurvivesSQLJSONAndFencesChangedTurn(t *testing.
 	initial := harness.ConfigSnapshot{
 		AdmissionHash: strings.Repeat("a", 64),
 		InputMessage:  &harness.HostRef{Kind: "message", ID: "user-admission"},
-		OutputMessage: &harness.HostRef{Kind: "message", ID: "assistant-admission"}, AgentSpec: harness.AgentSpec{Model: "fixture"},
+		OutputMessage: &harness.HostRef{Kind: "message", ID: "assistant-admission"}, AgentSpec: harness.AgentSpec{MaxModelOutputTokens: 128, Model: "fixture"},
 	}
 	config, err := harness.SealConfigSnapshot("admission-turn", initial, now)
 	if err != nil {

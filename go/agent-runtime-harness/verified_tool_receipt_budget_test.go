@@ -102,7 +102,7 @@ func TestVerifiedToolOutcomeSettlementIsIdempotentAndFrozen(t *testing.T) {
 				return r
 			}
 			r := makeRunner(fault, true)
-			started, e := r.StartRun(ctx, agent.StartRequest{ID: "hosted-run", RequestID: "req", Actor: kernel.ActorRef{TenantID: "tenant", ActorID: "user"}, Thread: kernel.ThreadRef{Kind: "test", ID: "thread"}, Goal: "read", ToolKeys: []string{"local.read"}})
+			started, e := r.StartRun(ctx, agent.StartRequest{MaxModelOutputTokens: 128, ID: "hosted-run", RequestID: "req", Actor: kernel.ActorRef{TenantID: "tenant", ActorID: "user"}, Thread: kernel.ThreadRef{Kind: "test", ID: "thread"}, Goal: "read", ToolKeys: []string{"local.read"}})
 			if e != nil || started.Run.Status != kernel.RunStatusRunning || physical != 1 || len(m.requests) != 1 {
 				t.Fatal("original held call not reached", e, started.Run.Status, physical)
 			}

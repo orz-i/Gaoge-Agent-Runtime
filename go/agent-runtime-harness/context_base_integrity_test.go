@@ -26,7 +26,7 @@ func TestContextBaseAgentOnlyNilSeedAdmissionAndConfigGolden(t *testing.T) {
 		Thread:     kernel.ThreadRef{Kind: "conversation", ID: "legacy-thread"},
 		RequestID:  "legacy-request", Goal: "hello", Context: seed,
 	}
-	config := ConfigSnapshot{DelegationPolicy: DelegationPolicySnapshot{MaxDepth: 4}, AgentSpec: AgentSpec{Model: "fixture", Instructions: "static instructions"}}
+	config := ConfigSnapshot{DelegationPolicy: DelegationPolicySnapshot{MaxDepth: 4}, AgentSpec: AgentSpec{MaxModelOutputTokens: 128, Model: "fixture", Instructions: "static instructions"}}
 	normalized, err := sealStartAdmission(request, &config, rootAdmission{})
 	if err != nil {
 		t.Fatal(err)
@@ -43,7 +43,7 @@ func TestContextBaseAgentOnlyNilSeedAdmissionAndConfigGolden(t *testing.T) {
 	// New admission and Config identities are exact; ContextSeed is unchanged.
 	const oldSeedJSON = `{"sourcePath":["source-1"],"instructions":"history instructions","entries":[{"id":"entry-1","turnID":"source-turn","sourceID":"source-1","required":true,"message":{"role":"user","content":[{"kind":"text","text":"hello"}]}}]}`
 	if string(seedJSON) != oldSeedJSON || sealed.AdmissionHash != "030a3f6006f4b99a48bcc646a402c78d1fbafad87647f6a6631992da9d0e2564" ||
-		sealed.ContentHash != "c2983347b575a679074c304379aba4fdbfe178c752c070f3588ee78b11090e67" || sealed.ID != "hcfg_c2983347b575a679074c3043" {
+		sealed.ContentHash != "57acdf8067e28bbb142053dbdada232da4414f7fac479cc3f47f8e6989c7affe" || sealed.ID != "hcfg_57acdf8067e28bbb142053db" {
 		t.Fatalf("unified allowance admission or Config identity drifted: seed=%s admission=%s config=%s id=%s", seedJSON, sealed.AdmissionHash, sealed.ContentHash, sealed.ID)
 	}
 	raw, err := json.Marshal(sealed)
@@ -77,7 +77,7 @@ func contextBaseIntegrityBinding() *ContextBaseBinding {
 
 func TestContextBaseSealedIdentityClonesAndAuthenticatesEveryPlanField(t *testing.T) {
 	input := contextBaseIntegrityBinding()
-	sealed, err := SealConfigSnapshot("bound-turn", ConfigSnapshot{ContextBase: input}, time.Date(2026, 11, 20, 0, 0, 0, 0, time.UTC))
+	sealed, err := SealConfigSnapshot("bound-turn", ConfigSnapshot{AgentSpec: AgentSpec{MaxModelOutputTokens: 128}, ContextBase: input}, time.Date(2026, 11, 20, 0, 0, 0, 0, time.UTC))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -134,11 +134,11 @@ func TestContextBaseSealedIdentityClonesAndAuthenticatesEveryPlanField(t *testin
 
 func TestContextBaseKnownNoneDiffersFromLegacyAbsentMetadata(t *testing.T) {
 	now := time.Date(2026, 11, 20, 0, 0, 0, 0, time.UTC)
-	absent, err := SealConfigSnapshot("same-turn", ConfigSnapshot{}, now)
+	absent, err := SealConfigSnapshot("same-turn", ConfigSnapshot{AgentSpec: AgentSpec{MaxModelOutputTokens: 128}}, now)
 	if err != nil {
 		t.Fatal(err)
 	}
-	knownNone, err := SealConfigSnapshot("same-turn", ConfigSnapshot{ContextBase: &ContextBaseBinding{}}, now)
+	knownNone, err := SealConfigSnapshot("same-turn", ConfigSnapshot{AgentSpec: AgentSpec{MaxModelOutputTokens: 128}, ContextBase: &ContextBaseBinding{}}, now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -181,7 +181,7 @@ func TestContextBaseRejectsMalformedSourceAndPlanBeforeSealing(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			binding := contextBaseIntegrityBinding()
 			mutate(binding)
-			if _, err := SealConfigSnapshot("bad-plan", ConfigSnapshot{ContextBase: binding}, time.Now()); !errors.Is(err, ErrInvalidRequest) {
+			if _, err := SealConfigSnapshot("bad-plan", ConfigSnapshot{AgentSpec: AgentSpec{MaxModelOutputTokens: 128}, ContextBase: binding}, time.Now()); !errors.Is(err, ErrInvalidRequest) {
 				t.Fatalf("malformed plan obtained a sealed Config: %v", err)
 			}
 		})
@@ -204,7 +204,7 @@ func TestContextBasePreservesExistingLargeSourceIdentityDomain(t *testing.T) {
 	if err := validateContextBaseBinding(binding); err != nil {
 		t.Fatalf("derived binding narrowed the existing SourceID domain: %v", err)
 	}
-	if _, err := SealConfigSnapshot("large-source", ConfigSnapshot{ContextBase: binding}, time.Now()); err != nil {
+	if _, err := SealConfigSnapshot("large-source", ConfigSnapshot{AgentSpec: AgentSpec{MaxModelOutputTokens: 128}, ContextBase: binding}, time.Now()); err != nil {
 		t.Fatalf("ordinary large SourceID cannot be frozen: %v", err)
 	}
 	if err := runtimecontext.ValidateWorkingState(&runtimecontext.WorkingState{Version: 1, Source: *binding.Source}); !errors.Is(err, runtimecontext.ErrInvalidInput) {

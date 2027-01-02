@@ -122,6 +122,9 @@ func (runner *Runner) authorizeDelegation(ctx context.Context, execution tools.E
 	if err != nil {
 		return DelegateRequest{}, err
 	}
+	if !request.Remote && request.Agent.MaxModelOutputTokens <= 0 {
+		return DelegateRequest{}, ErrInvalidRequest
+	}
 	request.hostAuthorized = true
 	return request, nil
 }
@@ -236,23 +239,16 @@ func (runner *Runner) prepareDelegation(
 	// In a nested handoff the immediate parent may run a different Model from
 	// the Turn root. ModelOptions and local Tool visibility belong to that
 	// parent, not a second resolution of the root Config catalog.
-	parentModel, parentOptions, parentLimits := config.Model, config.ModelOptions, config.Limits
-	parentOutputCeiling := config.MaxModelOutputTokens
 	parentView, viewErr := agent.ViewState(parent)
-	if viewErr == nil {
-		parentModel, parentOptions, parentLimits = parentView.Model, parentView.ModelOptions, parentView.Budget.Limits
-		parentOutputCeiling = parentView.MaxModelOutputTokens
-	} else if invocation.ParentItemID != "" {
+	if viewErr != nil || (invocation.ParentItemID == "" && parentView.MaxModelOutputTokens != config.MaxModelOutputTokens) {
 		return handoff.Delegation{}, parent, ErrConflict
 	}
-	delegation.Model = firstNonEmpty(a.Model, parentModel)
-	delegation.MaxModelOutputTokens = parentOutputCeiling
-	if a.MaxModelOutputTokens > 0 {
-		if parentOutputCeiling > 0 && a.MaxModelOutputTokens > parentOutputCeiling {
-			return handoff.Delegation{}, parent, ErrInvalidRequest
-		}
-		delegation.MaxModelOutputTokens = a.MaxModelOutputTokens
+	if a.MaxModelOutputTokens <= 0 || a.MaxModelOutputTokens > parentView.MaxModelOutputTokens {
+		return handoff.Delegation{}, parent, ErrInvalidRequest
 	}
+	parentModel, parentOptions, parentLimits := parentView.Model, parentView.ModelOptions, parentView.Budget.Limits
+	delegation.Model = firstNonEmpty(a.Model, parentModel)
+	delegation.MaxModelOutputTokens = a.MaxModelOutputTokens
 	if a.Model == "" || a.Model == parentModel {
 		delegation.ModelOptions = append(json.RawMessage(nil), parentOptions...)
 	} else {

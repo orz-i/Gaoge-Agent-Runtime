@@ -1,6 +1,7 @@
 package agenthttp
 
 import (
+	"encoding/json"
 	"errors"
 	stdhttp "net/http"
 	"strings"
@@ -8,6 +9,7 @@ import (
 	"github.com/gin-gonic/gin"
 	runtimehttp "github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-http"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/agent"
+	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/jsoncontract"
 )
 
 type Dependencies struct {
@@ -42,7 +44,20 @@ type StartRunRequest struct {
 	Model       string                       `json:"model" binding:"omitempty,max=128"`
 	ToolKeys    []string                     `json:"toolKeys" binding:"omitempty,max=128,dive,max=255"`
 	// MaxModelOutputTokens limits each model response, independently of Run usage.
-	MaxModelOutputTokens int64 `json:"maxModelOutputTokens,omitempty" binding:"gte=0"`
+	MaxModelOutputTokens int64 `json:"maxModelOutputTokens" binding:"required,gt=0"`
+}
+
+// ValidateStrictJSONBody prevents case folding and duplicate members from
+// replacing the caller's explicit per-response limit during JSON decoding.
+func (*StartRunRequest) ValidateStrictJSONBody(raw []byte) error {
+	if err := jsoncontract.ValidateUniqueJSONKeys(raw); err != nil {
+		return err
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil || fields["maxModelOutputTokens"] == nil {
+		return jsoncontract.ErrAmbiguousJSON
+	}
+	return nil
 }
 
 func (handler *Handler) StartRun(context *gin.Context) {

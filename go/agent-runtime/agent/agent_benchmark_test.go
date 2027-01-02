@@ -20,7 +20,8 @@ func BenchmarkAgentDeterministicLoopMemory(b *testing.B) {
 		runner := benchmarkAgentRunner(b)
 		b.StartTimer()
 		snapshot, err := runner.StartRun(context.Background(), agent.StartRequest{
-			ID: "benchmark-agent", Actor: kernel.ActorRef{TenantID: "tenant", ActorID: "actor"},
+			MaxModelOutputTokens: 128,
+			ID:                   "benchmark-agent", Actor: kernel.ActorRef{TenantID: "tenant", ActorID: "actor"},
 			Thread: kernel.ThreadRef{Kind: "benchmark", ID: "thread"},
 			Goal:   "complete deterministically", Model: "fixture",
 		})

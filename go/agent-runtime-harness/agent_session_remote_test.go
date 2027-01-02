@@ -73,7 +73,7 @@ func TestNamedAgentMixedLocalAndRemoteHostSelection(t *testing.T) {
 	opts.Session.Config.DelegationPolicy = harness.DelegationPolicySnapshot{MaxDepth: 1}
 	opts.NamedAgents = []harness.NamedAgent{
 		{MemberID: "acp:research", MemberRevision: "rev-1", Remote: true},
-		{MemberID: "local-worker", MemberRevision: "rev-1", AgentSpec: harness.AgentSpec{Model: "worker"}},
+		{MemberID: "local-worker", MemberRevision: "rev-1", AgentSpec: harness.AgentSpec{MaxModelOutputTokens: 128, Model: "worker"}},
 	}
 	remote := &fixtureRemote{rt: opts.Runtime}
 	opts.RemoteChildren = handoff.ChildRunnerResolverFunc(func(_ context.Context, d handoff.Delegation) (handoff.ChildRunner, error) {
@@ -163,7 +163,7 @@ func TestPR151MixedRosterKeepsNativeExecution(t *testing.T) {
 			}
 			opts.Relations = rel
 			opts.Session.Config.DelegationPolicy = harness.DelegationPolicySnapshot{MaxDepth: 1}
-			opts.NamedAgents = []harness.NamedAgent{{MemberID: "local-worker", MemberRevision: "r1", AgentSpec: harness.AgentSpec{Model: "worker"}}}
+			opts.NamedAgents = []harness.NamedAgent{{MemberID: "local-worker", MemberRevision: "r1", AgentSpec: harness.AgentSpec{MaxModelOutputTokens: 128, Model: "worker"}}}
 			if mixed {
 				opts.NamedAgents = append(opts.NamedAgents, harness.NamedAgent{MemberID: "a2a:remote", MemberRevision: "r1", Remote: true})
 				opts.RemoteChildren = handoff.ChildRunnerResolverFunc(func(context.Context, handoff.Delegation) (handoff.ChildRunner, error) {

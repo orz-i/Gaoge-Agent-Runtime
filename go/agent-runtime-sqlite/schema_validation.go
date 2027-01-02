@@ -8,24 +8,23 @@ import (
 	"strings"
 )
 
-// Validate the complete expected DDL. A file with the same user_version but
-// an incompatible table/index shape fails closed before journal setup.
 type schemaQuery interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
 	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
 }
 
-func (s *Store) validateSchema(ctx context.Context) error {
-	return validateSchemaDDL(ctx, s.db, schemaDDL)
-}
-
-func validateSchemaDDL(ctx context.Context, query schemaQuery, ddlSet []string) error {
+// VerifyNativeSchema checks the version, foreign keys and complete private
+// SQLite DDL. It never changes journal mode or reads business records.
+func VerifyNativeSchema(ctx context.Context, db *sql.DB) error {
+	if err := checkConnection(ctx, db, schemaVersion); err != nil {
+		return err
+	}
 	// The SQLite runtime owns the whole private database, not merely its
 	// expected tables. Unknown persistent objects (notably triggers) can
 	// change a successful INSERT into a missing or altered durable record.
 	type schemaObject struct{ kind, name string }
-	expected := make(map[schemaObject]struct{}, len(ddlSet))
-	for _, ddl := range ddlSet {
+	expected := make(map[schemaObject]struct{}, len(schemaDDL))
+	for _, ddl := range schemaDDL {
 		parts := strings.Fields(ddl)
 		if len(parts) < 3 {
 			return fmt.Errorf("%w: malformed expected DDL", ErrUnsupportedSchema)
@@ -36,21 +35,20 @@ func validateSchemaDDL(ctx context.Context, query schemaQuery, ddlSet []string) 
 		}
 		expected[schemaObject{kind, name}] = struct{}{}
 		var actual string
-		err := query.QueryRowContext(ctx, "SELECT sql FROM sqlite_master WHERE type=? AND name=?", kind, name).Scan(&actual)
+		err := db.QueryRowContext(ctx, "SELECT sql FROM sqlite_master WHERE type=? AND name=?", kind, name).Scan(&actual)
 		if errors.Is(err, sql.ErrNoRows) {
 			return fmt.Errorf("%w: missing %s %s", ErrUnsupportedSchema, kind, name)
 		}
 		if err != nil {
 			return err
 		}
-		// SQLite returns the defining SQL including embedded whitespace.
-		// Normalizing spacing/case tolerates benign cosmetic storage changes.
-		normal := func(v string) string { return strings.ToLower(strings.Join(strings.Fields(v), " ")) }
-		if normal(actual) != normal(ddl) {
+		// SQLite preserves the defining SQL. Folding case or internal
+		// whitespace would also change string literals in constraints.
+		if strings.TrimSpace(actual) != strings.TrimSpace(ddl) {
 			return fmt.Errorf("%w: unexpected %s definition for %s", ErrUnsupportedSchema, kind, name)
 		}
 	}
-	rows, err := query.QueryContext(ctx, "SELECT type,name FROM sqlite_master WHERE type IN ('table','index','view','trigger')")
+	rows, err := db.QueryContext(ctx, "SELECT type,name FROM sqlite_master WHERE type IN ('table','index','view','trigger')")
 	if err != nil {
 		return err
 	}

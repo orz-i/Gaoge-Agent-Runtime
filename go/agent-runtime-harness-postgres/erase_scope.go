@@ -2,17 +2,11 @@ package harnesspostgres
 
 import (
 	"context"
-	"strings"
 
+	"github.com/orz-i/Gaoge-Agent-Runtime/go/internal/harnessstore"
+	"github.com/orz-i/Gaoge-Agent-Runtime/go/internal/transaction"
 	"gorm.io/gorm"
 )
-
-// ScopeEraseRequest selects the complete, quiescent graph authorized by the caller.
-// SessionIDs also select Context scopes. Supply TurnIDs explicitly for Turn data.
-type ScopeEraseRequest struct {
-	SessionIDs []string
-	TurnIDs    []string
-}
 
 // EraseTableSpec identifies an adapter-owned table and its scope key.
 type EraseTableSpec struct {
@@ -22,49 +16,36 @@ type EraseTableSpec struct {
 // EraseTables returns a fresh list in dependency-safe deletion order.
 func EraseTables() []EraseTableSpec {
 	return []EraseTableSpec{
-		{itemRecord{}.TableName(), "turn_id"},
-		{interactionRecord{}.TableName(), "turn_id"},
-		{invocationRecord{}.TableName(), "turn_id"},
-		{configRecord{}.TableName(), "turn_id"},
-		{turnRecord{}.TableName(), "id"},
-		{contextArtifactRecord{}.TableName(), "scope_id"},
-		{contextHeadRecord{}.TableName(), "scope_id"},
-		{contextCheckpointRecord{}.TableName(), "scope_id"},
-		{sessionRecord{}.TableName(), "id"},
+		{harnessstore.ItemRecord{}.TableName(), "turn_id"},
+		{harnessstore.InteractionRecord{}.TableName(), "turn_id"},
+		{harnessstore.InvocationRecord{}.TableName(), "turn_id"},
+		{harnessstore.ConfigRecord{}.TableName(), "turn_id"},
+		{harnessstore.TurnRecord{}.TableName(), "id"},
+		{harnessstore.ContextArtifactRecord{}.TableName(), "scope_id"},
+		{harnessstore.ContextHeadRecord{}.TableName(), "scope_id"},
+		{harnessstore.ContextCheckpointRecord{}.TableName(), "scope_id"},
+		{harnessstore.SessionRecord{}.TableName(), "id"},
 	}
 }
 
-// EraseScope deletes the selected rows within the caller's transaction.
-// The caller owns commit and rollback. Empty ID lists select no rows.
-func EraseScope(ctx context.Context, tx *gorm.DB, req ScopeEraseRequest) error {
-	if tx == nil {
-		return ErrNilDatabase
+// Erase deletes only the locked graph, on the original caller-owned
+// transaction. A zero scope or a different transaction cannot erase by ID.
+func (s *ActorScope) Erase(ctx context.Context, tx *gorm.DB) error {
+	if s == nil || tx == nil || s.tx != tx || !s.verified {
+		return gorm.ErrInvalidTransaction
 	}
-	turns, sessions := normalizedEraseIDs(req.TurnIDs), normalizedEraseIDs(req.SessionIDs)
+	return eraseRows(ctx, tx, s.turnIDs, s.sessionIDs)
+}
+
+func eraseRows(ctx context.Context, tx *gorm.DB, turns, sessions []string) error {
 	for _, spec := range EraseTables() {
 		ids := turns
-		if spec.Column == "scope_id" || spec.Table == (sessionRecord{}).TableName() {
+		if spec.Column == "scope_id" || spec.Table == (harnessstore.SessionRecord{}).TableName() {
 			ids = sessions
 		}
-		if len(ids) == 0 {
-			continue
-		}
-		if err := tx.WithContext(ctx).Exec("DELETE FROM "+spec.Table+" WHERE "+spec.Column+" IN ?", ids).Error; err != nil {
+		if err := transaction.DeleteIDs(ctx, tx, spec.Table, spec.Column, ids); err != nil {
 			return err
 		}
 	}
 	return nil
-}
-
-func normalizedEraseIDs(ids []string) []string {
-	seen := make(map[string]bool, len(ids))
-	result := make([]string, 0, len(ids))
-	for _, id := range ids {
-		id = strings.TrimSpace(id)
-		if id != "" && !seen[id] {
-			seen[id] = true
-			result = append(result, id)
-		}
-	}
-	return result
 }

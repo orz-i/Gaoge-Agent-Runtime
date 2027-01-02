@@ -1065,6 +1065,11 @@ func (runner *Runner) recordRuntimeSnapshotItems(
 ) error {
 	view, err := agent.ViewState(runtimeSnapshot)
 	if err != nil {
+		// Only the verified Kernel cancellation is authoritative when the
+		// native aggregate is unreadable. Never project unverified model data.
+		if invocation.ParentItemID == "" && runtimeSnapshot.Run.Status == kernel.RunStatusCancelled && turn.Status == TurnCancelled {
+			return runner.recordAgentRunItem(ctx, turn, invocation, runtimeSnapshot)
+		}
 		return err
 	}
 	if err := runner.recordModelTimelineItems(ctx, turn, invocation, view); err != nil {
@@ -1258,10 +1263,15 @@ func validateRootRuntimeOwnership(invocation Invocation, snapshot kernel.Snapsho
 	return nil
 }
 
-// Frozen model policy must be attested by the native Agent state, not just a
-// same-ID Run with the right presentation owner. Legacy zero-cap, nil-summary
-// Configs keep their non-Agent compatibility; actual Agent state must still
-// agree on whether summary was originally enabled.
+// Interaction effects and descendant execution require ownership and the
+// frozen root policy before dispatch, even if the root itself is idle.
+func (runner *Runner) verifyRootForExecution(ctx context.Context, root Invocation, snapshot kernel.Snapshot) error {
+	if err := validateRootRuntimeOwnership(root, snapshot); err != nil {
+		return err
+	}
+	return runner.validateRootModelOutputCeiling(ctx, root, snapshot)
+}
+
 func (runner *Runner) validateRootModelOutputCeiling(ctx context.Context, invocation Invocation, snapshot kernel.Snapshot) error {
 	config, err := runner.frozenRootModelPolicy(ctx, invocation)
 	if err != nil {
@@ -1290,7 +1300,7 @@ func checkRootModelPolicy(invocation Invocation, snapshot kernel.Snapshot, confi
 		return ErrConflict
 	}
 	view, err := agent.ViewState(snapshot)
-	if err != nil || view.MaxModelOutputTokens != config.MaxModelOutputTokens ||
+	if err != nil || config.MaxModelOutputTokens <= 0 || view.MaxModelOutputTokens != config.MaxModelOutputTokens ||
 		!sameWorkingStateSummaryPolicy(config.WorkingStateSummary, view.WorkingStateSummary) {
 		return ErrConflict
 	}
@@ -1312,26 +1322,11 @@ func (runner *Runner) requireInvocationRootModelOutputCeiling(ctx context.Contex
 	if err != nil {
 		return err
 	}
-	if config.MaxModelOutputTokens == 0 && config.WorkingStateSummary == nil {
-		if !runner.agent.SupportsContextSummary() {
-			return nil
-		}
-	}
 	current, err := runner.runtime.Load(ctx, root.ExecutionRefID)
 	if err != nil {
-		if config.MaxModelOutputTokens == 0 && config.WorkingStateSummary == nil && errors.Is(err, kernel.ErrNotFound) {
-			return nil
-		}
 		return err
 	}
-	if err := checkRootModelPolicy(root, current, config); err != nil {
-		return err
-	}
-	_, viewErr := agent.ViewState(current)
-	if viewErr != nil {
-		return ErrInvalidRequest
-	}
-	return nil
+	return checkRootModelPolicy(root, current, config)
 }
 
 func runtimeSnapshotConflicts(invocation Invocation, snapshot kernel.Snapshot) bool {

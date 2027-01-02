@@ -1,11 +1,13 @@
 package sqlite
 
 import (
+	"bytes"
 	"database/sql"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-sqlite/profile/testprofile"
@@ -51,6 +53,33 @@ func TestLegacyEffectProfilesRefusedWithoutWrites(t *testing.T) {
 	}
 }
 
+// Version 18 used this exact Run table. The remaining tables and indexes
+// have identical definitions in versions 18 and 19.
+const v18RunsDDL = `CREATE TABLE runtime_runs (
+		run_id TEXT PRIMARY KEY,
+		scope_id TEXT NOT NULL,
+		kind TEXT NOT NULL,
+		status TEXT NOT NULL,
+		revision INTEGER NOT NULL CHECK(revision > 0),
+		run_json BLOB NOT NULL,
+		state_json BLOB NOT NULL,
+		checkpoint_json BLOB,
+		result_json BLOB,
+		event_head INTEGER NOT NULL DEFAULT 0,
+        progress_kind TEXT NOT NULL DEFAULT 'legacy_six_state',
+        execution_epoch INTEGER NOT NULL DEFAULT 0,
+        execution_owner TEXT NOT NULL DEFAULT '',
+        execution_lease_id TEXT NOT NULL DEFAULT '',
+        execution_expiry_ms INTEGER NOT NULL DEFAULT 0,
+        execution_quarantine_revision INTEGER NOT NULL DEFAULT 0,
+        execution_quarantine_generation INTEGER NOT NULL DEFAULT 0,
+        execution_quarantine_code TEXT NOT NULL DEFAULT ''
+    )`
+
+func TestV18ProfileRefusedWithoutWrites(t *testing.T) {
+	verifyEarlyOperationEvidenceProfile(t, 18)
+}
+
 func TestEarlyOperationEvidenceProfileRefusedWithoutWrites(t *testing.T) {
 	for _, version := range []int{16, 17} {
 		t.Run(fmt.Sprint(version), func(t *testing.T) {
@@ -68,6 +97,9 @@ func verifyEarlyOperationEvidenceProfile(t *testing.T, version int) {
 	}
 	t.Cleanup(func() { _ = raw.Close() })
 	for _, ddl := range schemaDDL {
+		if version == 18 && strings.HasPrefix(ddl, "CREATE TABLE runtime_runs (") {
+			ddl = v18RunsDDL
+		}
 		if _, err := raw.Exec(ddl); err != nil {
 			t.Fatal(err)
 		}
@@ -78,6 +110,12 @@ func verifyEarlyOperationEvidenceProfile(t *testing.T, version int) {
 		INSERT INTO runtime_effects(effect_id,run_id,kind,phase,input_json,outcome_json)
 		VALUES('tool:root:call','root','tool','recorded','{"Call":{"ID":"call"}}','{"Result":{"Output":"original"}}');`); err != nil {
 		t.Fatal(err)
+	}
+	if version == 18 {
+		var label, receipt string
+		if err := raw.QueryRow(`SELECT r.progress_kind,e.outcome_json FROM runtime_runs r JOIN runtime_effects e ON e.run_id=r.run_id WHERE r.run_id='root'`).Scan(&label, &receipt); err != nil || label != "legacy_six_state" || receipt != `{"Result":{"Output":"original"}}` {
+			t.Fatalf("invalid v18 fixture: %q %q %v", label, receipt, err)
+		}
 	}
 	if err := raw.Close(); err != nil {
 		t.Fatal(err)
@@ -103,6 +141,18 @@ func verifyEarlyOperationEvidenceProfile(t *testing.T, version int) {
 	for _, suffix := range []string{"-wal", "-shm"} {
 		if _, err := os.Stat(path + suffix); !errors.Is(err, os.ErrNotExist) {
 			t.Fatalf("rejected profile changed its journal: %s, %v", suffix, err)
+		}
+	}
+	if version == 18 {
+		result, err := Migrate(t.Context(), path)
+		if !errors.Is(err, ErrUnsupportedSchema) || result.Migrated || result.BackupPath == "" {
+			t.Fatalf("unexpected v18 migration result: %+v %v", result, err)
+		}
+		for _, file := range []string{path, result.BackupPath} {
+			content, err := os.ReadFile(file)
+			if err != nil || !bytes.Equal(content, before) {
+				t.Fatalf("v18 profile or backup changed: %s %v", file, err)
+			}
 		}
 	}
 }

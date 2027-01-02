@@ -32,7 +32,8 @@ func (loader *interleavingWaitLoader) Load(ctx context.Context, runID string) (k
 func startInterleavedWait(t *testing.T, fixture *durableWaitFixture) (kernel.Snapshot, uint64) {
 	t.Helper()
 	waiting, err := fixture.agent.StartRun(t.Context(), agent.StartRequest{
-		ID: "interleaved-wait", Actor: kernel.ActorRef{TenantID: "tenant", ActorID: "actor"},
+		MaxModelOutputTokens: 128,
+		ID:                   "interleaved-wait", Actor: kernel.ActorRef{TenantID: "tenant", ActorID: "actor"},
 		Thread: kernel.ThreadRef{Kind: "test", ID: "thread"}, Goal: "wait", ToolKeys: []string{"test.durable_wait"},
 	})
 	if err != nil {

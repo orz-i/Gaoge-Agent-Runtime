@@ -100,7 +100,7 @@ func TestBudgetFixedStagesEncloseProviderAndExecutor(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	out, err := r.StartRun(ctx, StartRequest{ID: runID, Actor: kernel.ActorRef{TenantID: "tenant", ActorID: "actor"}, Thread: kernel.ThreadRef{Kind: "test", ID: "thread"}, Goal: "read", ToolKeys: []string{"read"}})
+	out, err := r.StartRun(ctx, StartRequest{MaxModelOutputTokens: 128, ID: runID, Actor: kernel.ActorRef{TenantID: "tenant", ActorID: "actor"}, Thread: kernel.ThreadRef{Kind: "test", ID: "thread"}, Goal: "read", ToolKeys: []string{"read"}})
 	if err != nil || out.Run.Status != kernel.RunStatusCompleted || physical != 1 || m.calls != 2 {
 		t.Fatalf("fixed stages skipped physical work: %v %s tools=%d models=%d", err, out.Run.Status, physical, m.calls)
 	}

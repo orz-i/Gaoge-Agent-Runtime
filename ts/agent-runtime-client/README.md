@@ -41,6 +41,7 @@ also be a synchronous or asynchronous function. Request options accept an
 ```ts
 const started = await runtime.agent.start({
   clientRunID: crypto.randomUUID(),
+  maxModelOutputTokens: 1024,
   thread: { kind: "conversation", id: "conversation-42" },
   input: { content: "Prepare a release risk report." },
 });

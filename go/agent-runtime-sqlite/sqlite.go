@@ -14,8 +14,8 @@ import (
 	sqlite3 "modernc.org/sqlite"
 )
 
-// Schema v18 binds Tool effect identities and Agent Run state to this cohort.
-const schemaVersion = 18
+// Schema v19 removes the unused progress discriminator from runtime_runs.
+const schemaVersion = 19
 
 var (
 	ErrUnsupportedSchema = profile.ErrUnsupportedSchema
@@ -28,11 +28,6 @@ var (
 type Store struct {
 	db *sql.DB
 }
-
-// Open is the fail-closed **existing database only** entry point.
-// A missing DB never becomes a new empty Run Store. Use CreateNew for an
-// explicit first initialization; migration and recovery must use Open.
-func Open(ctx context.Context, path string) (*Store, error) { return OpenExisting(ctx, path) }
 
 // OpenExisting opens a previously initialized, private database only.
 func OpenExisting(ctx context.Context, path string) (*Store, error) {
@@ -71,17 +66,6 @@ func migrateKernelSchema(_ context.Context, _ *sql.DB, currentVersion int) (int,
 	return 0, fmt.Errorf("%w: no migration step registered from Kernel schema version %d to %d", ErrUnsupportedSchema, currentVersion, schemaVersion)
 }
 
-func initializeNew(ctx context.Context, db *sql.DB) error {
-	return (&Store{db: db}).initialize(ctx, true)
-}
-func validateExisting(ctx context.Context, db *sql.DB) error {
-	return (&Store{db: db}).initialize(ctx, false)
-}
-
-func openKernel(ctx context.Context, path string, setup profile.Setup) (*Store, error) {
-	return kernelStore(profile.OpenExisting(ctx, path, setup))
-}
-
 func kernelStore(db *sql.DB, err error) (*Store, error) {
 	if err != nil {
 		return nil, err
@@ -98,76 +82,79 @@ func (s *Store) Close() error {
 	return s.db.Close()
 }
 
-func (s *Store) initialize(ctx context.Context, create bool) error {
-	var foreignKeys int
-	if err := s.db.QueryRowContext(ctx, "PRAGMA foreign_keys").Scan(&foreignKeys); err != nil {
+func checkConnection(ctx context.Context, db *sql.DB, expectedVersion int) error {
+	if db == nil {
+		return fmt.Errorf("%w: nil database", ErrUnsupportedSchema)
+	}
+	var foreignKeys, version int
+	if err := db.QueryRowContext(ctx, "PRAGMA foreign_keys").Scan(&foreignKeys); err != nil {
 		return err
 	}
 	if foreignKeys != 1 {
 		return fmt.Errorf("%w: SQLite foreign keys disabled", ErrUnsupportedSchema)
 	}
-	var version int
-	if err := s.db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
+	if err := db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
 		return err
 	}
-	if create && version != 0 {
-		return fmt.Errorf("%w: new database has version %d", ErrUnsupportedSchema, version)
+	if version != expectedVersion {
+		return fmt.Errorf("%w: expected version %d, got %d", ErrUnsupportedSchema, expectedVersion, version)
 	}
-	if !create && version != schemaVersion {
-		return fmt.Errorf("%w: existing database has version %d", ErrUnsupportedSchema, version)
-	}
-	// Reject incompatible existing DDL before switching journal modes:
-	// PRAGMA journal_mode=WAL changes persistent SQLite metadata, even if
-	// subsequent schema validation fails.
-	if !create {
-		if err := s.validateSchema(ctx); err != nil {
-			return err
-		}
-		if err := validateNativeBudgetBindings(ctx, s.db); err != nil {
-			return err
-		}
-	}
-	if create {
-		var existing int
-		err := s.db.QueryRowContext(ctx,
-			"SELECT count(*) FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'",
-		).Scan(&existing)
-		if err != nil {
-			return err
-		}
-		if existing != 0 {
-			return fmt.Errorf("%w: unversioned nonempty database", ErrUnsupportedSchema)
-		}
-	}
-	// Only switch to WAL after validating existing Schema shape (or after
-	// proving this is an unpublished empty staging database).
+	return nil
+}
+
+func enableWAL(ctx context.Context, db *sql.DB) error {
 	var mode string
-	if err := s.db.QueryRowContext(ctx, "PRAGMA journal_mode=WAL").Scan(&mode); err != nil {
+	if err := db.QueryRowContext(ctx, "PRAGMA journal_mode=WAL").Scan(&mode); err != nil {
 		return err
 	}
 	if !strings.EqualFold(mode, "wal") {
 		return fmt.Errorf("%w: expected WAL, got %q", ErrUnsupportedSchema, mode)
 	}
-	if create {
-		tx, err := s.db.BeginTx(ctx, nil)
-		if err != nil {
-			return err
-		}
-		defer func() { _ = tx.Rollback() }()
-		for _, ddl := range schemaDDL {
-			if _, err = tx.ExecContext(ctx, ddl); err != nil {
-				return fmt.Errorf("create SQLite runtime schema: %w", err)
-			}
-		}
-		if _, err = tx.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version = %d", schemaVersion)); err != nil {
-			return err
-		}
-		if err = tx.Commit(); err != nil {
-			return err
-		}
-		return s.validateSchema(ctx)
-	}
 	return nil
+}
+
+func validateExisting(ctx context.Context, db *sql.DB) error {
+	// Switching journal modes writes persistent metadata. Validate first.
+	if err := VerifyNativeSchema(ctx, db); err != nil {
+		return err
+	}
+	if err := validateNativeBudgetBindings(ctx, db); err != nil {
+		return err
+	}
+	return enableWAL(ctx, db)
+}
+
+func initializeNew(ctx context.Context, db *sql.DB) error {
+	if err := checkConnection(ctx, db, 0); err != nil {
+		return err
+	}
+	var existing int
+	if err := db.QueryRowContext(ctx, "SELECT count(*) FROM sqlite_master WHERE name NOT GLOB 'sqlite_*'").Scan(&existing); err != nil {
+		return err
+	}
+	if existing != 0 {
+		return fmt.Errorf("%w: unversioned nonempty database", ErrUnsupportedSchema)
+	}
+	if err := enableWAL(ctx, db); err != nil {
+		return err
+	}
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	for _, ddl := range schemaDDL {
+		if _, err = tx.ExecContext(ctx, ddl); err != nil {
+			return fmt.Errorf("create SQLite runtime schema: %w", err)
+		}
+	}
+	if _, err = tx.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version = %d", schemaVersion)); err != nil {
+		return err
+	}
+	if err = tx.Commit(); err != nil {
+		return err
+	}
+	return VerifyNativeSchema(ctx, db)
 }
 
 var schemaDDL = append([]string{
@@ -182,7 +169,6 @@ var schemaDDL = append([]string{
 		checkpoint_json BLOB,
 		result_json BLOB,
 		event_head INTEGER NOT NULL DEFAULT 0,
-        progress_kind TEXT NOT NULL DEFAULT 'legacy_six_state',
         execution_epoch INTEGER NOT NULL DEFAULT 0,
         execution_owner TEXT NOT NULL DEFAULT '',
         execution_lease_id TEXT NOT NULL DEFAULT '',

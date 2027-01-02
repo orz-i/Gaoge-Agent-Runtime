@@ -49,7 +49,8 @@ func TestPauseAcceptedTurnAtIdleRoot(t *testing.T) {
 	ctx, turn, req := t.Context(), accepted.Turn, testStartRequest()
 	runID := accepted.Invocations[0].ExecutionRefID
 	prepared, err := direct.PrepareRun(ctx, agent.StartRequest{
-		ID: runID, RequestID: turn.ID, Actor: req.Actor, Thread: req.Thread, Goal: req.Goal, Model: req.Config.Model,
+		MaxModelOutputTokens: 128,
+		ID:                   runID, RequestID: turn.ID, Actor: req.Actor, Thread: req.Thread, Goal: req.Goal, Model: req.Config.Model,
 	})
 	if err != nil || prepared.Run.Status != kernel.RunStatusRunning || prepared.Run.Frontier != "" {
 		t.Fatalf("idle root = %+v, error = %v", prepared.Run, err)
@@ -255,7 +256,7 @@ func TestHarnessPauseResumeAndSteeringProjection(t *testing.T) {
 		Actor:      actor,
 		Thread:     kernel.ThreadRef{Kind: "conversation", ID: "th-pause"},
 		Goal:       "run browser task",
-		Config:     harness.ConfigSnapshot{AgentSpec: harness.AgentSpec{Model: "m1", ToolKeys: []string{"browser.exec"}}},
+		Config:     harness.ConfigSnapshot{AgentSpec: harness.AgentSpec{MaxModelOutputTokens: 128, Model: "m1", ToolKeys: []string{"browser.exec"}}},
 	})
 	if err != nil {
 		t.Fatalf("StartAgentTurn failed: %v", err)

@@ -82,7 +82,8 @@ func TestRealPostgresNativeExternalSignalAndVerifiedReceipt(t *testing.T) {
 	}
 	starter, _ := mk(NewKernelStore(db), "starter")
 	wait, err := starter.StartRun(t.Context(), agent.StartRequest{
-		ID: "pg-native-external", Actor: kernel.ActorRef{TenantID: "p", ActorID: "a"},
+		MaxModelOutputTokens: 128,
+		ID:                   "pg-native-external", Actor: kernel.ActorRef{TenantID: "p", ActorID: "a"},
 		Thread: kernel.ThreadRef{Kind: "conversation", ID: "t"}, Goal: "native signal + external receipt", ToolKeys: []string{"lookup"},
 	})
 	if err != nil || wait.Run.Status != kernel.RunStatusRunning || effects != 1 {

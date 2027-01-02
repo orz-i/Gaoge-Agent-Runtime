@@ -139,7 +139,7 @@ func TestToolRejectionCannotAdvanceWithoutAccountingAcknowledgement(t *testing.T
 			if err != nil {
 				t.Fatal(err)
 			}
-			result, err := runner.StartRun(t.Context(), StartRequest{ID: "run", Goal: "read", Actor: kernel.ActorRef{TenantID: "t", ActorID: "a"}, Thread: kernel.ThreadRef{Kind: "test", ID: "thread"}, ToolKeys: []string{"read"}})
+			result, err := runner.StartRun(t.Context(), StartRequest{MaxModelOutputTokens: 128, ID: "run", Goal: "read", Actor: kernel.ActorRef{TenantID: "t", ActorID: "a"}, Thread: kernel.ThreadRef{Kind: "test", ID: "thread"}, ToolKeys: []string{"read"}})
 			if !errors.Is(err, failure) || (cut == "settle" && !errors.Is(err, ErrToolOutcomeUnknown)) || count != 1 || provider.calls.Load() != 1 || result.Run.Status == kernel.RunStatusCompleted {
 				t.Fatalf("unqualified refusal advanced Run: %v count=%d model=%d status=%s", err, count, provider.calls.Load(), result.Run.Status)
 			}

@@ -104,7 +104,8 @@ func TestNativeUnknownToolChild(t *testing.T) {
 	switch phase {
 	case "start":
 		current, runErr := runner.StartRun(ctx, agent.StartRequest{
-			ID: "native-unknown", Actor: kernel.ActorRef{TenantID: "p", ActorID: "a"},
+			MaxModelOutputTokens: 128,
+			ID:                   "native-unknown", Actor: kernel.ActorRef{TenantID: "p", ActorID: "a"},
 			Thread: kernel.ThreadRef{Kind: "conversation", ID: "t"}, Goal: "external receipt uncertain",
 			ToolKeys: []string{"lookup"},
 		})

@@ -63,7 +63,7 @@ func (generationPolicy) PrepareDelegation(_ context.Context, _ tools.ExecutionRe
 		return harness.DelegateRequest{}, harness.ErrInvalidRequest
 	}
 	req.MemberRevision = "v3"
-	req.Agent = agent.StartRequest{Model: "specialist-model", Limits: budget.Limits{MaxLLMCalls: 2}}
+	req.Agent = agent.StartRequest{MaxModelOutputTokens: 128, Model: "specialist-model", Limits: budget.Limits{MaxLLMCalls: 2}}
 	return req, nil
 }
 
@@ -163,7 +163,8 @@ func (b Backend) newHarness(t *testing.T, m *generationModel, wrappers ...func(g
 		Config: harness.ConfigSnapshot{Environment: harness.VersionRef{ID: "test", Revision: 1},
 			SharedBudget:     &budget.Limits{MaxLLMCalls: 8, MaxToolCalls: 16, MaxTotalTokens: 5000, MaxChildRuns: 3, MaxConcurrentRuns: 1},
 			DelegationPolicy: harness.DelegationPolicySnapshot{MaxDepth: 1},
-			ToolPolicies:     []harness.ToolPolicySnapshot{harness.DelegationToolPolicySnapshot()}, AgentSpec: harness.AgentSpec{Model: "model",
+			ToolPolicies:     []harness.ToolPolicySnapshot{harness.DelegationToolPolicySnapshot()}, AgentSpec: harness.AgentSpec{
+				MaxModelOutputTokens: 128, Model: "model",
 
 				ToolKeys: []string{harness.DelegationToolKey}},
 		},

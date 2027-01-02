@@ -7,7 +7,7 @@ import (
 
 // The native ledger cannot contain an existing live Agent without its
 // original Run binding. No historical charge or execution fact is inferred
-// or rewritten by Open or migration.
+// or rewritten by OpenExisting or migration.
 func validateNativeBudgetBindings(ctx context.Context, q schemaQuery) error {
 	var invalid int
 	err := q.QueryRowContext(ctx, `

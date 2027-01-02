@@ -102,7 +102,8 @@ func TestRealAgentWithBothProviderAdapters(t *testing.T) {
 				t.Fatal(err)
 			}
 			snapshot, err := runner.StartRun(context.Background(), agent.StartRequest{
-				ID: "provider-" + kind, Actor: kernel.ActorRef{TenantID: "test", ActorID: "user"},
+				MaxModelOutputTokens: 128,
+				ID:                   "provider-" + kind, Actor: kernel.ActorRef{TenantID: "test", ActorID: "user"},
 				Thread: kernel.ThreadRef{Kind: "conversation", ID: "test"}, Model: kind + "/test-model",
 				Goal: "run a tool", ToolKeys: []string{"lookup:v1"},
 			})

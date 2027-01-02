@@ -139,7 +139,7 @@ func (fixture *durableWaitFixture) pump(t *testing.T) {
 
 func TestExternalWaitDeadlineSurvivesRevisionAndRejectsObsoleteGeneration(t *testing.T) {
 	fixture := newDurableWaitFixture(t)
-	waiting, err := fixture.agent.StartRun(t.Context(), agent.StartRequest{ID: "deadline-wait", Actor: kernel.ActorRef{TenantID: "tenant", ActorID: "actor"}, Thread: kernel.ThreadRef{Kind: "test", ID: "thread"}, Goal: "wait", ToolKeys: []string{"test.durable_wait"}})
+	waiting, err := fixture.agent.StartRun(t.Context(), agent.StartRequest{MaxModelOutputTokens: 128, ID: "deadline-wait", Actor: kernel.ActorRef{TenantID: "tenant", ActorID: "actor"}, Thread: kernel.ThreadRef{Kind: "test", ID: "thread"}, Goal: "wait", ToolKeys: []string{"test.durable_wait"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -263,7 +263,8 @@ func TestNativeToolWaitDispatchRequiresVerifiedProviderReceipt(t *testing.T) {
 		t.Fatal(err)
 	}
 	pending, err := runner.StartRun(ctx, agent.StartRequest{
-		ID: "audit-native-wakeup-ack", Actor: kernel.ActorRef{TenantID: "p", ActorID: "a"},
+		MaxModelOutputTokens: 128,
+		ID:                   "audit-native-wakeup-ack", Actor: kernel.ActorRef{TenantID: "p", ActorID: "a"},
 		Thread: kernel.ThreadRef{Kind: "conversation", ID: "t"}, Goal: "native wait", ToolKeys: []string{"test.durable_wait"},
 	})
 	if err != nil || pending.Run.Status != kernel.RunStatusRunning {
@@ -348,7 +349,8 @@ func TestNativeUnknownExternalOutcomeAfterDeadlineIsDiagnosable(t *testing.T) {
 		t.Fatal(err)
 	}
 	waiting, err := runner.StartRun(ctx, agent.StartRequest{
-		ID: "native-wait-timeout", Actor: kernel.ActorRef{TenantID: "p", ActorID: "a"},
+		MaxModelOutputTokens: 128,
+		ID:                   "native-wait-timeout", Actor: kernel.ActorRef{TenantID: "p", ActorID: "a"},
 		Thread: kernel.ThreadRef{Kind: "conversation", ID: "t"}, Goal: "timeout native wait",
 		ToolKeys: []string{"test.durable_wait"},
 	})

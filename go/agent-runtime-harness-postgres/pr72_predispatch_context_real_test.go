@@ -127,7 +127,7 @@ func TestRealPostgresPR72ConcurrentStartContextFailureDoesNotTerminalizeOriginal
 		// Active Context selection now precedes admission. Establish a source and
 		// inject at its frozen read instead, preserving the original post-admission,
 		// pre-dispatch race tested by both SQL connections.
-		harness.AgentSpec{Model: "model"}},
+		harness.AgentSpec{MaxModelOutputTokens: 128, Model: "model"}},
 	}
 
 	source := req

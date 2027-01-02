@@ -38,7 +38,7 @@ func newAcceptedStartupGapRunner(t *testing.T) *Runner {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	config, err := SealConfigSnapshot(turnID, ConfigSnapshot{}, now)
+	config, err := SealConfigSnapshot(turnID, ConfigSnapshot{AgentSpec: AgentSpec{MaxModelOutputTokens: 128}}, now)
 	if err != nil {
 		t.Fatal(err)
 	}

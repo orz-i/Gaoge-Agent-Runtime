@@ -42,7 +42,7 @@ func TestRejectNewerSchemaAndCorruptedState(t *testing.T) {
 	if _, err := db.Exec("PRAGMA user_version=999"); err != nil {
 		t.Fatal(err)
 	}
-	_, err = sqlite.Open(t.Context(), path)
+	_, err = sqlite.OpenExisting(t.Context(), path)
 	if !errors.Is(err, sqlite.ErrUnsupportedSchema) {
 		t.Fatalf("future schema accepted: %v", err)
 	}
@@ -56,7 +56,7 @@ func TestRejectNewerSchemaAndCorruptedState(t *testing.T) {
 	if _, err = db.Exec("UPDATE runtime_runs SET state_json=x'7b' WHERE run_id='must-survive'"); err != nil {
 		t.Fatal(err)
 	}
-	reopened, err := sqlite.Open(t.Context(), path)
+	reopened, err := sqlite.OpenExisting(t.Context(), path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -126,7 +126,7 @@ func TestReopenReadyClaimFencingAcrossConnections(t *testing.T) {
 	if err := first.Close(); err != nil {
 		t.Fatal(err)
 	}
-	next, err := sqlite.Open(t.Context(), path)
+	next, err := sqlite.OpenExisting(t.Context(), path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -163,7 +163,7 @@ func TestExternalStaleCASAcrossTwoSQLiteStores(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = one.Close() }()
-	two, err := sqlite.Open(t.Context(), path)
+	two, err := sqlite.OpenExisting(t.Context(), path)
 	if err != nil {
 		t.Fatal(err)
 	}

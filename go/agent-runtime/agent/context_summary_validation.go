@@ -150,9 +150,6 @@ func contextSummaryInputBytesWithinPolicy(invocation ModelInvocation) bool {
 }
 
 func validContextSummaryState(state runState) bool {
-	if state.WorkingStateSummary != nil && state.MaxModelOutputTokens <= 0 {
-		return false
-	}
 	for index, invocation := range state.ModelInvocations {
 		if invocation.Purpose == ModelInvocationContextSummary && (index != 0 || state.WorkingStateSummary == nil ||
 			invocation.ContextSummary == nil || !reflect.DeepEqual(*state.WorkingStateSummary, invocation.ContextSummary.Policy)) {

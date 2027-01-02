@@ -160,7 +160,8 @@ func TestThinkingSSERecoveryAcrossRealAgentRun(t *testing.T) {
 		t.Fatal(err)
 	}
 	snapshot, err := runner.StartRun(context.Background(), agent.StartRequest{
-		ID: "thinking-agent-test", Actor: kernel.ActorRef{TenantID: "audit", ActorID: "test"},
+		MaxModelOutputTokens: 128,
+		ID:                   "thinking-agent-test", Actor: kernel.ActorRef{TenantID: "audit", ActorID: "test"},
 		Thread: kernel.ThreadRef{Kind: "conversation", ID: "test"}, Goal: "lookup", Model: "claude-opus-5-5",
 		ToolKeys: []string{"lookup:v1"},
 	})

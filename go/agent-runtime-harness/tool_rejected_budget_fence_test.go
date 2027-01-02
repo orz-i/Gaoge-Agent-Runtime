@@ -65,7 +65,7 @@ func TestToolRejectedReceiptAuthority(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			snap, err := r.StartRun(t.Context(), agent.StartRequest{ID: request.RunID, Actor: kernel.ActorRef{TenantID: "audit", ActorID: "actor"}, Thread: kernel.ThreadRef{Kind: "test", ID: "thread"}, Goal: "read", ToolKeys: []string{"local.read"}})
+			snap, err := r.StartRun(t.Context(), agent.StartRequest{MaxModelOutputTokens: 128, ID: request.RunID, Actor: kernel.ActorRef{TenantID: "audit", ActorID: "actor"}, Thread: kernel.ThreadRef{Kind: "test", ID: "thread"}, Goal: "read", ToolKeys: []string{"local.read"}})
 			if physical != 1 {
 				t.Fatalf("physical=%d err=%v", physical, err)
 			}
@@ -122,7 +122,7 @@ func TestProviderBusyErrorDoesNotProveNoSend(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	snap, err := r.StartRun(t.Context(), agent.StartRequest{ID: q.RunID, Actor: kernel.ActorRef{TenantID: "audit", ActorID: "actor"}, Thread: kernel.ThreadRef{Kind: "test", ID: "thread"}, Goal: "answer"})
+	snap, err := r.StartRun(t.Context(), agent.StartRequest{MaxModelOutputTokens: 128, ID: q.RunID, Actor: kernel.ActorRef{TenantID: "audit", ActorID: "actor"}, Thread: kernel.ThreadRef{Kind: "test", ID: "thread"}, Goal: "answer"})
 	if err == nil || calls != 1 || agent.IsModelPreDispatchDenied(err) {
 		t.Fatalf("provider busy qualified as no-send: %v %d", err, calls)
 	}

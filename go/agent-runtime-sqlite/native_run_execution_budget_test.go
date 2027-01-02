@@ -45,7 +45,8 @@ func TestNativeLeaseBudgetChild(t *testing.T) {
 	switch phase {
 	case "start":
 		waiting, err := runner.StartRun(ctx, agent.StartRequest{
-			ID: "native-budget", Actor: kernel.ActorRef{TenantID: "p", ActorID: "a"},
+			MaxModelOutputTokens: 128,
+			ID:                   "native-budget", Actor: kernel.ActorRef{TenantID: "p", ActorID: "a"},
 			Thread: kernel.ThreadRef{Kind: "conversation", ID: "t"},
 			Goal:   "lookup then use one more Model call", Model: "fixture", ToolKeys: []string{"lookup"},
 			CallAllowance: &agent.CallAllowance{LLMCalls: 1, ToolCalls: 2},

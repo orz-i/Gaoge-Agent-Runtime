@@ -102,7 +102,8 @@ func TestFencedApprovalProcessChild(t *testing.T) {
 	}
 	if phase == "start" {
 		waiting, e := runner.StartRun(ctx, agent.StartRequest{
-			ID: "fenced-approval", Actor: kernel.ActorRef{TenantID: "local", ActorID: "profile"},
+			MaxModelOutputTokens: 128,
+			ID:                   "fenced-approval", Actor: kernel.ActorRef{TenantID: "local", ActorID: "profile"},
 			Thread: kernel.ThreadRef{Kind: "conversation", ID: "thread"},
 			Goal:   "require two independent approvals", Model: "fixture", ToolKeys: []string{"publish"},
 		})

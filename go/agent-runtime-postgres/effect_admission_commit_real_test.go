@@ -35,3 +35,23 @@ func TestRealPostgresEffectAdmissionCommitRollback(t *testing.T) {
 		}
 	})
 }
+
+func TestRealPostgresSuppressedEffectInsert(t *testing.T) {
+	db, _ := openIsolatedRealPostgres(t, requireRecoveryPostgres(t))
+	if err := Migrate(db); err != nil {
+		t.Fatal(err)
+	}
+	for _, stmt := range []string{
+		"CREATE FUNCTION suppress_effect() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NULL; END; $$",
+		"CREATE TRIGGER suppress_effect BEFORE INSERT ON agent_kernel_effects FOR EACH ROW EXECUTE FUNCTION suppress_effect()",
+	} {
+		if err := db.Exec(stmt).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	conformance.RunEffectAdmissionCommitRollback(t, NewKernelStore(db), func() {
+		if err := db.Exec("DROP TRIGGER suppress_effect ON agent_kernel_effects").Error; err != nil {
+			t.Fatal(err)
+		}
+	})
+}

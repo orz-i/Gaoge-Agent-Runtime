@@ -11,28 +11,20 @@ import (
 
 	"github.com/libtnb/sqlite"
 	harness "github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-harness"
-	harnessdb "github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-harness-postgres"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-sqlite/profile"
+	"github.com/orz-i/Gaoge-Agent-Runtime/go/internal/harnessstore"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
 )
 
-// The shared relational implementation owns all admission, CAS and receipt
-// predicates. Its SQLite connections acquire BEGIN IMMEDIATE before any read
-// in a write transaction, including when another process owns the other pool.
-type relationalStore = harnessdb.Store
-
+// Store owns the profile connection. SQLite acquires BEGIN IMMEDIATE before
+// the first read of a write transaction, including across independent pools.
 type Store struct {
-	*relationalStore
+	*harnessstore.Relational
 	db *sql.DB
 }
 
-type TurnConfigQuery = harnessdb.TurnConfigQuery
-type TurnConfigProjection = harnessdb.TurnConfigProjection
-
-var (
-	_ harness.Store = (*Store)(nil)
-)
+var _ harness.Store = (*Store)(nil)
 
 // CreateNew publishes a fully initialized database without replacing any file.
 func CreateNew(ctx context.Context, path string) (*Store, error) {
@@ -81,12 +73,7 @@ func openStore(pool *sql.DB, err error) (*Store, error) {
 		_ = pool.Close()
 		return nil, err
 	}
-	store, err := harnessdb.New(db)
-	if err != nil {
-		_ = pool.Close()
-		return nil, err
-	}
-	return &Store{relationalStore: store, db: pool}, nil
+	return &Store{Relational: harnessstore.New(db), db: pool}, nil
 }
 
 // Close releases this handle. Other processes may retain their own handles.
@@ -116,7 +103,7 @@ func initialize(ctx context.Context, pool *sql.DB) error {
 		return err
 	}
 	return db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := harnessdb.Migrate(tx); err != nil {
+		if err := tx.Migrator().CreateTable(harnessstore.Models()...); err != nil {
 			return err
 		}
 		if err := tx.Exec(fmt.Sprintf("PRAGMA application_id=%d", applicationID)).Error; err != nil {
@@ -160,8 +147,7 @@ func validate(ctx context.Context, pool *sql.DB) error {
 		if err := checkSchema(tx); err != nil {
 			return err
 		}
-		_, err := harnessdb.New(tx)
-		if err != nil {
+		if err := harnessstore.RejectRetiredFacts(tx); err != nil {
 			return fmt.Errorf("%w: %w", profile.ErrUnsupportedSchema, err)
 		}
 		return nil

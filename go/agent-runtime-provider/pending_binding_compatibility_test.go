@@ -107,7 +107,8 @@ func TestPendingNamedProviderBindingResumesOnlyItsOriginalCatalogSnapshot(t *tes
 				}
 				runtime, runner := build()
 				request := agent.StartRequest{
-					ID: "historical-" + protocol, Model: "fixture-model", Goal: "answer once",
+					MaxModelOutputTokens: 128,
+					ID:                   "historical-" + protocol, Model: "fixture-model", Goal: "answer once",
 					Actor:  kernel.ActorRef{TenantID: "fixture", ActorID: "owner"},
 					Thread: kernel.ThreadRef{Kind: "conversation", ID: "old-thread"},
 				}

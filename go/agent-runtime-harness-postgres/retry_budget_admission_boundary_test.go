@@ -34,7 +34,7 @@ func TestRootRetryDirectStoreCannotBypassOriginalBudgetCAS(t *testing.T) {
 				configID := ""
 				{
 					sealed, err := harness.SealConfigSnapshot(scope, harness.ConfigSnapshot{
-						SharedBudget: &budget.Limits{MaxLLMCalls: 2, MaxTotalTokens: 300}, AgentSpec: harness.AgentSpec{Model: "test"},
+						SharedBudget: &budget.Limits{MaxLLMCalls: 2, MaxTotalTokens: 300}, AgentSpec: harness.AgentSpec{MaxModelOutputTokens: 128, Model: "test"},
 					}, now)
 					if err != nil {
 						t.Fatal(err)

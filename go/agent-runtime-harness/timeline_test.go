@@ -45,7 +45,7 @@ func TestHarnessTimelinePersistsTerminalFactsWithoutStreamingOrBodies(t *testing
 			ToolPolicies: []harness.ToolPolicySnapshot{{
 				Key: timelineToolKey, DefinitionVersion: "v1",
 				ApprovalCapability: "per_call", ApprovalMode: "never",
-			}}, AgentSpec: harness.AgentSpec{Model: timelineModelName, ToolKeys: []string{timelineToolKey}},
+			}}, AgentSpec: harness.AgentSpec{MaxModelOutputTokens: 128, Model: timelineModelName, ToolKeys: []string{timelineToolKey}},
 		},
 	})
 	if err != nil {

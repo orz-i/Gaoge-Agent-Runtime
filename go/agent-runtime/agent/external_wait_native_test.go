@@ -53,7 +53,8 @@ func TestNativeExternalResultSignalIsGuardedAndIdempotent(t *testing.T) {
 		t.Fatal(err)
 	}
 	waiting, err := runner.StartRun(t.Context(), agent.StartRequest{
-		ID: "native-external-signal", Actor: kernel.ActorRef{TenantID: "p", ActorID: "a"},
+		MaxModelOutputTokens: 128,
+		ID:                   "native-external-signal", Actor: kernel.ActorRef{TenantID: "p", ActorID: "a"},
 		Thread: kernel.ThreadRef{Kind: "conversation", ID: "t"}, Goal: "external", ToolKeys: []string{"test.external"},
 	})
 	if err != nil || waiting.Run.Status != kernel.RunStatusRunning || effects != 1 {

@@ -20,7 +20,7 @@ func TestPausedAllowanceLifecyclePersistsAcrossHarnessStoreReload(t *testing.T) 
 	if _, fresh, err := store.CreateSession(t.Context(), session); err != nil || !fresh {
 		t.Fatalf("session fresh=%v err=%v", fresh, err)
 	}
-	config, err := harness.SealConfigSnapshot("turn-paused", harness.ConfigSnapshot{AgentSpec: harness.AgentSpec{Model: "model"}}, now)
+	config, err := harness.SealConfigSnapshot("turn-paused", harness.ConfigSnapshot{AgentSpec: harness.AgentSpec{MaxModelOutputTokens: 128, Model: "model"}}, now)
 	if err != nil {
 		t.Fatal(err)
 	}

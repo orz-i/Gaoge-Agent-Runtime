@@ -9,7 +9,7 @@ import (
 )
 
 func TestPreparedHostBindingAndDefaultsFreezeAtDispatch(t *testing.T) {
-	original := model.Request{RunID: "run", Model: "m", ModelOptions: json.RawMessage(`{"reasoning":{"effort":"high"}}`), Messages: []model.Message{{Role: model.RoleUser, Content: model.TextParts("hello")}}}
+	original := model.Request{MaxOutputTokens: 128, RunID: "run", Model: "m", ModelOptions: json.RawMessage(`{"reasoning":{"effort":"high"}}`), Messages: []model.Message{{Role: model.RoleUser, Content: model.TextParts("hello")}}}
 	original = model.CloneRequest(original)
 	prepared := model.CloneRequest(original)
 	prepared.BindingRef = "snapshot"

@@ -40,7 +40,8 @@ func TestNativeWrongToolReceiptCannotConsumePendingCall(t *testing.T) {
 		t.Fatal(err)
 	}
 	staged, e := runner.StartRun(t.Context(), agent.StartRequest{
-		ID: "wrong-receipt", Actor: kernel.ActorRef{TenantID: "p", ActorID: "a"},
+		MaxModelOutputTokens: 128,
+		ID:                   "wrong-receipt", Actor: kernel.ActorRef{TenantID: "p", ActorID: "a"},
 		Thread: kernel.ThreadRef{Kind: "conversation", ID: "t"}, Goal: "do slow Tool", ToolKeys: []string{"slow"},
 	})
 	if !errors.Is(e, agent.ErrToolOutcomeUnknown) || !errors.Is(e, agent.ErrToolReceiptMismatch) ||
@@ -112,7 +113,8 @@ func nativePendingToolReceipt(t *testing.T, parented bool) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	request := agent.StartRequest{ID: "pending-native", Actor: kernel.ActorRef{TenantID: "p", ActorID: "a"},
+	request := agent.StartRequest{
+		MaxModelOutputTokens: 128, ID: "pending-native", Actor: kernel.ActorRef{TenantID: "p", ActorID: "a"},
 		Thread: kernel.ThreadRef{Kind: "conversation", ID: "t"}, Goal: "pending Tool", ToolKeys: []string{"slow"}}
 	var first kernel.Snapshot
 	var e error

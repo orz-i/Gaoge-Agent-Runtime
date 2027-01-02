@@ -35,7 +35,7 @@ func TestStorePersistsHarnessLifecycleAndCAS(t *testing.T) {
 	}
 	assertSessionLifecycle(t, store, session)
 	config, err := harness.SealConfigSnapshot("ht_pg", harness.ConfigSnapshot{
-		Environment: harness.VersionRef{ID: "general", Revision: 7}, AgentSpec: harness.AgentSpec{Model: "model"},
+		Environment: harness.VersionRef{ID: "general", Revision: 7}, AgentSpec: harness.AgentSpec{MaxModelOutputTokens: 128, Model: "model"},
 	}, now)
 	if err != nil {
 		t.Fatalf("seal config: %v", err)
@@ -418,16 +418,16 @@ func TestStorePersistsInteractionResolutionBeforeOwnersResume(t *testing.T) {
 	}
 }
 func TestStoreRejectsInteractionResolutionAfterCancellation(t *testing.T) {
-	store := newStore(t)
+	store, db := newStoreWithDB(t)
 	turn, invocation, interaction := createWaitingInteractionFixture(t, store, "cancel")
 	invocation.Status = harness.InvocationCancelled
 	invocation.UpdatedAt = invocation.UpdatedAt.Add(time.Second)
-	if _, err := harnesspostgres.TerminalFixtureInvocationForTest(t.Context(), store, invocation, invocation.Revision); err != nil {
+	if _, err := terminalInvocationFixture(t.Context(), store, db, invocation, invocation.Revision); err != nil {
 		t.Fatal(err)
 	}
 	turn.Status = harness.TurnCancelled
 	turn.UpdatedAt = turn.UpdatedAt.Add(time.Second)
-	if _, err := harnesspostgres.TerminalFixtureTurnForTest(t.Context(), store, turn, turn.Revision); err != nil {
+	if _, err := terminalTurnFixture(t.Context(), store, db, turn, turn.Revision); err != nil {
 		t.Fatal(err)
 	}
 	interaction.Status = harness.InteractionResolved
@@ -691,7 +691,7 @@ func newStore(t *testing.T) *harnesspostgres.Store {
 	store, _ := newStoreWithDB(t)
 	return store
 }
-func newStoreWithDB(t *testing.T) (*harnesspostgres.Store, *gorm.DB) {
+func newHarnessDatabase(t *testing.T) *gorm.DB {
 	t.Helper()
 
 	dsn := strings.TrimSpace(os.Getenv("TEST_POSTGRES_DSN"))
@@ -699,6 +699,12 @@ func newStoreWithDB(t *testing.T) (*harnesspostgres.Store, *gorm.DB) {
 		t.Skip("TEST_POSTGRES_DSN is not configured")
 	}
 	db, _ := openIsolatedHarnessPostgres(t, dsn)
+	return db
+}
+
+func newStoreWithDB(t *testing.T) (*harnesspostgres.Store, *gorm.DB) {
+	t.Helper()
+	db := newHarnessDatabase(t)
 	if err := harnesspostgres.Migrate(db); err != nil {
 		t.Fatalf("migrate harness: %v", err)
 	}

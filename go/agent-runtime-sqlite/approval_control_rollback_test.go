@@ -35,7 +35,8 @@ func TestVerifiedApprovalRollbackRetainsEpochAndWait(t *testing.T) {
 		t.Fatal(err)
 	}
 	pending, err := first.StartRun(ctx, agent.StartRequest{
-		ID: "atomic-approval", Actor: kernel.ActorRef{TenantID: "p", ActorID: "a"},
+		MaxModelOutputTokens: 128,
+		ID:                   "atomic-approval", Actor: kernel.ActorRef{TenantID: "p", ActorID: "a"},
 		Thread: kernel.ThreadRef{Kind: "conversation", ID: "t"}, Goal: "approval fault recovery",
 		Model: "fixture", ToolKeys: []string{"publish"},
 	})

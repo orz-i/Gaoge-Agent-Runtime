@@ -63,7 +63,7 @@ func TestNativeOriginalReceiptSurvivesExpiredComputationLease(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	_, startErr := r.StartRun(t.Context(), agent.StartRequest{ID: "expired-original", Actor: kernel.ActorRef{TenantID: "tenant", ActorID: "actor"}, Thread: kernel.ThreadRef{Kind: "test", ID: "thread"}, Goal: "native operation"})
+	_, startErr := r.StartRun(t.Context(), agent.StartRequest{MaxModelOutputTokens: 128, ID: "expired-original", Actor: kernel.ActorRef{TenantID: "tenant", ActorID: "actor"}, Thread: kernel.ThreadRef{Kind: "test", ID: "thread"}, Goal: "native operation"})
 	if startErr == nil {
 		t.Fatal("expired computation lease continued executing")
 	}

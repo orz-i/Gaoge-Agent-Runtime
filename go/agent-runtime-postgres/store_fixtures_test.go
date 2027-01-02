@@ -69,7 +69,8 @@ func openKernelStoreTestDB(tb testing.TB) *gorm.DB {
 	tb.Cleanup(func() {
 		_ = sqlDB.Close()
 	})
-	if err = Migrate(db); err != nil {
+	// Exercise GORM store semantics on SQLite, without invoking PostgreSQL DDL.
+	if err = db.Migrator().CreateTable(Models()...); err != nil {
 		tb.Fatalf("migrate kernel store test db: %v", err)
 	}
 	return db

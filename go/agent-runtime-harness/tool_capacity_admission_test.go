@@ -81,7 +81,7 @@ func TestHarnessToolCapacityWaitIsNotPhysicalDispatch(t *testing.T) {
 		return r
 	}
 	r := makeRunner(shared)
-	cur, err := r.StartRun(ctx, agent.StartRequest{ID: "hosted-run", Actor: kernel.ActorRef{TenantID: "tenant", ActorID: "actor"}, Thread: kernel.ThreadRef{Kind: "test", ID: "thread"}, Goal: "read", ToolKeys: []string{"local.read"}})
+	cur, err := r.StartRun(ctx, agent.StartRequest{MaxModelOutputTokens: 128, ID: "hosted-run", Actor: kernel.ActorRef{TenantID: "tenant", ActorID: "actor"}, Thread: kernel.ThreadRef{Kind: "test", ID: "thread"}, Goal: "read", ToolKeys: []string{"local.read"}})
 	if err != nil || cur.Run.Status != kernel.RunStatusRunning || physical != 0 || len(m.requests) != 1 {
 		t.Fatal("capacity wait not reached", err, cur.Run.Status, physical)
 	}

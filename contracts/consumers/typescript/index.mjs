@@ -54,6 +54,12 @@ const client = new RuntimeClient({
   },
 });
 
+for (const limit of [undefined, null, 0, -1, 1.5, Number.MAX_SAFE_INTEGER + 1]) {
+  const request = { thread: { kind: "conversation", id: "thread-1" }, input: { content: "hello" } };
+  if (limit !== undefined) request.maxModelOutputTokens = limit;
+  assert.throws(() => client.agent.start(request), /maxModelOutputTokens/);
+}
+assert.equal(calls.length, 0);
 assert.deepEqual(await client.agent.start({
   thread: { kind: "conversation", id: "thread-1" }, input: { content: "hello" }, maxModelOutputTokens: 1024,
 }), snapshot);

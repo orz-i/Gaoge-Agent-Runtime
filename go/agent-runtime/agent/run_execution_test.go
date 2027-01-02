@@ -75,7 +75,8 @@ func TestNativeStartRunClaimConflictLeavesRecoverableRun(t *testing.T) {
 		t.Fatal(err)
 	}
 	created, err := runner.StartRun(t.Context(), agent.StartRequest{
-		ID: "native-start-conflict", Actor: kernel.ActorRef{TenantID: "p", ActorID: "a"},
+		MaxModelOutputTokens: 128,
+		ID:                   "native-start-conflict", Actor: kernel.ActorRef{TenantID: "p", ActorID: "a"},
 		Thread: kernel.ThreadRef{Kind: "conversation", ID: "t"}, Goal: "resume safely after competing claim",
 	})
 	if !errors.Is(err, kernel.ErrExecutionConflict) || created.Run.ID != "native-start-conflict" {

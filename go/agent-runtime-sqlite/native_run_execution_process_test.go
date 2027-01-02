@@ -79,7 +79,8 @@ func TestNativeResumeReloadsSnapshotAfterAcquireBeforeTool(t *testing.T) {
 		t.Fatal(err)
 	}
 	waiting, err := starter.StartRun(ctx, agent.StartRequest{
-		ID: "stale-after-claim", Actor: kernel.ActorRef{TenantID: "local", ActorID: "profile"},
+		MaxModelOutputTokens: 128,
+		ID:                   "stale-after-claim", Actor: kernel.ActorRef{TenantID: "local", ActorID: "profile"},
 		Thread: kernel.ThreadRef{Kind: "conversation", ID: "t"}, Goal: "two approvals",
 		Model: "fixture", ToolKeys: []string{"publish"},
 	})
@@ -180,7 +181,8 @@ func TestDefaultNativeRunRejectsCompetingOwnerDuringTool(t *testing.T) {
 	}
 	legacy := mk(nil)
 	waiting, err := legacy.StartRun(ctx, agent.StartRequest{
-		ID: "mixed-opt-in", Actor: kernel.ActorRef{TenantID: "p", ActorID: "a"},
+		MaxModelOutputTokens: 128,
+		ID:                   "mixed-opt-in", Actor: kernel.ActorRef{TenantID: "p", ActorID: "a"},
 		Thread: kernel.ThreadRef{Kind: "conversation", ID: "t"}, Goal: "two tools", ToolKeys: []string{"publish"},
 	})
 	if err != nil || waiting.Run.Status != kernel.RunStatusWaitingInput {

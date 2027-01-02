@@ -30,7 +30,7 @@ func seedFeatureInvocationEnvelope(t *testing.T, store *harness.MemoryStore, ses
 	if _, _, err := store.CreateSession(t.Context(), harness.Session{ID: sessionID, HostThread: hostThread, Actor: actor, Revision: 1, CreatedAt: now, UpdatedAt: now}); err != nil {
 		t.Fatal(err)
 	}
-	config, err := harness.SealConfigSnapshot(turnID, harness.ConfigSnapshot{AdmissionHash: strings.Repeat("a", 64)}, now)
+	config, err := harness.SealConfigSnapshot(turnID, harness.ConfigSnapshot{AgentSpec: harness.AgentSpec{MaxModelOutputTokens: 128}, AdmissionHash: strings.Repeat("a", 64)}, now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -52,7 +52,7 @@ func featureParentInvocationID(turnID string) string {
 func seedFeatureInvocationParent(t *testing.T, runtime *kernel.Runtime, store *harness.MemoryStore, turnID string, actor kernel.ActorRef, thread kernel.ThreadRef, now time.Time) (string, string) {
 	t.Helper()
 	parentRunID := "parent-agent-run"
-	if _, err := newFeatureInvocationAgent(t, runtime).PrepareRun(t.Context(), agent.StartRequest{ID: parentRunID, Actor: actor, Thread: thread, RequestID: "parent", Goal: "coordinate"}); err != nil {
+	if _, err := newFeatureInvocationAgent(t, runtime).PrepareRun(t.Context(), agent.StartRequest{MaxModelOutputTokens: 128, ID: parentRunID, Actor: actor, Thread: thread, RequestID: "parent", Goal: "coordinate"}); err != nil {
 		t.Fatal(err)
 	}
 	parentInput, err := json.Marshal(struct {

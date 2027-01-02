@@ -52,7 +52,8 @@ func TestNativeReconciliationCannotInventMissingCommit(t *testing.T) {
 		t.Fatal(err)
 	}
 	started, e := runner.StartRun(t.Context(), agent.StartRequest{
-		ID: "no-provider-commit", Actor: kernel.ActorRef{TenantID: "p", ActorID: "a"},
+		MaxModelOutputTokens: 128,
+		ID:                   "no-provider-commit", Actor: kernel.ActorRef{TenantID: "p", ActorID: "a"},
 		Thread: kernel.ThreadRef{Kind: "conversation", ID: "t"}, Goal: "no side effects", ToolKeys: []string{"slow"},
 	})
 	if !errors.Is(e, agent.ErrToolOutcomeUnknown) || executions != 1 || commits != 0 {

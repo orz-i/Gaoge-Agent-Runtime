@@ -2,15 +2,13 @@ package sqlite
 
 import (
 	"context"
-	"crypto/rand"
 	"database/sql"
-	"encoding/hex"
 	"errors"
-	"math"
 	"strings"
 	"time"
 
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
+	"github.com/orz-i/Gaoge-Agent-Runtime/go/internal/kernelstore"
 )
 
 func sqliteExecutionNow(ctx context.Context, tx *sql.Tx) (int64, error) {
@@ -20,22 +18,14 @@ func sqliteExecutionNow(ctx context.Context, tx *sql.Tx) (int64, error) {
 	err := tx.QueryRowContext(ctx, `SELECT CAST(unixepoch('subsec') * 1000 AS INTEGER)`).Scan(&ms)
 	return ms, err
 }
-func sqliteLeaseID() (string, error) {
-	var token [16]byte
-	if _, err := rand.Read(token[:]); err != nil {
-		return "", err
-	}
-	return hex.EncodeToString(token[:]), nil
-}
 func sqliteLeaseMilliseconds(ttl time.Duration) (int64, bool) {
-	if ttl < time.Millisecond || ttl > 24*time.Hour {
+	if !kernelstore.ValidDuration(ttl) {
 		return 0, false
 	}
 	return int64((ttl + time.Millisecond - 1) / time.Millisecond), true
 }
 func validSQLiteExecutionLease(lease kernel.ExecutionLease) bool {
-	return lease.RunID != "" && lease.OwnerID != "" && lease.LeaseID != "" && lease.Epoch > 0 && lease.Epoch <= math.MaxInt64 &&
-		!lease.ExpiresAt.IsZero() && lease.ExpiresAt.Nanosecond()%int(time.Millisecond) == 0
+	return kernelstore.ValidExecutionLease(lease) && lease.ExpiresAt.Nanosecond()%int(time.Millisecond) == 0
 }
 func (s *Store) AcquireExecution(ctx context.Context, req kernel.ExecutionAcquireRequest) (kernel.ExecutionLease, error) {
 	_, ok := sqliteLeaseMilliseconds(req.LeaseDuration)
@@ -60,7 +50,7 @@ func (s *Store) AcquireExecution(ctx context.Context, req kernel.ExecutionAcquir
 	if err != nil {
 		return kernel.ExecutionLease{}, err
 	}
-	id, err := sqliteLeaseID()
+	id, err := kernelstore.LeaseID()
 	if err != nil {
 		return kernel.ExecutionLease{}, err
 	}
@@ -182,26 +172,13 @@ func (s *Store) CheckExecution(ctx context.Context, runID string, lease *kernel.
 	if err != nil {
 		return conflictOrDatabaseError(err)
 	}
-	if status == string(kernel.RunStatusCompleted) || status == string(kernel.RunStatusFailed) || status == string(kernel.RunStatusCancelled) {
-		return kernel.ErrTerminal
-	}
-	if quarantineRev != 0 {
-		return kernel.ErrExecutionQuarantined
-	}
-	if lease == nil {
-		if epoch != 0 {
-			return kernel.ErrExecutionRequired
-		}
-		return nil
-	}
-	if !validSQLiteExecutionLease(*lease) || lease.RunID != runID {
+	if lease != nil && lease.ExpiresAt.Nanosecond()%int(time.Millisecond) != 0 {
 		return kernel.ErrExecutionConflict
 	}
-	if status != string(kernel.RunStatusRunning) {
-		return kernel.ErrExecutionRequired
-	}
-	if epoch != int64(lease.Epoch) || owner != lease.OwnerID || id != lease.LeaseID || expiry <= now {
-		return kernel.ErrExecutionConflict
-	}
-	return nil
+	stored := sqliteExecutionLease(runID, epoch, owner, id, expiry)
+	return kernelstore.CheckExecution(kernel.RunStatus(status), stored, lease, quarantineRev != 0, time.UnixMilli(now).UTC())
+}
+
+func sqliteExecutionLease(runID string, epoch int64, owner, id string, expiry int64) kernel.ExecutionLease {
+	return kernel.ExecutionLease{RunID: runID, Epoch: uint64(epoch), OwnerID: owner, LeaseID: id, ExpiresAt: time.UnixMilli(expiry).UTC()}
 }

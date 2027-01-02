@@ -171,7 +171,8 @@ func TestStreamingReasoningToolReplayThroughAgent(t *testing.T) {
 		t.Fatal(err)
 	}
 	snapshot, err := runner.StartRun(context.Background(), agent.StartRequest{
-		ID: "openai-reasoning-e2e", Actor: kernel.ActorRef{TenantID: "audit", ActorID: "tester"},
+		MaxModelOutputTokens: 128,
+		ID:                   "openai-reasoning-e2e", Actor: kernel.ActorRef{TenantID: "audit", ActorID: "tester"},
 		Thread: kernel.ThreadRef{Kind: "conversation", ID: "test"}, Goal: "lookup and report result", Model: "gpt-reasoning-fixture",
 		ToolKeys: []string{definition.Key},
 	})

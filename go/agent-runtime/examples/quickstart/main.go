@@ -63,10 +63,11 @@ func run(output io.Writer) error {
 		return err
 	}
 	snapshot, err := runner.StartRun(ctx, agent.StartRequest{
-		ID:     "quickstart-release-report",
-		Actor:  kernel.ActorRef{TenantID: "local", ActorID: "operator"},
-		Thread: kernel.ThreadRef{Kind: "conversation", ID: "quickstart"},
-		Goal:   "Read the release checks and report whether any checks failed.", Model: "offline-fixture",
+		MaxModelOutputTokens: 128,
+		ID:                   "quickstart-release-report",
+		Actor:                kernel.ActorRef{TenantID: "local", ActorID: "operator"},
+		Thread:               kernel.ThreadRef{Kind: "conversation", ID: "quickstart"},
+		Goal:                 "Read the release checks and report whether any checks failed.", Model: "offline-fixture",
 		ToolKeys: []string{releaseChecksKey}, RequiredToolKeys: []string{releaseChecksKey},
 	})
 	if err != nil {

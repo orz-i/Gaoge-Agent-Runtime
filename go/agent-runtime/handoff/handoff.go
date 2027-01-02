@@ -318,14 +318,41 @@ func validParentOrigin(parent kernel.Run) bool {
 		strings.TrimSpace(parent.Thread.Kind) != "" && strings.TrimSpace(parent.Thread.ID) != ""
 }
 
-// VerifiedChildRun is the shared frozen task-and-origin check for Handoff
-// projections and Harness cancellation. A local Kernel Run with the same ID
-// is not proof of ChildRunner ownership without these exact identities.
+// VerifiedChildRun requires both the original child identity and the
+// execution policy before projecting a child or authorizing work.
+func VerifiedChildRun(delegation Delegation, parent kernel.Run, child kernel.Snapshot) bool {
+	if !validDelegation(delegation) || !matchesChildIdentity(delegation, parent, child) {
+		return false
+	}
+	if child.Run.Kind == agent.RunKind {
+		view, err := agent.ViewState(child)
+		return err == nil && view.MaxModelOutputTokens == delegation.MaxModelOutputTokens &&
+			reflect.DeepEqual(view.OutputContract, delegation.OutputContract)
+	}
+	return true
+}
+
+// VerifiedNativeCancellation proves only an original native stop target or
+// its confirmed cancellation. It cannot authenticate completion or failure.
+func VerifiedNativeCancellation(d Delegation, parent kernel.Run, child kernel.Snapshot, frozenInput []byte) bool {
+	if !d.NativeLocal || !validDelegationShape(d) || !matchesChildIdentity(d, parent, child) {
+		return false
+	}
+	if child.Run.Status == kernel.RunStatusCompleted || child.Run.Status == kernel.RunStatusFailed {
+		return false
+	}
+	if child.Run.Status == kernel.RunStatusCancelled && (child.Run.Frontier != "" || child.Result != nil || child.Checkpoint != nil) {
+		return false
+	}
+	return agent.MatchesFrozenOrigin(child, frozenInput)
+}
+
+// A local Kernel Run with the same ID does not establish ChildRunner ownership.
 // Kernel Create canonicalizes ID, Goal and RequestID; compare against that
 // frozen request representation, without normalizing returned snapshots or
 // Actor/Thread identities (which Kernel preserves exactly).
-func VerifiedChildRun(delegation Delegation, parent kernel.Run, child kernel.Snapshot) bool {
-	if !validParentOrigin(parent) || !validDelegation(delegation) ||
+func matchesChildIdentity(delegation Delegation, parent kernel.Run, child kernel.Snapshot) bool {
+	if !validParentOrigin(parent) ||
 		child.Run.ID != strings.TrimSpace(delegation.ChildRunID) ||
 		child.Run.Actor != parent.Actor || child.Run.Thread != parent.Thread ||
 		child.Run.Goal != strings.TrimSpace(delegation.Goal) || child.Run.RequestID != strings.TrimSpace(parent.ID+":"+delegation.ID) ||
@@ -340,15 +367,7 @@ func VerifiedChildRun(delegation Delegation, parent kernel.Run, child kernel.Sna
 		return false
 	}
 	if child.Run.Kind == agent.RunKind && delegation.Remote {
-		return false // A native Run can never prove a Host-selected remote effect.
-	}
-	if child.Run.Kind == agent.RunKind &&
-		(delegation.MaxModelOutputTokens > 0 || delegation.OutputContract != nil) {
-		view, err := agent.ViewState(child)
-		if err != nil || delegation.MaxModelOutputTokens > 0 && view.MaxModelOutputTokens != delegation.MaxModelOutputTokens ||
-			!reflect.DeepEqual(view.OutputContract, delegation.OutputContract) {
-			return false
-		}
+		return false
 	}
 	switch child.Run.Status {
 	case kernel.RunStatusRunning, kernel.RunStatusWaitingInput, kernel.RunStatusPausedBudget, kernel.RunStatusPausedUser,
@@ -403,12 +422,8 @@ func boundDelegationModelOutput(parent kernel.Snapshot, delegation Delegation) (
 	if err != nil {
 		return Delegation{}, ErrInvalidDelegation
 	}
-	if view.MaxModelOutputTokens > 0 {
-		if delegation.MaxModelOutputTokens == 0 {
-			delegation.MaxModelOutputTokens = view.MaxModelOutputTokens
-		} else if delegation.MaxModelOutputTokens > view.MaxModelOutputTokens {
-			return Delegation{}, ErrInvalidDelegation
-		}
+	if delegation.MaxModelOutputTokens <= 0 || delegation.MaxModelOutputTokens > view.MaxModelOutputTokens {
+		return Delegation{}, ErrInvalidDelegation
 	}
 	return delegation, nil
 }
@@ -580,9 +595,15 @@ func RemoteGoalOnly(delegation Delegation) bool {
 }
 
 func validDelegation(delegation Delegation) bool {
+	return validDelegationShape(delegation) &&
+		((delegation.Remote && delegation.MaxModelOutputTokens == 0) ||
+			(!delegation.Remote && delegation.MaxModelOutputTokens > 0))
+}
+
+func validDelegationShape(delegation Delegation) bool {
 	validStatus := delegation.Status == StatusQueued || delegation.Status == StatusRunning ||
 		delegation.Status == StatusCompleted || delegation.Status == StatusFailed || delegation.Status == StatusCancelled
-	if (delegation.NativeLocal && delegation.Remote) || delegation.MaxModelOutputTokens < 0 || model.ValidateOutputContract(delegation.OutputContract) != nil || strings.TrimSpace(delegation.ID) == "" || strings.TrimSpace(delegation.MemberID) == "" ||
+	if (delegation.NativeLocal && delegation.Remote) || model.ValidateOutputContract(delegation.OutputContract) != nil || strings.TrimSpace(delegation.ID) == "" || strings.TrimSpace(delegation.MemberID) == "" ||
 		strings.TrimSpace(delegation.ChildRunID) == "" || strings.TrimSpace(delegation.Goal) == "" || !validStatus {
 		return false
 	}

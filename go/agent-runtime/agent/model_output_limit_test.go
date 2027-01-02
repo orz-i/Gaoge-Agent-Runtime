@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"strconv"
-	"strings"
 	"testing"
 
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/agent"
@@ -52,7 +51,7 @@ func TestModelOutputLimitIsPerSamplingAndSeparateFromCumulativeUsage(t *testing.
 	}
 }
 
-func TestModelOutputLimitRejectsNegativeAdmissionBeforeRunCreation(t *testing.T) {
+func TestModelOutputLimitRejectsNonPositiveAdmissionBeforeRunCreation(t *testing.T) {
 	runtime := newModelInvocationRuntime(t, memory.NewStore())
 	provider := &invocationRecordingModel{}
 	runner, err := agent.NewRunner(agent.Dependencies{
@@ -66,13 +65,15 @@ func TestModelOutputLimitRejectsNegativeAdmissionBeforeRunCreation(t *testing.T)
 		t.Fatal(err)
 	}
 	request := startRequest("negative-sampling-output", "negative-sampling-request", "answer")
-	request.MaxModelOutputTokens = -1
-	_, err = runner.StartRun(t.Context(), request)
-	if !errors.Is(err, agent.ErrInvalidRequest) || len(provider.callsCopy()) != 0 {
-		t.Fatalf("negative ceiling was admitted: %v", err)
-	}
-	if _, err = runtime.Load(t.Context(), request.ID); !errors.Is(err, kernel.ErrNotFound) {
-		t.Fatalf("negative ceiling created a durable Run: %v", err)
+	for _, cap := range []int64{-1, 0} {
+		request.MaxModelOutputTokens = cap
+		_, err = runner.StartRun(t.Context(), request)
+		if !errors.Is(err, agent.ErrInvalidRequest) || len(provider.callsCopy()) != 0 {
+			t.Fatalf("non-positive ceiling was admitted: %v", err)
+		}
+		if _, err = runtime.Load(t.Context(), request.ID); !errors.Is(err, kernel.ErrNotFound) {
+			t.Fatalf("non-positive ceiling created a durable Run: %v", err)
+		}
 	}
 }
 
@@ -100,8 +101,8 @@ func TestModelOutputLimitCannotBeChangedByPreparer(t *testing.T) {
 	}
 }
 
-func TestModelOutputLimitZeroPreservesLegacyStateAndPendingCapIsChecked(t *testing.T) {
-	for _, ceiling := range []int64{0, 64} {
+func TestModelOutputLimitMismatchRejectsPendingIntent(t *testing.T) {
+	for _, ceiling := range []int64{64, 96} {
 		t.Run(strconv.FormatInt(ceiling, 10), func(t *testing.T) {
 			base := memory.NewStore()
 			faults := &modelInvocationFaultStore{Store: base, eventType: "agent.model_invocation.pending", afterCommit: true, blockReadback: true}
@@ -116,12 +117,6 @@ func TestModelOutputLimitZeroPreservesLegacyStateAndPendingCapIsChecked(t *testi
 			view := mustModelInvocationView(t, snapshot)
 			if view.MaxModelOutputTokens != ceiling || view.ModelInvocations[0].Request.MaxOutputTokens != ceiling {
 				t.Fatal("sampling ceiling was not persisted in both Run and model intent")
-			}
-			if ceiling == 0 {
-				if strings.Contains(string(snapshot.State), `"maxModelOutputTokens"`) {
-					t.Fatal("unspecified ceiling changed the legacy state encoding")
-				}
-				return
 			}
 			var fields map[string]json.RawMessage
 			if err = json.Unmarshal(snapshot.State, &fields); err != nil {

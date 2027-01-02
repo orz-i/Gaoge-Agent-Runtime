@@ -7,13 +7,17 @@ it("sends every public SDK operation to its advertised capability method and enc
   const sent: { path: string; method?: string; accept: string | null }[] = [];
   const client = new RuntimeClient({ baseURL: "https://sdk.test/v1", fetch: async (url, init) => {
     sent.push({ path: new URL(String(url)).pathname, method: init?.method, accept: new Headers(init?.headers).get("Accept") });
+    if (String(url).includes("/harness/turns/") && String(url).includes("/feed?")) {
+      const event = { seq: 1, turnID: ids.turnID, type: "turn.completed", terminal: true, createdAt: "2026-08-17T00:00:00Z" };
+      return new Response("id: 1\ndata: " + JSON.stringify(event) + "\n\n");
+    }
     return new Response(null, { status: 204 });
   }});
   const ids: Record<string, string> = { turnID: "turn/1", runID: "run?2", interactionID: "ask#3", subtaskID: "child 4" };
   const { turnID, runID, interactionID, subtaskID } = ids;
   const t = client.harness.turns;
   const calls = {
-    createAgentRun: () => client.agent.start({ thread: { kind: "conversation", id: "th" }, input: { content: "hello" } }),
+    createAgentRun: () => client.agent.start({ thread: { kind: "conversation", id: "th" }, input: { content: "hello" }, maxModelOutputTokens: 1024 }),
     getRun: () => client.runs.get(runID),
     listRunEvents: () => client.runs.events(runID, { afterSeq: 2 }),
     cancelRun: () => client.runs.cancel(runID, { expectedRevision: 1 }),

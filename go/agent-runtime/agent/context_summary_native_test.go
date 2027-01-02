@@ -120,8 +120,8 @@ func TestContextSummaryLowLevelUnboundedOutputPolicyFailsBeforeCreation(t *testi
 		t.Fatalf("invalid new profile created a Run: %v", err)
 	}
 	request.WorkingStateSummary = nil
-	if _, err := runner.StartRun(t.Context(), request); err != nil || len(provider.calls()) != 1 {
-		t.Fatalf("legacy cap-zero ordinary Run regressed: %v", err)
+	if _, err := runner.StartRun(t.Context(), request); !errors.Is(err, ErrInvalidRequest) || len(provider.calls()) != 0 {
+		t.Fatalf("unbounded native Run obtained model authority without summary: %v", err)
 	}
 }
 

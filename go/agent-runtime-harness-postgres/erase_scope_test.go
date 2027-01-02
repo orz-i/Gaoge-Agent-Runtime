@@ -6,6 +6,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/orz-i/Gaoge-Agent-Runtime/go/internal/harnessstore"
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 	"gorm.io/gorm/schema"
@@ -13,7 +14,7 @@ import (
 
 func TestEraseTablesCoverHarnessSchema(t *testing.T) {
 	remaining := make(map[string]bool)
-	for _, model := range Models() {
+	for _, model := range harnessstore.Models() {
 		name := model.(schema.Tabler).TableName()
 		if remaining[name] {
 			t.Fatalf("duplicate model for %s", name)
@@ -33,7 +34,7 @@ func TestEraseTablesCoverHarnessSchema(t *testing.T) {
 
 func TestEraseScopePostgresStatements(t *testing.T) {
 	ctx := t.Context()
-	if err := EraseScope(ctx, nil, ScopeEraseRequest{}); !errors.Is(err, ErrNilDatabase) {
+	if err := new(ActorScope).Erase(ctx, nil); !errors.Is(err, gorm.ErrInvalidTransaction) {
 		t.Fatalf("nil database = %v", err)
 	}
 	db, err := gorm.Open(postgres.Open("host=localhost dbname=harness"), &gorm.Config{DryRun: true, DisableAutomaticPing: true})
@@ -67,22 +68,21 @@ func TestEraseScopePostgresStatements(t *testing.T) {
 		{"DELETE FROM agent_harness_context_checkpoints WHERE scope_id IN ($1)", sessions},
 		{"DELETE FROM agent_harness_sessions WHERE id IN ($1)", sessions},
 	}
-	turnIDs := []string{" turn-b ", "turn-a", "", "turn-b"}
-	sessionIDs := []string{" ", "session-a", "\tsession-a"}
+	turnIDs := []string{"turn-b", "turn-a"}
+	sessionIDs := []string{"session-a"}
 	for _, tc := range []struct {
-		name string
-		req  ScopeEraseRequest
-		want []statement
+		name            string
+		turns, sessions []string
+		want            []statement
 	}{
-		{"empty", ScopeEraseRequest{}, nil},
-		{"blank", ScopeEraseRequest{TurnIDs: []string{" "}, SessionIDs: []string{"", "\t"}}, nil},
-		{"turns", ScopeEraseRequest{TurnIDs: turnIDs}, want[:5]},
-		{"sessions", ScopeEraseRequest{SessionIDs: sessionIDs}, want[5:]},
-		{"both", ScopeEraseRequest{TurnIDs: turnIDs, SessionIDs: sessionIDs}, want},
+		{"empty", nil, nil, nil},
+		{"turns", turnIDs, nil, want[:5]},
+		{"sessions", nil, sessionIDs, want[5:]},
+		{"both", turnIDs, sessionIDs, want},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got = nil
-			if err := EraseScope(ctx, db, tc.req); err != nil {
+			if err := eraseRows(ctx, db, tc.turns, tc.sessions); err != nil {
 				t.Fatal(err)
 			}
 			if !reflect.DeepEqual(got, tc.want) {

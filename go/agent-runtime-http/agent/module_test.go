@@ -53,8 +53,13 @@ func TestStartRunModelOutputCeilingAdmissionAndDispatch(t *testing.T) {
 		status int
 		limit  int64
 	}{
-		{name: "omitted", status: http.StatusAccepted},
-		{name: "zero", field: `,"maxModelOutputTokens":0`, status: http.StatusAccepted},
+		{name: "omitted", status: http.StatusBadRequest},
+		{name: "zero", field: `,"maxModelOutputTokens":0`, status: http.StatusBadRequest},
+		{name: "null", field: `,"maxModelOutputTokens":null`, status: http.StatusBadRequest},
+		{name: "wrong case", field: `,"MaxModelOutputTokens":1024`, status: http.StatusBadRequest},
+		{name: "duplicate", field: `,"maxModelOutputTokens":1,"maxModelOutputTokens":1024`, status: http.StatusBadRequest},
+		{name: "cumulative", field: `,"maxOutputTokens":1024`, status: http.StatusBadRequest},
+		{name: "minimum", field: `,"maxModelOutputTokens":1`, status: http.StatusAccepted, limit: 1},
 		{name: "bounded", field: `,"maxModelOutputTokens":1024`, status: http.StatusAccepted, limit: 1024},
 		{name: "negative", field: `,"maxModelOutputTokens":-1`, status: http.StatusBadRequest},
 		{name: "fractional", field: `,"maxModelOutputTokens":1.5`, status: http.StatusBadRequest},

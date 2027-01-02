@@ -7,14 +7,14 @@ import (
 	"time"
 
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
+	"github.com/orz-i/Gaoge-Agent-Runtime/go/internal/kernelstore"
 )
 
 // ClaimTransitions exposes the durable ready_work ledger through the current
 // Kernel TransitionOutbox port. In Stage 1 this is a single-executor recovery
 // aid, not a distributed lease/Run execution-authority guarantee.
 func (s *Store) ClaimTransitions(ctx context.Context, request kernel.TransitionClaimRequest) ([]kernel.TransitionClaim, error) {
-	if s == nil || s.db == nil || ctx == nil || strings.TrimSpace(request.WorkerID) == "" ||
-		request.Limit <= 0 || request.LeaseDuration <= 0 || request.Now.IsZero() {
+	if s == nil || s.db == nil || ctx == nil || !kernelstore.ValidClaim(request) {
 		return nil, kernel.ErrInvalidInput
 	}
 	now, err := storedNanoseconds(request.Now)
@@ -68,7 +68,7 @@ func (s *Store) ClaimTransitions(ctx context.Context, request kernel.TransitionC
 			}
 			continue
 		}
-		events, err := decodeEvents(entry.events)
+		events, err := kernelstore.DecodeTransition(entry.events)
 		if err != nil {
 			// Invalid JSON remains diagnosable without ACK/delete.
 			if err = quarantineReady(ctx, tx, entry.id, "invalid_events", now); err != nil {
@@ -83,7 +83,7 @@ func (s *Store) ClaimTransitions(ctx context.Context, request kernel.TransitionC
 			}
 			continue
 		}
-		if !validProjectedTransition(entry.id, entry.runID, uint64(entry.revision),
+		if !kernelstore.ValidProjection(entry.id, entry.runID, uint64(entry.revision),
 			kernel.RunStatus(entry.status), events) {
 			if err = quarantineReady(ctx, tx, entry.id, "invalid_projection", now); err != nil {
 				return nil, err
@@ -124,11 +124,6 @@ func (s *Store) ClaimTransitions(ctx context.Context, request kernel.TransitionC
 	return claims, nil
 }
 
-func validTransitionLease(request kernel.TransitionLeaseRequest) bool {
-	return strings.TrimSpace(request.TransitionID) != "" &&
-		strings.TrimSpace(request.LeaseID) != "" && strings.TrimSpace(request.WorkerID) != ""
-}
-
 func (s *Store) transitionMissingOrConflict(ctx context.Context, id string) error {
 	var count int
 	if err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM runtime_ready_work WHERE work_id=?`, id).Scan(&count); err != nil {
@@ -143,7 +138,7 @@ func (s *Store) transitionMissingOrConflict(ctx context.Context, id string) erro
 // AckTransition deletes only a successfully projected, exactly leased
 // committed transition. A stale lease cannot consume another worker's claim.
 func (s *Store) AckTransition(ctx context.Context, request kernel.TransitionLeaseRequest) error {
-	if s == nil || s.db == nil || ctx == nil || !validTransitionLease(request) {
+	if s == nil || s.db == nil || ctx == nil || !kernelstore.ValidTransitionLease(request) {
 		return kernel.ErrInvalidInput
 	}
 	result, err := s.db.ExecContext(ctx,
@@ -165,8 +160,7 @@ func (s *Store) AckTransition(ctx context.Context, request kernel.TransitionLeas
 // RetryTransition releases a failed projection with its next availability.
 // Poison handling and authoritative quarantine belong to Stage 2.
 func (s *Store) RetryTransition(ctx context.Context, request kernel.TransitionRetryRequest) error {
-	if s == nil || s.db == nil || ctx == nil || !validTransitionLease(request.TransitionLeaseRequest) ||
-		request.AvailableAt.IsZero() {
+	if s == nil || s.db == nil || ctx == nil || !kernelstore.ValidRetry(request) {
 		return kernel.ErrInvalidInput
 	}
 	atNS, err := storedNanoseconds(request.AvailableAt)

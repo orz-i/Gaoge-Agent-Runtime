@@ -62,9 +62,10 @@ func TestAgentDurableTerminalModelCodeKeepsTypedCauseWithoutNewRetry(t *testing.
 				t.Fatal(err)
 			}
 			snapshot, err := runner.StartRun(t.Context(), StartRequest{
-				Actor:  kernel.ActorRef{TenantID: "tenant", ActorID: tc.name},
-				Thread: kernel.ThreadRef{Kind: "test", ID: tc.name},
-				Goal:   "invoke model",
+				MaxModelOutputTokens: 128,
+				Actor:                kernel.ActorRef{TenantID: "tenant", ActorID: tc.name},
+				Thread:               kernel.ThreadRef{Kind: "test", ID: tc.name},
+				Goal:                 "invoke model",
 			})
 			if err == nil || !errors.Is(err, secret) {
 				t.Fatalf("original cause lost: %v", err)

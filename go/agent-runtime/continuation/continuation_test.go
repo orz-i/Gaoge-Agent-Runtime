@@ -144,7 +144,8 @@ func TestDispatcherSkipsPausedBudgetUntilExplicitGrantWakeup(t *testing.T) {
 		t.Fatal(err)
 	}
 	paused, err := loop.StartRun(t.Context(), agent.StartRequest{
-		ID: "pause-then-grant", Goal: "finish in a second activation", Actor: kernel.ActorRef{TenantID: "t", ActorID: "a"},
+		MaxModelOutputTokens: 128,
+		ID:                   "pause-then-grant", Goal: "finish in a second activation", Actor: kernel.ActorRef{TenantID: "t", ActorID: "a"},
 		Thread: kernel.ThreadRef{Kind: "test", ID: "allowance"}, CallAllowance: &agent.CallAllowance{LLMCalls: 1},
 	})
 	if err == nil && paused.Run.Status == kernel.RunStatusRunning {

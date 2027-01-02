@@ -17,7 +17,7 @@ func TestFrozenPendingDispatchReadsOriginalCallWithoutGrantingReplay(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	state := runState{
+	state := runState{MaxModelOutputTokens: 128,
 		PendingToolCatalog: map[string]string{"delegate-1": fingerprint},
 		Budget:             runtimebudget.Snapshot{Limits: runtimebudget.Limits{MaxLLMCalls: 4, MaxToolCalls: 4}},
 		PendingCalls:       []tools.Call{{ID: "delegate-1", ToolKey: def.Key, Name: def.Name, Arguments: json.RawMessage(arguments)}},

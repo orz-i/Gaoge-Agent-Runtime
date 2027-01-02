@@ -45,7 +45,7 @@ func TestPendingToolSnapshotPublicProjectionHasNoHostCorrelation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	snapshot, err := runner.StartRun(t.Context(), agent.StartRequest{ID: "http-wait", Actor: kernel.ActorRef{TenantID: "tenant", ActorID: "actor"}, Thread: kernel.ThreadRef{Kind: "test", ID: "thread"}, Goal: "wait", ToolKeys: []string{"test.http_wait"}})
+	snapshot, err := runner.StartRun(t.Context(), agent.StartRequest{ID: "http-wait", Actor: kernel.ActorRef{TenantID: "tenant", ActorID: "actor"}, Thread: kernel.ThreadRef{Kind: "test", ID: "thread"}, Goal: "wait", MaxModelOutputTokens: 1024, ToolKeys: []string{"test.http_wait"}})
 	if err != nil {
 		t.Fatal(err)
 	}

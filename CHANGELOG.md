@@ -3,6 +3,15 @@
 All notable changes are documented here. This project follows Semantic
 Versioning once it reaches `v1.0.0`; prereleases use SemVer prerelease labels.
 
+## [0.1.0-beta.31] — candidate
+
+- Require a positive per-call model output limit for native runs and delegated work. Reject missing or inconsistent frozen policy on recovery.
+- Validate Run and Turn feed identity, sequence and terminal state before advancing the client cursor.
+- Expose actor and control operations on the caller's PostgreSQL transaction. Verify existing schemas without repairing drift.
+- Cut the SQLite Kernel schema to version 19 and remove the redundant Open entry point. Existing profiles require offline conversion.
+- Share relational storage logic between PostgreSQL and SQLite. Move harness query types to the harness package.
+- Reject ambiguous Responses payloads and incomplete streams. The separately released transport exposes the protocol capability catalog.
+
 ## [0.1.0-beta.30] — candidate
 
 - Add `postgres.VerifyNativeSchema` so hosts can check an existing PostgreSQL Kernel schema in a read-only transaction. The verifier reports missing tables and incompatible identity, effect and run definitions without changing data or running migrations.

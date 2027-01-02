@@ -12,10 +12,10 @@ import (
 
 func TestHostSelectedMemberModelOptionsAreNotInheritedAcrossModels(t *testing.T) {
 	options := json.RawMessage(`{"reasoning":{"effort":"high"}}`)
-	f := newDelegationPolicyFixture(t, agent.StartRequest{Model: "parent-model", ModelOptions: options})
+	f := newDelegationPolicyFixture(t, agent.StartRequest{MaxModelOutputTokens: 128, Model: "parent-model", ModelOptions: options})
 	now := time.Now().UTC()
 	config, err := SealConfigSnapshot(f.turn.ID, ConfigSnapshot{
-		AdmissionHash: strings.Repeat("a", 64), AgentSpec: AgentSpec{Model: "parent-model", ModelOptions: options},
+		AdmissionHash: strings.Repeat("a", 64), AgentSpec: AgentSpec{MaxModelOutputTokens: 128, Model: "parent-model", ModelOptions: options},
 	}, now)
 	if err != nil {
 		t.Fatal(err)
@@ -32,9 +32,9 @@ func TestHostSelectedMemberModelOptionsAreNotInheritedAcrossModels(t *testing.T)
 		wantModel   string
 		wantOptions json.RawMessage
 	}{
-		{"same-model-inherits-options", agent.StartRequest{}, "parent-model", options},
-		{"different-model-has-own-options", agent.StartRequest{Model: "specialist-model", ModelOptions: json.RawMessage(`{"temperature":0.1}`)}, "specialist-model", json.RawMessage(`{"temperature":0.1}`)},
-		{"different-model-does-not-inherit", agent.StartRequest{Model: "specialist-model"}, "specialist-model", nil},
+		{"same-model-inherits-options", agent.StartRequest{MaxModelOutputTokens: 128}, "parent-model", options},
+		{"different-model-has-own-options", agent.StartRequest{MaxModelOutputTokens: 128, Model: "specialist-model", ModelOptions: json.RawMessage(`{"temperature":0.1}`)}, "specialist-model", json.RawMessage(`{"temperature":0.1}`)},
+		{"different-model-does-not-inherit", agent.StartRequest{MaxModelOutputTokens: 128, Model: "specialist-model"}, "specialist-model", nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			scope, _, err := f.runner.prepareDelegation(t.Context(), turn, f.parent, DelegateRequest{

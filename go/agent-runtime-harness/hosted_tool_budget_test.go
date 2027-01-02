@@ -34,7 +34,7 @@ func hostedBudgetFixture(t *testing.T, limits budget.Limits) (*hostedBudgetStore
 	}
 	store := &hostedBudgetStore{MemoryStore: NewMemoryStore(), LedgerStore: runtime.BudgetStore()}
 	now := time.Now().UTC()
-	config, err := SealConfigSnapshot("hosted-budget-turn", ConfigSnapshot{SharedBudget: &limits}, now)
+	config, err := SealConfigSnapshot("hosted-budget-turn", ConfigSnapshot{AgentSpec: AgentSpec{MaxModelOutputTokens: 128}, SharedBudget: &limits}, now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -51,7 +51,7 @@ func hostedBudgetFixture(t *testing.T, limits budget.Limits) (*hostedBudgetStore
 	if err != nil {
 		t.Fatal(err)
 	}
-	return store, shared, model.Request{RunID: "hosted-run", InvocationID: "search-1", Messages: []model.Message{{Role: model.RoleUser, Content: model.TextParts("research")}}, HostedTools: []model.HostedTool{{Key: "native.search"}}, Tools: []tools.Definition{{Key: "local.read", Name: "read"}}}
+	return store, shared, model.Request{MaxOutputTokens: 512, RunID: "hosted-run", InvocationID: "search-1", Messages: []model.Message{{Role: model.RoleUser, Content: model.TextParts("research")}}, HostedTools: []model.HostedTool{{Key: "native.search"}}, Tools: []tools.Definition{{Key: "local.read", Name: "read"}}}
 }
 
 // bindHostedBudgetAuthority keeps the fixture's Host projection store while

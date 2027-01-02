@@ -88,7 +88,8 @@ func TestNonObjectPhysicalToolInputNeverExecutesRegisteredTool(t *testing.T) {
 				t.Fatal(err)
 			}
 			result, _ := runner.StartRun(t.Context(), agent.StartRequest{
-				ID: "root-" + name, RequestID: "root-request-" + name,
+				MaxModelOutputTokens: 128,
+				ID:                   "root-" + name, RequestID: "root-request-" + name,
 				Actor:  kernel.ActorRef{TenantID: "audit", ActorID: "reviewer"},
 				Thread: kernel.ThreadRef{Kind: "conversation", ID: name},
 				Goal:   "must call lookup", Model: name + "/audit-model",

@@ -41,7 +41,7 @@ func run(ctx context.Context, dbFile string, initialize bool) error {
 	if initialize {
 		store, err = sqlite.CreateNew(ctx, dbFile)
 	} else {
-		store, err = sqlite.Open(ctx, dbFile)
+		store, err = sqlite.OpenExisting(ctx, dbFile)
 	}
 	if err != nil {
 		return err
@@ -57,10 +57,11 @@ func run(ctx context.Context, dbFile string, initialize bool) error {
 	}
 	id := fmt.Sprintf("local-%d", time.Now().UnixNano())
 	snapshot, err := runner.StartRun(ctx, agent.StartRequest{
-		ID:     id,
-		Actor:  kernel.ActorRef{TenantID: "local", ActorID: "default-profile"},
-		Thread: kernel.ThreadRef{Kind: "conversation", ID: "demo"},
-		Goal:   "Demonstrate a SQLite-backed local Agent",
+		MaxModelOutputTokens: 128,
+		ID:                   id,
+		Actor:                kernel.ActorRef{TenantID: "local", ActorID: "default-profile"},
+		Thread:               kernel.ThreadRef{Kind: "conversation", ID: "demo"},
+		Goal:                 "Demonstrate a SQLite-backed local Agent",
 	})
 	if err != nil {
 		return err
@@ -69,7 +70,7 @@ func run(ctx context.Context, dbFile string, initialize bool) error {
 	if err := store.Close(); err != nil {
 		return err
 	}
-	reopened, err := sqlite.Open(ctx, dbFile)
+	reopened, err := sqlite.OpenExisting(ctx, dbFile)
 	if err != nil {
 		return err
 	}

@@ -5,21 +5,13 @@ import (
 	"database/sql"
 	"errors"
 	"math"
-	"strings"
 
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
+	"github.com/orz-i/Gaoge-Agent-Runtime/go/internal/kernelstore"
 )
 
-func validSQLiteQuarantine(value kernel.ExecutionQuarantine) bool {
-	return value.RunID != "" && strings.TrimSpace(value.RunID) == value.RunID &&
-		value.Revision > 0 && value.Revision <= math.MaxInt64 &&
-		value.Generation <= math.MaxInt64 &&
-		value.Reason != "" && len(value.Reason) <= 64 &&
-		strings.TrimSpace(value.Reason) == value.Reason
-}
-
 func (s *Store) QuarantineExecution(ctx context.Context, value kernel.ExecutionQuarantine) error {
-	if s == nil || s.db == nil || ctx == nil || !validSQLiteQuarantine(value) {
+	if s == nil || s.db == nil || ctx == nil || !kernelstore.ValidQuarantine(value) {
 		return kernel.ErrInvalidInput
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -73,7 +65,7 @@ WHERE run_id=? AND revision=? AND execution_epoch=?`,
 // RepairExecutionQuarantine is a trusted-internal exact-match CAS. The caller
 // must authenticate the operator and check Provider proof before invoking it.
 func (s *Store) RepairExecutionQuarantine(ctx context.Context, value kernel.ExecutionQuarantine) error {
-	if s == nil || s.db == nil || ctx == nil || !validSQLiteQuarantine(value) {
+	if s == nil || s.db == nil || ctx == nil || !kernelstore.ValidQuarantine(value) {
 		return kernel.ErrInvalidInput
 	}
 	tx, err := s.db.BeginTx(ctx, nil)

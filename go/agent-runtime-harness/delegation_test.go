@@ -59,7 +59,8 @@ func TestHarnessDelegationChildDoesNotInheritParentContextCheckpoint(t *testing.
 		Goal:       goal,
 		Config: harness.ConfigSnapshot{
 
-			ToolPolicies: []harness.ToolPolicySnapshot{harness.DelegationToolPolicySnapshot()}, AgentSpec: harness.AgentSpec{Model: delegationTestModelName,
+			ToolPolicies: []harness.ToolPolicySnapshot{harness.DelegationToolPolicySnapshot()}, AgentSpec: harness.AgentSpec{
+				MaxModelOutputTokens: 128, Model: delegationTestModelName,
 				ToolKeys: []string{harness.DelegationToolKey}},
 		},
 		Context: &harness.ContextSeed{
@@ -91,7 +92,8 @@ func TestHarnessDelegationToolStartsStableChildAndRecordsRelation(t *testing.T) 
 		Goal:       delegationTestRootGoal,
 		Config: harness.ConfigSnapshot{
 
-			ToolPolicies: []harness.ToolPolicySnapshot{harness.DelegationToolPolicySnapshot()}, AgentSpec: harness.AgentSpec{Model: delegationTestModelName,
+			ToolPolicies: []harness.ToolPolicySnapshot{harness.DelegationToolPolicySnapshot()}, AgentSpec: harness.AgentSpec{
+				MaxModelOutputTokens: 128, Model: delegationTestModelName,
 				ToolKeys: []string{harness.DelegationToolKey}},
 		},
 	})
@@ -109,6 +111,7 @@ func (appendingDelegationPolicy) PrepareDelegation(
 	input harness.DelegateRequest,
 ) (harness.DelegateRequest, error) {
 	input.Goal += "\n\nhost-frozen evidence"
+	input.Agent.MaxModelOutputTokens = 128
 	return input, nil
 }
 
@@ -124,7 +127,8 @@ func TestHarnessDelegationPolicyPreparesActualChildGoal(t *testing.T) {
 		Goal:       delegationTestRootGoal,
 		Config: harness.ConfigSnapshot{
 
-			ToolPolicies: []harness.ToolPolicySnapshot{harness.DelegationToolPolicySnapshot()}, AgentSpec: harness.AgentSpec{Model: delegationTestModelName,
+			ToolPolicies: []harness.ToolPolicySnapshot{harness.DelegationToolPolicySnapshot()}, AgentSpec: harness.AgentSpec{
+				MaxModelOutputTokens: 128, Model: delegationTestModelName,
 				ToolKeys: []string{harness.DelegationToolKey}},
 		},
 	})
@@ -173,7 +177,8 @@ func TestHarnessDelegatesDifferentGoalsToSameMember(t *testing.T) {
 		Goal:       "delegate two goals to the same specialist and synthesize them",
 		Config: harness.ConfigSnapshot{
 
-			ToolPolicies: []harness.ToolPolicySnapshot{harness.DelegationToolPolicySnapshot()}, AgentSpec: harness.AgentSpec{Model: delegationTestModelName,
+			ToolPolicies: []harness.ToolPolicySnapshot{harness.DelegationToolPolicySnapshot()}, AgentSpec: harness.AgentSpec{
+				MaxModelOutputTokens: 128, Model: delegationTestModelName,
 				ToolKeys: []string{harness.DelegationToolKey}},
 		},
 	})
@@ -204,7 +209,8 @@ func TestHarnessIndependentDelegationsCollectMixedTerminalResults(t *testing.T) 
 		Goal:       "Synthesize successful specialist evidence even if another specialist fails",
 		Config: harness.ConfigSnapshot{
 
-			ToolPolicies: []harness.ToolPolicySnapshot{harness.DelegationToolPolicySnapshot()}, AgentSpec: harness.AgentSpec{Model: delegationTestModelName,
+			ToolPolicies: []harness.ToolPolicySnapshot{harness.DelegationToolPolicySnapshot()}, AgentSpec: harness.AgentSpec{
+				MaxModelOutputTokens: 128, Model: delegationTestModelName,
 				ToolKeys: []string{harness.DelegationToolKey}},
 		},
 	})
@@ -350,7 +356,8 @@ func TestHarnessDelegationGuardRemovesBlockedToolFromLaterTurns(t *testing.T) {
 		Goal:       "respect the product delegation budget",
 		Config: harness.ConfigSnapshot{
 
-			ToolPolicies: []harness.ToolPolicySnapshot{harness.DelegationToolPolicySnapshot()}, AgentSpec: harness.AgentSpec{Model: delegationTestModelName,
+			ToolPolicies: []harness.ToolPolicySnapshot{harness.DelegationToolPolicySnapshot()}, AgentSpec: harness.AgentSpec{
+				MaxModelOutputTokens: 128, Model: delegationTestModelName,
 				ToolKeys: []string{harness.DelegationToolKey}},
 		},
 	})
@@ -398,7 +405,8 @@ func startBlockingDelegationHarness(
 			Goal:       "delegate two analyses and synthesize them",
 			Config: harness.ConfigSnapshot{
 
-				ToolPolicies: []harness.ToolPolicySnapshot{harness.DelegationToolPolicySnapshot()}, AgentSpec: harness.AgentSpec{Model: delegationTestModelName,
+				ToolPolicies: []harness.ToolPolicySnapshot{harness.DelegationToolPolicySnapshot()}, AgentSpec: harness.AgentSpec{
+					MaxModelOutputTokens: 128, Model: delegationTestModelName,
 					ToolKeys: []string{harness.DelegationToolKey}},
 			},
 		})

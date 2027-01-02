@@ -144,7 +144,8 @@ func TestCompletedMixedAnthropicToolConsumesPaidAgentInvocation(t *testing.T) {
 				t.Fatal(err)
 			}
 			run, callErr := runner.StartRun(t.Context(), agent.StartRequest{
-				ID: "paid-anthropic-" + tc.name, RequestID: "paid-anthropic-req-" + tc.name,
+				MaxModelOutputTokens: 128,
+				ID:                   "paid-anthropic-" + tc.name, RequestID: "paid-anthropic-req-" + tc.name,
 				Actor:  kernel.ActorRef{TenantID: "audit", ActorID: "reviewer"},
 				Thread: kernel.ThreadRef{Kind: "conversation", ID: tc.name},
 				Goal:   "must invoke lookup", Model: "anthropic/claude-test",

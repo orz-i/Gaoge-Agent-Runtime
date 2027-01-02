@@ -44,3 +44,19 @@ func TestEffectAdmissionCommitRollbackSQLite(t *testing.T) {
 		})
 	}
 }
+
+func TestSQLiteSuppressedEffectInsert(t *testing.T) {
+	s, err := CreateNew(t.Context(), filepath.Join(testprofile.Dir(t), "suppressed.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	if _, err = s.db.ExecContext(t.Context(), "CREATE TRIGGER suppress_effect BEFORE INSERT ON runtime_effects BEGIN SELECT RAISE(IGNORE); END"); err != nil {
+		t.Fatal(err)
+	}
+	conformance.RunEffectAdmissionCommitRollback(t, s, func() {
+		if _, err = s.db.ExecContext(t.Context(), "DROP TRIGGER suppress_effect"); err != nil {
+			t.Fatal(err)
+		}
+	})
+}

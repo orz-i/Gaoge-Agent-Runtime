@@ -20,11 +20,11 @@ func TestPrivateCreateAndFailClosedReopen(t *testing.T) {
 	ctx := t.Context()
 	dir := privateDir(t)
 	path := filepath.Join(dir, "private.sqlite")
-	if _, err := sqlite.Open(ctx, path); !errors.Is(err, os.ErrNotExist) {
+	if _, err := sqlite.OpenExisting(ctx, path); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("missing existing DB unexpectedly opened: %v", err)
 	}
 	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("Open created DB: %v", err)
+		t.Fatalf("OpenExisting created DB: %v", err)
 	}
 	s, err := sqlite.CreateNew(ctx, path)
 	if err != nil {
@@ -68,7 +68,7 @@ func TestPrivateCreateAndFailClosedReopen(t *testing.T) {
 	if err := os.Rename(moved, path); err != nil {
 		t.Fatal(err)
 	}
-	restored, err := sqlite.Open(ctx, path)
+	restored, err := sqlite.OpenExisting(ctx, path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -94,7 +94,7 @@ func TestPrivatePathAndSymlinkRequirements(t *testing.T) {
 	if err := testprofile.Chmod(path, 0644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := sqlite.Open(t.Context(), path); !errors.Is(err, sqlite.ErrInsecurePath) {
+	if _, err := sqlite.OpenExisting(t.Context(), path); !errors.Is(err, sqlite.ErrInsecurePath) {
 		t.Fatalf("insecure SQLite file accepted: %v", err)
 	}
 	if err := testprofile.Chmod(path, 0600); err != nil {
@@ -103,7 +103,7 @@ func TestPrivatePathAndSymlinkRequirements(t *testing.T) {
 	if err := testprofile.Chmod(dir, 0755); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := sqlite.Open(t.Context(), path); !errors.Is(err, sqlite.ErrInsecurePath) {
+	if _, err := sqlite.OpenExisting(t.Context(), path); !errors.Is(err, sqlite.ErrInsecurePath) {
 		t.Fatalf("insecure Profile directory accepted: %v", err)
 	}
 	if err := testprofile.Chmod(dir, 0700); err != nil {
@@ -113,7 +113,7 @@ func TestPrivatePathAndSymlinkRequirements(t *testing.T) {
 	if err := os.Symlink(path, link); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := sqlite.Open(t.Context(), link); !errors.Is(err, sqlite.ErrInsecurePath) {
+	if _, err := sqlite.OpenExisting(t.Context(), link); !errors.Is(err, sqlite.ErrInsecurePath) {
 		t.Fatalf("symlink accepted: %v", err)
 	}
 	if _, err := sqlite.CreateNew(t.Context(), link); !errors.Is(err, os.ErrExist) {
@@ -152,7 +152,7 @@ func TestStage1SchemaStructuralValidation(t *testing.T) {
 	if _, err = db.Exec(`DROP INDEX runtime_ready_due`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = sqlite.Open(t.Context(), path); !errors.Is(err, sqlite.ErrUnsupportedSchema) {
+	if _, err = sqlite.OpenExisting(t.Context(), path); !errors.Is(err, sqlite.ErrUnsupportedSchema) {
 		t.Fatalf("missing due index accepted: %v", err)
 	}
 	if _, err = db.Exec(`CREATE INDEX runtime_ready_due ON runtime_ready_work(quarantine_code, available_ns, committed_ns, work_id)`); err != nil {
@@ -161,7 +161,7 @@ func TestStage1SchemaStructuralValidation(t *testing.T) {
 	if _, err = db.Exec(`ALTER TABLE runtime_runs ADD COLUMN unexpected TEXT`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = sqlite.Open(t.Context(), path); !errors.Is(err, sqlite.ErrUnsupportedSchema) {
+	if _, err = sqlite.OpenExisting(t.Context(), path); !errors.Is(err, sqlite.ErrUnsupportedSchema) {
 		t.Fatalf("unexpected schema alteration accepted: %v", err)
 	}
 }
@@ -195,7 +195,7 @@ func TestUnsupportedExperimentalSchemaVersionMustNotBeMigrated(t *testing.T) {
 	if _, err = db.Exec(fmt.Sprintf("PRAGMA user_version=%d", unknownVersion)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = sqlite.Open(t.Context(), path); !errors.Is(err, sqlite.ErrUnsupportedSchema) {
+	if _, err = sqlite.OpenExisting(t.Context(), path); !errors.Is(err, sqlite.ErrUnsupportedSchema) {
 		t.Fatalf("unknown experimental schema version implicitly migrated: %v", err)
 	}
 	var retainedVersion int
@@ -251,7 +251,7 @@ func TestQuarantineCorruptReadyWithoutBlockingHealthyWork(t *testing.T) {
 	if err = s.Close(); err != nil {
 		t.Fatal(err)
 	}
-	reopened, err := sqlite.Open(ctx, path)
+	reopened, err := sqlite.OpenExisting(ctx, path)
 	if err != nil {
 		t.Fatal(err)
 	}

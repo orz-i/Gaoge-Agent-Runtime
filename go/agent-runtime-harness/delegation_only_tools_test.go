@@ -10,9 +10,10 @@ import (
 
 func TestDelegatedLocalToolGrantsAreBoundToMemberRevisionAndImmediateParent(t *testing.T) {
 	const key = "product.evidence"
-	cfg := ConfigSnapshot{ToolPolicies: []ToolPolicySnapshot{{Key: key, DefinitionVersion: "v1", ExecutionMode: "local_dispatch"}}, DelegationPolicy: DelegationPolicySnapshot{
-		LocalToolGrants: []DelegatedLocalToolGrant{{MemberID: "research", MemberRevision: "2", ToolKey: key}, {MemberID: "editor", MemberRevision: "1", ToolKey: key}},
-	}}
+	cfg := ConfigSnapshot{
+		AgentSpec: AgentSpec{MaxModelOutputTokens: 128}, ToolPolicies: []ToolPolicySnapshot{{Key: key, DefinitionVersion: "v1", ExecutionMode: "local_dispatch"}}, DelegationPolicy: DelegationPolicySnapshot{
+			LocalToolGrants: []DelegatedLocalToolGrant{{MemberID: "research", MemberRevision: "2", ToolKey: key}, {MemberID: "editor", MemberRevision: "1", ToolKey: key}},
+		}}
 	sealed, err := SealConfigSnapshot("turn", cfg, time.Now())
 	if err != nil {
 		t.Fatal(err)
@@ -43,7 +44,7 @@ func TestDelegatedLocalToolGrantsAreBoundToMemberRevisionAndImmediateParent(t *t
 			if tc.inherited {
 				parent.ToolKeys = []string{key}
 			}
-			_, err := authorizedDelegatedLocalTools(sealed, parent, tc.root, DelegateRequest{MemberID: tc.member, MemberRevision: tc.revision, Agent: agent.StartRequest{ToolKeys: []string{key}}})
+			_, err := authorizedDelegatedLocalTools(sealed, parent, tc.root, DelegateRequest{MemberID: tc.member, MemberRevision: tc.revision, Agent: agent.StartRequest{MaxModelOutputTokens: 128, ToolKeys: []string{key}}})
 			if tc.allowed && err != nil || !tc.allowed && !errors.Is(err, ErrInvalidRequest) {
 				t.Fatalf("unexpected delegation decision: %v", err)
 			}
@@ -65,7 +66,7 @@ func TestInvalidDelegatedLocalToolGrantsCannotBeSealed(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			grant := DelegatedLocalToolGrant{MemberID: tc.member, MemberRevision: tc.revision, ToolKey: tc.key}
-			config := ConfigSnapshot{ToolPolicies: []ToolPolicySnapshot{{Key: tc.key, DefinitionVersion: "v1", ExecutionMode: tc.mode}}, DelegationPolicy: DelegationPolicySnapshot{LocalToolGrants: []DelegatedLocalToolGrant{grant}}}
+			config := ConfigSnapshot{AgentSpec: AgentSpec{MaxModelOutputTokens: 128}, ToolPolicies: []ToolPolicySnapshot{{Key: tc.key, DefinitionVersion: "v1", ExecutionMode: tc.mode}}, DelegationPolicy: DelegationPolicySnapshot{LocalToolGrants: []DelegatedLocalToolGrant{grant}}}
 			if tc.root {
 				config.ToolKeys = []string{tc.key}
 			}
@@ -86,13 +87,13 @@ func TestNamedAgentMayInheritAuthorizedRootToolWithDefaultLocalPolicy(t *testing
 	const key = "root.lookup"
 	config, err := SealConfigSnapshot("root-turn", ConfigSnapshot{
 		ToolPolicies:     []ToolPolicySnapshot{{Key: key, DefinitionVersion: "v1", SideEffectLevel: "read", ApprovalMode: "never"}},
-		DelegationPolicy: DelegationPolicySnapshot{MaxDepth: 1}, AgentSpec: AgentSpec{ToolKeys: []string{key}},
+		DelegationPolicy: DelegationPolicySnapshot{MaxDepth: 1}, AgentSpec: AgentSpec{MaxModelOutputTokens: 128, ToolKeys: []string{key}},
 	}, time.Now().UTC())
 	if err != nil {
 		t.Fatal(err)
 	}
 	original := agent.View{ToolKeys: []string{key}}
-	request := DelegateRequest{MemberID: "specialist", MemberRevision: "r1", Agent: agent.StartRequest{ToolKeys: []string{key}}}
+	request := DelegateRequest{MemberID: "specialist", MemberRevision: "r1", Agent: agent.StartRequest{MaxModelOutputTokens: 128, ToolKeys: []string{key}}}
 	allowed, err := authorizedDelegatedLocalTools(config, original, true, request)
 	if err != nil || len(allowed) != 1 || allowed[0] != key {
 		t.Fatalf("Root-authorized Tool unexpectedly denied to selected child: %v keys=%+v", err, allowed)

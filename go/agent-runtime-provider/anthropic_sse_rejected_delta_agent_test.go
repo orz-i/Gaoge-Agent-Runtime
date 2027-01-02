@@ -91,7 +91,8 @@ func TestAnthropicRejectedContentBadDeltaNeverCertifiesAgentCompletion(t *testin
 				t.Fatal(err)
 			}
 			run, callErr := runner.StartRun(t.Context(), agent.StartRequest{
-				ID: "framing-" + scenario, RequestID: "framing-request-" + scenario,
+				MaxModelOutputTokens: 128,
+				ID:                   "framing-" + scenario, RequestID: "framing-request-" + scenario,
 				Actor:  kernel.ActorRef{TenantID: "audit", ActorID: "reviewer"},
 				Thread: kernel.ThreadRef{Kind: "conversation", ID: scenario},
 				Goal:   "must call lookup", Model: "anthropic/audit-model",

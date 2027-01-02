@@ -1,27 +1,26 @@
-package harnesspostgres
+package harnesspostgres_test
 
 import (
 	"context"
 
 	harness "github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-harness"
+	harnesspostgres "github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-harness-postgres"
+	"github.com/orz-i/Gaoge-Agent-Runtime/go/internal/harnessstore"
+	"gorm.io/gorm"
 )
 
-// TerminalFixtureInvocationForTest intentionally exists ONLY inside
-// *_test.go: external-package harnesspostgres_test can seed a historical
-// terminal row without pretending that a fresh, unproven Host Store CAS is
-// authorized. It is never linked into production packages or consumers.
-// It must never be used in a test of real terminal admission itself.
-func TerminalFixtureInvocationForTest(
-	ctx context.Context, store *Store, value harness.Invocation, expected uint64,
+// Seed a historical terminal row only for replay and crash recovery fixtures.
+func terminalInvocationFixture(
+	ctx context.Context, store *harnesspostgres.Store, db *gorm.DB, value harness.Invocation, expected uint64,
 ) (harness.Invocation, error) {
 	if store == nil || expected == 0 {
 		return harness.Invocation{}, harness.ErrInvalidRequest
 	}
-	record, err := invocationToRecord(value)
+	record, err := harnessstore.InvocationToRecord(value)
 	if err != nil {
 		return harness.Invocation{}, err
 	}
-	result := store.db.WithContext(ctx).Model(&invocationRecord{}).
+	result := db.WithContext(ctx).Model(&harnessstore.InvocationRecord{}).
 		Where("id = ? AND revision = ? AND turn_id = ? AND execution_ref_id = ? AND attempt = ?",
 			value.ID, expected, value.TurnID, value.ExecutionRefID, value.Attempt).
 		Updates(map[string]any{
@@ -38,16 +37,16 @@ func TerminalFixtureInvocationForTest(
 	return store.GetInvocation(ctx, value.ID)
 }
 
-// TerminalFixtureTurnForTest deliberately inserts historical terminal
+// terminalTurnFixture deliberately inserts historical terminal
 // state outside the ordinary authority CAS in test-only fixtures.
 // This is a privileged crash/recovery setup, not an original authorization.
-func TerminalFixtureTurnForTest(
-	ctx context.Context, store *Store, value harness.Turn, expected uint64,
+func terminalTurnFixture(
+	ctx context.Context, store *harnesspostgres.Store, db *gorm.DB, value harness.Turn, expected uint64,
 ) (harness.Turn, error) {
 	if store == nil || expected == 0 {
 		return harness.Turn{}, harness.ErrInvalidRequest
 	}
-	result := store.db.WithContext(ctx).Model(&turnRecord{}).
+	result := db.WithContext(ctx).Model(&harnessstore.TurnRecord{}).
 		Where("id = ? AND revision = ? AND session_id = ?", value.ID, expected, value.SessionID).
 		Updates(map[string]any{
 			"status": string(value.Status), "revision": expected + 1,

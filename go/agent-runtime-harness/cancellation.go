@@ -57,7 +57,12 @@ func (runner *Runner) cancelSelectedRun(ctx context.Context, turn Turn, owner In
 			if current.Run.Kind == handoff.RemoteAgentRunKind {
 				return runner.cancelRemoteChild(ctx, owner, current)
 			}
-			if err = runner.verifyNativeChild(ctx, owner, current); err != nil {
+			if current.Run.Status == kernel.RunStatusCompleted || current.Run.Status == kernel.RunStatusFailed {
+				err = runner.verifyNativeChild(ctx, owner, current)
+			} else {
+				_, err = runner.verifyNativeStop(ctx, owner, current)
+			}
+			if err != nil {
 				return current, err
 			}
 		}
@@ -197,17 +202,35 @@ func readOriginalHandoffParent(ctx context.Context, store Store, relations Conte
 	return d, parent, nil
 }
 
-func (runner *Runner) localHandoffCancellationAuthority(ctx context.Context, child Invocation, candidate kernel.Snapshot) (handoff.Delegation, kernel.Run, error) {
+func (runner *Runner) handoffParentRun(ctx context.Context, child Invocation) (handoff.Delegation, kernel.Run, error) {
 	d, parent, err := runner.originalHandoffParent(ctx, child)
 	if err != nil {
 		return handoff.Delegation{}, kernel.Run{}, err
 	}
 	source, err := runner.runtime.Load(ctx, parent.ExecutionRefID)
-	if err != nil || !handoff.VerifiedChildRun(d, source.Run, candidate) ||
-		(d.NativeLocal && !agent.MatchesFrozenOrigin(candidate, child.Input)) {
+	if err != nil {
 		return handoff.Delegation{}, kernel.Run{}, errors.Join(ErrHandoffCancellationUnverified, err)
 	}
 	return d, source.Run, nil
+}
+
+// A stop uses the original route, relation, sealed input and physical owner.
+// It never grants a continuation or projects a successful model result.
+func (runner *Runner) verifyNativeStop(ctx context.Context, child Invocation, candidate kernel.Snapshot) (handoff.Delegation, error) {
+	d, parent, err := runner.handoffParentRun(ctx, child)
+	if err != nil || runner.nativeLocalDelegation(d) == nil || !handoff.VerifiedNativeCancellation(d, parent, candidate, child.Input) {
+		return handoff.Delegation{}, errors.Join(ErrRuntimeCancellationUnverified, ErrHandoffCancellationUnverified, err)
+	}
+	return d, nil
+}
+
+func (runner *Runner) localHandoffCancellationAuthority(ctx context.Context, child Invocation, candidate kernel.Snapshot) (handoff.Delegation, kernel.Run, error) {
+	d, parent, err := runner.handoffParentRun(ctx, child)
+	if err != nil || !handoff.VerifiedChildRun(d, parent, candidate) ||
+		(d.NativeLocal && !agent.MatchesFrozenOrigin(candidate, child.Input)) {
+		return handoff.Delegation{}, kernel.Run{}, errors.Join(ErrHandoffCancellationUnverified, err)
+	}
+	return d, parent, nil
 }
 
 // Host controls use the same original child selection as projection. The

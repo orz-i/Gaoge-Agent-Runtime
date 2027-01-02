@@ -39,7 +39,8 @@ func TestModelRetryReadyAtCannotBeBypassedByDirectResume(t *testing.T) {
 				t.Fatal(err)
 			}
 			run, err := runner.StartRun(t.Context(), agent.StartRequest{
-				ID: "early-retry-run", Actor: kernel.ActorRef{TenantID: "t", ActorID: "a"},
+				MaxModelOutputTokens: 128,
+				ID:                   "early-retry-run", Actor: kernel.ActorRef{TenantID: "t", ActorID: "a"},
 				Thread: kernel.ThreadRef{Kind: "conversation", ID: "thread"}, Goal: "only retry when due",
 			})
 			if !errors.Is(err, errRetryableProvider) || len(model.callsCopy()) != 1 ||

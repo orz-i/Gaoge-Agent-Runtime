@@ -59,7 +59,7 @@ func TestSharedBudgetRejectsDuplicatePhysicalReceipt(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		result, callErr := runner.StartRun(t.Context(), agent.StartRequest{ID: req.RunID, Actor: kernel.ActorRef{TenantID: "tenant", ActorID: "owner"}, Thread: kernel.ThreadRef{Kind: "test", ID: "duplicate"}, Goal: "lookup", Model: "audit", ToolKeys: []string{"lookup"}, Limits: agent.Limits{MaxLLMCalls: 4, MaxToolCalls: 2}})
+		result, callErr := runner.StartRun(t.Context(), agent.StartRequest{MaxModelOutputTokens: 128, ID: req.RunID, Actor: kernel.ActorRef{TenantID: "tenant", ActorID: "owner"}, Thread: kernel.ThreadRef{Kind: "test", ID: "duplicate"}, Goal: "lookup", Model: "audit", ToolKeys: []string{"lookup"}, Limits: agent.Limits{MaxLLMCalls: 4, MaxToolCalls: 2}})
 		if callErr == nil || m.calls != 2 || effects != 1 {
 			t.Fatalf("unexpected run: %+v err=%v calls=%d effects=%d", result.Run, callErr, m.calls, effects)
 		}

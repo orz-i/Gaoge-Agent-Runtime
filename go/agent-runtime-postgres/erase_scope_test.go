@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"sync"
 	"testing"
 
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-postgres/models"
@@ -26,7 +27,10 @@ func TestEraseTablesCoverKernelSchema(t *testing.T) {
 	if got := EraseTables(); !slices.Equal(got, want) {
 		t.Fatalf("erase order = %v, want %v", got, want)
 	}
-	retainedIdentityTables := []string{"agent_kernel_run_identities"}
+	retainedIdentityTables := RetainedTables()
+	if !slices.Equal(retainedIdentityTables, []string{"agent_kernel_run_identities"}) {
+		t.Fatalf("retained tables: %v", retainedIdentityTables)
+	}
 	remaining := make(map[string]bool)
 	for _, model := range Models() {
 		name := model.(schema.Tabler).TableName()
@@ -54,7 +58,7 @@ func TestEraseTablesCoverKernelSchema(t *testing.T) {
 
 func TestEraseScopePreservesOtherRunsAndPermanentIdentities(t *testing.T) {
 	ctx := t.Context()
-	if err := EraseScope(ctx, nil, ScopeEraseRequest{}); !errors.Is(err, ErrNilDatabase) {
+	if err := new(ActorScope).Erase(ctx, nil); !errors.Is(err, gorm.ErrInvalidTransaction) {
 		t.Fatalf("nil database = %v", err)
 	}
 	db := openKernelStoreTestDB(t)
@@ -75,10 +79,10 @@ func TestEraseScopePreservesOtherRunsAndPermanentIdentities(t *testing.T) {
 			}
 		}
 	}
-	req := ScopeEraseRequest{RunIDs: []string{" run-target ", "", "run-target"}, BudgetScopeIDs: []string{"\tbudget-target", "budget-target", " "}}
+	erase := func(tx *gorm.DB) error { return eraseRows(ctx, tx, []string{"run-target"}, []string{"budget-target"}) }
 	rollback := errors.New("caller rollback")
 	err := db.Transaction(func(tx *gorm.DB) error {
-		if err := EraseScope(ctx, tx, req); err != nil {
+		if err := erase(tx); err != nil {
 			return err
 		}
 		return rollback
@@ -92,7 +96,7 @@ func TestEraseScopePreservesOtherRunsAndPermanentIdentities(t *testing.T) {
 			t.Fatalf("%s after rollback: rows=%d err=%v", spec.Table, count, err)
 		}
 	}
-	if err := db.Transaction(func(tx *gorm.DB) error { return EraseScope(ctx, tx, req) }); err != nil {
+	if err := db.Transaction(func(tx *gorm.DB) error { return erase(tx) }); err != nil {
 		t.Fatal(err)
 	}
 	for _, spec := range EraseTables() {
@@ -158,7 +162,7 @@ func TestRealPostgresEraseScopeAcrossParameterBudget(t *testing.T) {
 		t.Fatal(e)
 	}
 	erase := func(tx *gorm.DB) error {
-		return EraseScope(ctx, tx, ScopeEraseRequest{RunIDs: ids, BudgetScopeIDs: ids})
+		return eraseRows(ctx, tx, ids, ids)
 	}
 	if e := db.Transaction(erase); e == nil {
 		t.Fatal("lost late write failure")
@@ -190,5 +194,18 @@ func TestRealPostgresEraseScopeAcrossParameterBudget(t *testing.T) {
 	}
 	if _, e := st.Create(ctx, snapshotTestRecord(last), nil); !errors.Is(e, kernel.ErrAlreadyExists) {
 		t.Fatal("erased ID reused", e)
+	}
+}
+
+// Permanent reservations may carry no unreviewed columns.
+func TestRetainedIdentitySchema(t *testing.T) {
+	parsed, err := schema.Parse(&models.KernelRunIdentityRecord{}, &sync.Map{}, schema.NamingStrategy{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cols := slices.Clone(parsed.DBNames)
+	slices.Sort(cols)
+	if !slices.Equal(cols, []string{"actor_id", "decision_json", "owner_state", "run_id", "tenant_id"}) {
+		t.Fatalf("unreviewed permanent identity columns: %v", cols)
 	}
 }

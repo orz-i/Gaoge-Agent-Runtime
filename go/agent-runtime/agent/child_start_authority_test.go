@@ -42,7 +42,8 @@ func TestChildStartUsesLiveNativeParentAndIsolatedInputs(t *testing.T) {
 			}
 			origin := []byte(`{"isolatedContext":true}`)
 			request := agent.StartRequest{
-				ID: "child", LogicalParentRunID: parent.Run.ID, RequestID: "source", Goal: "new model call",
+				MaxModelOutputTokens: 128,
+				ID:                   "child", LogicalParentRunID: parent.Run.ID, RequestID: "source", Goal: "new model call",
 				OriginFingerprint: agent.FrozenOriginFingerprint(origin), Actor: actor, Thread: thread, Model: "model",
 			}
 			var expected error

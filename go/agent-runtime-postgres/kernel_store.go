@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math"
 	"strings"
 	"time"
 
@@ -14,6 +13,7 @@ import (
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/budget/sqlledger"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel/statehistory"
+	"github.com/orz-i/Gaoge-Agent-Runtime/go/internal/kernelstore"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -62,45 +62,30 @@ func (store *KernelStore) applyKernelMutation(
 	updatedModel models.KernelRunRecord,
 	plan statehistory.Plan,
 	mutation kernel.StoreMutation,
-	lease *kernel.ExecutionLease,
-	control bool,
-	ownedRecovery bool,
-	ownedApproval bool,
+	authority kernel.CommitAuthority,
 ) (kernel.Snapshot, error) {
-	// Lock before evaluating the DB-time expiry predicate. An UPDATE can
-	// otherwise evaluate it before waiting for an unchanged row's lock and
-	// commit after the execution lease expires.
-	if lease != nil {
-		if _, err := lockKernelRun(db, runID); err != nil {
-			return kernel.Snapshot{}, err
-		}
-	}
+	// Commit already holds the Run lock. Recheck expiry using the engine
+	// clock after any intervening ledger or effect lock waits.
+	lease := authority.Lease
 	query := db.Model(&models.KernelRunRecord{}).Where("run_id = ? AND revision = ? AND parent_run_id = ? AND budget_scope_id = ? AND logical_parent_run_id = ?", runID, expectedRevision, updatedModel.ParentRunID, updatedModel.BudgetScopeID, updatedModel.LogicalParentRunID)
-	if ownedRecovery {
-		// Only the opaque, exact-source recovery transaction may reach here.
-	} else if control {
-		// Guarded controls are independently validated under a row lock by
-		// applyWithExecution. Do NOT enforce active execution-lease identity.
-	} else if lease == nil {
-		query = query.Where("execution_epoch = ?", 0)
-	} else {
-		expectedStatus := kernel.RunStatusRunning
-		if ownedApproval {
-			expectedStatus = kernel.RunStatusWaitingInput
-		}
-		query = query.Where(`status = ? AND execution_epoch = ? AND execution_owner = ? AND
-            execution_lease_id = ? AND execution_quarantine_revision = 0`,
-			string(expectedStatus), lease.Epoch, lease.OwnerID, lease.LeaseID)
-		if db.Name() == "postgres" {
-			query = query.Where("execution_expires_at > clock_timestamp()")
+	if !authority.ReceiptOnly() && authority.Control == nil {
+		if lease == nil {
+			query = query.Where("execution_epoch = ?", 0)
 		} else {
-			// SQLite GORM is only a conformance fixture; the authoritative
-			// production PostgreSQL path uses DB clock_timestamp() above.
-			query = query.Where("execution_expires_at > ?", time.Now().UTC())
+			query = query.Where(`status = ? AND execution_epoch = ? AND execution_owner = ? AND
+            execution_lease_id = ? AND execution_quarantine_revision = 0`,
+				string(kernel.RunStatusRunning), lease.Epoch, lease.OwnerID, lease.LeaseID)
+			if db.Name() == "postgres" {
+				query = query.Where("execution_expires_at > clock_timestamp()")
+			} else {
+				// SQLite GORM is only a conformance fixture; the authoritative
+				// production PostgreSQL path uses DB clock_timestamp() above.
+				query = query.Where("execution_expires_at > ?", time.Now().UTC())
+			}
 		}
 	}
 	updates := kernelRunUpdates(updatedModel, len(mutation.Events))
-	if control {
+	if authority.Control != nil {
 		// One CAS revokes the old owner before any new worker can commit.
 		// Never reset a claimed Run's epoch to zero.
 		updates["execution_epoch"] = gorm.Expr("CASE WHEN execution_epoch > 0 THEN execution_epoch + 1 ELSE 0 END")
@@ -110,10 +95,10 @@ func (store *KernelStore) applyKernelMutation(
 	}
 	result := query.Updates(updates)
 	if result.Error != nil {
-		return kernel.Snapshot{}, translateKernelApplyError(result.Error)
+		return kernel.Snapshot{}, translateKernelError(result.Error)
 	}
 	if result.RowsAffected != 1 {
-		if control {
+		if authority.Control != nil {
 			return kernel.Snapshot{}, kernel.ErrConflict
 		}
 		return kernel.Snapshot{}, store.executionCommitConflict(db, runID, lease)
@@ -286,7 +271,7 @@ func (s *KernelStore) Commit(ctx context.Context, id string, rev uint64, m kerne
 		if e != nil {
 			return e
 		}
-		if !a.ReceiptOnly() && (a.Control == nil || a.Control.Kind != kernel.ControlCancel && a.Control.Kind != kernel.ControlDeadline) {
+		if kernelstore.NeedsLiveOwners(a) {
 			if e = pgValidateLiveRunOwners(ctx, tx, initial.Run); e != nil {
 				return e
 			}
@@ -299,39 +284,16 @@ func (s *KernelStore) Commit(ctx context.Context, id string, rev uint64, m kerne
 		if e != nil {
 			return e
 		}
-		if current.Run.Revision != rev {
-			return kernel.ErrConflict
-		}
-		if e = kernel.ValidateEffectCommit(current, m, a); e != nil {
+		if e = kernelstore.CheckRevision(current, rev, m, a); e != nil {
 			return e
-		}
-		if row.ExecutionQuarantineRevision != 0 && !a.ReceiptOnly() &&
-			(a.Control == nil || a.Control.Kind != kernel.ControlCancel && a.Control.Kind != kernel.ControlDeadline) {
-			return kernel.ErrExecutionQuarantined
 		}
 		now, e := pgStoreNow(tx)
 		if e != nil {
 			return e
 		}
-		if a.Control != nil {
-			if e = kernel.ValidateControl(current, *a.Control, m, now); e != nil {
-				return e
-			}
-			if row.ExecutionEpoch == math.MaxInt64 {
-				return kernel.ErrExecutionConflict
-			}
-			revoked = row.ExecutionEpoch > 0
-		} else if !a.ReceiptOnly() {
-			if a.Lease == nil {
-				if row.ExecutionEpoch > 0 || m.Ledger != nil || len(m.Effects) > 0 && !a.AllowsRemoteEffects(current.Run.Kind) {
-					return kernel.ErrExecutionRequired
-				}
-			} else if !pgLeaseMatches(row, *a.Lease, now) {
-				return kernel.ErrExecutionConflict
-			}
-			if e = a.ValidateExecutionStatus(current.Run, m.Record.Run.Status); e != nil {
-				return e
-			}
+		revoked, e = kernelstore.CheckAuthority(current, m, a, pgExecutionLease(row), row.ExecutionQuarantineRevision != 0, now)
+		if e != nil {
+			return e
 		}
 		var rows []models.KernelEffectRecord
 		if e = tx.Where("run_id = ? AND phase IN ?", id, []kernel.EffectPhase{kernel.EffectPending, kernel.EffectRecorded}).Find(&rows).Error; e != nil {
@@ -342,36 +304,14 @@ func (s *KernelStore) Commit(ctx context.Context, id string, rev uint64, m kerne
 			v := pgEffect(r)
 			effects[v.ID] = v
 		}
-		if e = kernel.PlanStoppedEffects(&m, a, effects); e != nil {
+		if e = kernelstore.PlanEffects(&m, a, effects, func(effectID string) (bool, error) {
+			var n int64
+			err := tx.Model(&models.KernelEffectRecord{}).Where("id = ?", effectID).Count(&n).Error
+			return n != 0, err
+		}); e != nil {
 			return e
 		}
-		seen := map[string]bool{}
-		for _, c := range m.Effects {
-			if seen[c.After.ID] {
-				return kernel.ErrInvalidInput
-			}
-			seen[c.After.ID] = true
-			var old *kernel.Effect
-			if v, ok := effects[c.After.ID]; ok {
-				old = &v
-			} else {
-				var n int64
-				if e = tx.Model(&models.KernelEffectRecord{}).Where("id = ?", c.After.ID).Count(&n).Error; e != nil {
-					return e
-				}
-				if n != 0 {
-					return kernel.ErrConflict
-				}
-			}
-			if e = kernel.PlanEffect(old, c, id, a.ReceiptOnly()); e != nil {
-				return e
-			}
-			effects[c.After.ID] = c.After
-		}
-		if e = kernel.ValidateEffectFrontier(m.Record.Run, effects); e != nil {
-			return e
-		}
-		if kernelTerminal(m.Record.Run.Status) {
+		if kernelstore.Terminal(m.Record.Run.Status) {
 			var count int64
 			if e = tx.Model(&models.KernelRunRecord{}).Where("(parent_run_id = ? OR logical_parent_run_id = ?) AND status NOT IN ?", id, id, []string{"completed", "failed", "cancelled"}).Count(&count).Error; e != nil {
 				return e
@@ -381,23 +321,20 @@ func (s *KernelStore) Commit(ctx context.Context, id string, rev uint64, m kerne
 			}
 		}
 		accounting := sqlledger.Store{DB: tx.Statement.ConnPool, Lock: tx.Name() == "postgres"}
-		ledger, e := kernel.PlanRunBudgetMutation(ctx, accounting, current.Run, m, a.Control != nil)
-		if e != nil {
+		if e = kernelstore.ApplyBudget(ctx, accounting, current.Run, m, a.Control != nil); e != nil {
 			return e
 		}
-		if e = accounting.Apply(ctx, id, ledger); e != nil {
-			return e
-		}
-		for _, c := range m.Effects {
+		if e = kernelstore.WriteEffects(m.Effects, func(c kernel.EffectChange) (int64, error) {
 			v := models.KernelEffectRecord{ID: c.After.ID, RunID: id, Kind: c.After.Kind, Phase: string(c.After.Phase), InputJSON: string(c.After.Input), OutcomeJSON: string(c.After.Outcome)}
+			var result *gorm.DB
 			if c.Before == nil {
-				e = tx.Create(&v).Error
+				result = tx.Create(&v)
 			} else {
-				e = tx.Model(&models.KernelEffectRecord{}).Where("id = ? AND run_id = ? AND phase = ?", v.ID, id, string(c.Before.Phase)).Updates(map[string]any{"phase": v.Phase, "outcome_json": v.OutcomeJSON}).Error
+				result = tx.Model(&models.KernelEffectRecord{}).Where("id = ? AND run_id = ? AND phase = ?", v.ID, id, string(c.Before.Phase)).Updates(map[string]any{"phase": v.Phase, "outcome_json": v.OutcomeJSON})
 			}
-			if e != nil {
-				return translateKernelError(e)
-			}
+			return result.RowsAffected, translateKernelError(result.Error)
+		}); e != nil {
+			return e
 		}
 		updated, e := kernelRunRecordFrom(m.Record, 0)
 		if e != nil {
@@ -409,7 +346,7 @@ func (s *KernelStore) Commit(ctx context.Context, id string, rev uint64, m kerne
 		}
 		plan := statehistory.Prepare(string(current.Run.Kind), current.State, m.Record.State, manifest, m.Record.Run.Revision)
 		updated.StateJSON = string(plan.Physical())
-		out, e = s.applyKernelMutation(tx, id, rev, updated, plan, m, a.Lease, a.Control != nil, a.ReceiptOnly(), false)
+		out, e = s.applyKernelMutation(tx, id, rev, updated, plan, m, a)
 		return e
 	})
 	return out, revoked, err
@@ -422,9 +359,6 @@ func (s *KernelStore) LoadEffect(ctx context.Context, id string) (kernel.Effect,
 	var row models.KernelEffectRecord
 	e := s.db.WithContext(ctx).Where("id = ?", id).First(&row).Error
 	return pgEffect(row), translateKernelError(e)
-}
-func kernelTerminal(v kernel.RunStatus) bool {
-	return v == kernel.RunStatusCompleted || v == kernel.RunStatusFailed || v == kernel.RunStatusCancelled
 }
 func (s *KernelStore) ListChildren(ctx context.Context, id string) ([]kernel.Snapshot, error) {
 	var rows []models.KernelRunRecord
@@ -458,8 +392,7 @@ func (store *KernelStore) ClaimTransitions(
 	ctx context.Context,
 	request kernel.TransitionClaimRequest,
 ) ([]kernel.TransitionClaim, error) {
-	if store == nil || store.db == nil || strings.TrimSpace(request.WorkerID) == "" || request.Limit <= 0 ||
-		request.LeaseDuration <= 0 || request.Now.IsZero() {
+	if store == nil || store.db == nil || ctx == nil || !kernelstore.ValidClaim(request) {
 		return nil, kernel.ErrInvalidInput
 	}
 	var claims []kernel.TransitionClaim
@@ -490,9 +423,7 @@ func (store *KernelStore) ClaimTransitions(
 				failure := ""
 				if decodeErr != nil {
 					failure = "invalid_events"
-				} else if record.Revision == 0 ||
-					record.ID != fmt.Sprintf("%s:%d", record.RunID, record.Revision) ||
-					!kernel.NeedsTransitionProjection(kernel.RunStatus(record.Status), transition.Events) {
+				} else if !kernelstore.ValidProjection(record.ID, record.RunID, record.Revision, transition.Status, transition.Events) {
 					failure = "invalid_projection"
 				}
 				if failure != "" {
@@ -505,7 +436,7 @@ func (store *KernelStore) ClaimTransitions(
 							"lease_id": "", "worker_id": "", "lease_until": nil,
 						})
 					if result.Error != nil {
-						return translateKernelApplyError(result.Error)
+						return translateKernelError(result.Error)
 					}
 					if result.RowsAffected != 1 {
 						return kernel.ErrConflict
@@ -524,7 +455,7 @@ func (store *KernelStore) ClaimTransitions(
 						"lease_id": record.LeaseID, "lease_until": leaseUntil,
 					})
 				if result.Error != nil {
-					return translateKernelApplyError(result.Error)
+					return translateKernelError(result.Error)
 				}
 				if result.RowsAffected != 1 {
 					return kernel.ErrConflict
@@ -545,7 +476,7 @@ func (store *KernelStore) ClaimTransitions(
 
 // AckTransition removes one successfully projected committed transition.
 func (store *KernelStore) AckTransition(ctx context.Context, request kernel.TransitionLeaseRequest) error {
-	if store == nil || store.db == nil || !validKernelTransitionLease(request) {
+	if store == nil || store.db == nil || ctx == nil || !kernelstore.ValidTransitionLease(request) {
 		return kernel.ErrInvalidInput
 	}
 	result := store.db.WithContext(ctx).Where(
@@ -562,11 +493,11 @@ func (store *KernelStore) AckTransition(ctx context.Context, request kernel.Tran
 
 // RetryTransition releases a failed projection for later retry.
 func (store *KernelStore) RetryTransition(ctx context.Context, request kernel.TransitionRetryRequest) error {
-	if store == nil || store.db == nil || !validKernelTransitionLease(request.TransitionLeaseRequest) {
+	if store == nil || store.db == nil || ctx == nil || !kernelstore.ValidRetry(request) {
 		return kernel.ErrInvalidInput
 	}
 	result := store.db.WithContext(ctx).Model(&models.KernelTransitionOutboxRecord{}).
-		Where("id = ? AND lease_id = ? AND worker_id = ?", request.TransitionID, request.LeaseID, request.WorkerID).
+		Where("id = ? AND lease_id = ? AND worker_id = ? AND quarantine_code = ?", request.TransitionID, request.LeaseID, request.WorkerID, "").
 		Updates(map[string]interface{}{
 			"available_at": request.AvailableAt.UTC(), "lease_id": "", "worker_id": "", "lease_until": nil,
 		})
@@ -580,11 +511,11 @@ func (store *KernelStore) RetryTransition(ctx context.Context, request kernel.Tr
 }
 
 func kernelRunRecordFrom(record kernel.Record, lastEventSeq int64) (models.KernelRunRecord, error) {
-	checkpointJSON, err := marshalOptional(record.Checkpoint)
+	checkpointJSON, err := kernelstore.OptionalJSON(record.Checkpoint)
 	if err != nil {
 		return models.KernelRunRecord{}, err
 	}
-	resultJSON, err := marshalOptional(record.Result)
+	resultJSON, err := kernelstore.OptionalJSON(record.Result)
 	if err != nil {
 		return models.KernelRunRecord{}, err
 	}
@@ -598,7 +529,7 @@ func kernelRunRecordFrom(record kernel.Record, lastEventSeq int64) (models.Kerne
 		Goal: record.Run.Goal, Status: string(record.Run.Status), Revision: record.Run.Revision,
 		ErrorCode: record.Run.ErrorCode, ErrorDetail: record.Run.ErrorDetail,
 		DeadlineAt: cloneTime(record.Run.DeadlineAt), EndedAt: cloneTime(record.Run.EndedAt),
-		StateJSON: string(record.State), CheckpointJSON: checkpointJSON, ResultJSON: resultJSON,
+		StateJSON: string(record.State), CheckpointJSON: string(checkpointJSON), ResultJSON: string(resultJSON),
 		LastEventSeq: lastEventSeq, CreatedAt: record.Run.CreatedAt.UTC(), UpdatedAt: record.Run.UpdatedAt.UTC(),
 	}, nil
 }
@@ -649,12 +580,12 @@ func createKernelTransition(db *gorm.DB, run kernel.Run, drafts []kernel.EventDr
 	if !kernel.NeedsTransitionProjection(run.Status, drafts) {
 		return nil
 	}
-	encoded, err := json.Marshal(persistedKernelTransitionEventsFrom(drafts))
+	encoded, err := kernelstore.EncodeTransition(drafts)
 	if err != nil {
 		return errKernelEventJSON
 	}
 	record := models.KernelTransitionOutboxRecord{
-		ID: fmt.Sprintf("%s:%d", run.ID, run.Revision), RunID: run.ID,
+		ID: kernelstore.TransitionID(run.ID, run.Revision), RunID: run.ID,
 		Kind: string(run.Kind), Status: string(run.Status), Revision: run.Revision,
 		EventsJSON: string(encoded), CommittedAt: run.UpdatedAt.UTC(), AvailableAt: run.UpdatedAt.UTC(),
 	}
@@ -662,98 +593,37 @@ func createKernelTransition(db *gorm.DB, run kernel.Run, drafts []kernel.EventDr
 }
 
 func kernelTransitionFrom(record models.KernelTransitionOutboxRecord) (kernel.CommittedTransition, error) {
-	var persisted []persistedKernelTransitionEvent
-	if err := json.Unmarshal([]byte(record.EventsJSON), &persisted); err != nil {
+	events, err := kernelstore.DecodeTransition([]byte(record.EventsJSON))
+	if err != nil {
 		return kernel.CommittedTransition{}, errPersistedKernelEventJSON
 	}
 	return kernel.CommittedTransition{
 		ID: record.ID, RunID: record.RunID, Kind: kernel.RunKind(record.Kind),
 		Status: kernel.RunStatus(record.Status), Revision: record.Revision,
-		Events:      kernelEventDraftsFromPersistedTransitionEvents(persisted),
+		Events:      events,
 		CommittedAt: record.CommittedAt.UTC(), Attempts: record.Attempts,
 	}, nil
 }
 
-// persistedKernelTransitionEvent is deliberately distinct from the public
-// Kernel Event journal shape. Wakeup/WakeupAt are transaction projection
-// metadata and must survive an outbox restart without leaking into ListEvents.
-type persistedKernelTransitionEvent struct {
-	Type             string          `json:"type"`
-	Message          string          `json:"message,omitempty"`
-	Data             json.RawMessage `json:"data,omitempty"`
-	Wakeup           bool            `json:"wakeup,omitempty"`
-	WakeupAt         *time.Time      `json:"wakeupAt,omitempty"`
-	WakeupGeneration uint64          `json:"wakeupGeneration,omitempty"`
-}
-
-func persistedKernelTransitionEventsFrom(drafts []kernel.EventDraft) []persistedKernelTransitionEvent {
-	result := make([]persistedKernelTransitionEvent, len(drafts))
-	for index, draft := range drafts {
-		result[index] = persistedKernelTransitionEvent{
-			Type: draft.Type, Message: draft.Message, Data: append(json.RawMessage(nil), draft.Data...),
-			Wakeup: draft.Wakeup, WakeupAt: cloneTime(draft.WakeupAt), WakeupGeneration: draft.WakeupGeneration,
-		}
+func pgRun(runRecord models.KernelRunRecord) kernel.Run {
+	return kernel.Run{
+		Frontier: runRecord.Frontier, ID: runRecord.RunID, Kind: kernel.RunKind(runRecord.Kind),
+		Actor:     kernel.ActorRef{TenantID: runRecord.TenantID, ActorID: runRecord.ActorID},
+		Thread:    kernel.ThreadRef{Kind: runRecord.ThreadKind, ID: runRecord.ThreadID},
+		RequestID: runRecord.RequestID, ParentRunID: runRecord.ParentRunID, BudgetScopeID: runRecord.BudgetScopeID, LogicalParentRunID: runRecord.LogicalParentRunID, Goal: runRecord.Goal,
+		Status: kernel.RunStatus(runRecord.Status), Revision: runRecord.Revision,
+		ErrorCode: runRecord.ErrorCode, ErrorDetail: runRecord.ErrorDetail,
+		DeadlineAt: cloneTime(runRecord.DeadlineAt), EndedAt: cloneTime(runRecord.EndedAt),
+		CreatedAt: runRecord.CreatedAt.UTC(), UpdatedAt: runRecord.UpdatedAt.UTC(),
 	}
-	return result
-}
-
-func kernelEventDraftsFromPersistedTransitionEvents(values []persistedKernelTransitionEvent) []kernel.EventDraft {
-	result := make([]kernel.EventDraft, len(values))
-	for index, value := range values {
-		result[index] = kernel.EventDraft{
-			Type: value.Type, Message: value.Message, Data: append(json.RawMessage(nil), value.Data...),
-			Wakeup: value.Wakeup, WakeupAt: cloneTime(value.WakeupAt), WakeupGeneration: value.WakeupGeneration,
-		}
-	}
-	return result
-}
-
-func validKernelTransitionLease(request kernel.TransitionLeaseRequest) bool {
-	return strings.TrimSpace(request.TransitionID) != "" && strings.TrimSpace(request.LeaseID) != "" &&
-		strings.TrimSpace(request.WorkerID) != ""
 }
 
 func kernelSnapshotFrom(db *gorm.DB, runRecord models.KernelRunRecord) (kernel.Snapshot, error) {
-	checkpoint, hasCheckpoint, err := unmarshalCheckpoint(runRecord.CheckpointJSON)
+	snapshot, err := kernelstore.Snapshot(pgRun(runRecord), runRecord.LastEventSeq, []byte(runRecord.StateJSON), []byte(runRecord.CheckpointJSON), []byte(runRecord.ResultJSON), func(stream int, gen uint64, count int) ([]json.RawMessage, error) {
+		return pgReadHistory(db, runRecord.RunID, stream, gen, count)
+	}, nil)
 	if err != nil {
-		return kernel.Snapshot{}, err
-	}
-	result, hasResult, err := unmarshalResult(runRecord.ResultJSON)
-	if err != nil {
-		return kernel.Snapshot{}, err
-	}
-	state := json.RawMessage(runRecord.StateJSON)
-	hot, manifest, e := statehistory.OpenPhysical(state)
-	if e != nil {
-		return kernel.Snapshot{}, errors.Join(errPersistedKernelStateJSON, e)
-	}
-	if !manifest.Empty() {
-		state, e = statehistory.Restore(hot, manifest, func(stream int, gen uint64, count int) ([]json.RawMessage, error) {
-			return pgReadHistory(db, runRecord.RunID, stream, gen, count)
-		})
-		if e != nil {
-			return kernel.Snapshot{}, errors.Join(errPersistedKernelStateJSON, e)
-		}
-	}
-
-	snapshot := kernel.Snapshot{
-		Run: kernel.Run{
-			Frontier: runRecord.Frontier, ID: runRecord.RunID, Kind: kernel.RunKind(runRecord.Kind),
-			Actor:     kernel.ActorRef{TenantID: runRecord.TenantID, ActorID: runRecord.ActorID},
-			Thread:    kernel.ThreadRef{Kind: runRecord.ThreadKind, ID: runRecord.ThreadID},
-			RequestID: runRecord.RequestID, ParentRunID: runRecord.ParentRunID, BudgetScopeID: runRecord.BudgetScopeID, LogicalParentRunID: runRecord.LogicalParentRunID, Goal: runRecord.Goal,
-			Status: kernel.RunStatus(runRecord.Status), Revision: runRecord.Revision,
-			ErrorCode: runRecord.ErrorCode, ErrorDetail: runRecord.ErrorDetail,
-			DeadlineAt: cloneTime(runRecord.DeadlineAt), EndedAt: cloneTime(runRecord.EndedAt),
-			CreatedAt: runRecord.CreatedAt.UTC(), UpdatedAt: runRecord.UpdatedAt.UTC(),
-		},
-		State: append(json.RawMessage(nil), state...), EventHead: runRecord.LastEventSeq,
-	}
-	if hasCheckpoint {
-		snapshot.Checkpoint = &checkpoint
-	}
-	if hasResult {
-		snapshot.Result = &result
+		return kernel.Snapshot{}, errors.Join(errPersistedKernelStateJSON, err)
 	}
 	return snapshot, nil
 }
@@ -774,49 +644,6 @@ func kernelEventsFrom(records []models.KernelEventRecord) ([]kernel.Event, error
 		})
 	}
 	return events, nil
-}
-
-func marshalOptional(value interface{}) (string, error) {
-	if value == nil {
-		return "", nil
-	}
-	switch typed := value.(type) {
-	case *kernel.Checkpoint:
-		if typed == nil {
-			return "", nil
-		}
-	case *kernel.Result:
-		if typed == nil {
-			return "", nil
-		}
-	}
-	encoded, err := json.Marshal(value)
-	if err != nil {
-		return "", err
-	}
-	return string(encoded), nil
-}
-
-func unmarshalCheckpoint(value string) (kernel.Checkpoint, bool, error) {
-	if value == "" || value == "null" {
-		return kernel.Checkpoint{}, false, nil
-	}
-	var checkpoint kernel.Checkpoint
-	if err := json.Unmarshal([]byte(value), &checkpoint); err != nil {
-		return kernel.Checkpoint{}, false, err
-	}
-	return checkpoint, true, nil
-}
-
-func unmarshalResult(value string) (kernel.Result, bool, error) {
-	if value == "" || value == "null" {
-		return kernel.Result{}, false, nil
-	}
-	var result kernel.Result
-	if err := json.Unmarshal([]byte(value), &result); err != nil {
-		return kernel.Result{}, false, err
-	}
-	return result, true, nil
 }
 
 func cloneTime(value *time.Time) *time.Time {
@@ -842,10 +669,6 @@ func translateKernelError(err error) error {
 		return kernel.ErrAlreadyExists
 	}
 	return err
-}
-
-func translateKernelApplyError(err error) error {
-	return translateKernelError(err)
 }
 
 var _ kernel.Store = (*KernelStore)(nil)

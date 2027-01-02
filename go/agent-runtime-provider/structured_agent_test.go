@@ -129,11 +129,12 @@ func TestStructuredOutputProviderToolLoopEndToEnd(t *testing.T) {
 				t.Fatal(err)
 			}
 			req := agent.StartRequest{
-				ID:        "structured-e2e-" + vendor,
-				Actor:     kernel.ActorRef{TenantID: "tenant", ActorID: "actor"},
-				Thread:    kernel.ThreadRef{Kind: "conversation", ID: "structured"},
-				RequestID: "structured-e2e-" + vendor + "-req",
-				Goal:      "Extract the answer", Model: "structured-model",
+				MaxModelOutputTokens: 128,
+				ID:                   "structured-e2e-" + vendor,
+				Actor:                kernel.ActorRef{TenantID: "tenant", ActorID: "actor"},
+				Thread:               kernel.ThreadRef{Kind: "conversation", ID: "structured"},
+				RequestID:            "structured-e2e-" + vendor + "-req",
+				Goal:                 "Extract the answer", Model: "structured-model",
 				OutputContract: &model.OutputContract{Name: "answer", Schema: json.RawMessage(`{"type":"object","properties":{"answer":{"type":"string"}},"required":["answer"],"additionalProperties":false}`)},
 				Limits:         agent.Limits{MaxLLMCalls: 4, MaxToolCalls: 4},
 			}
@@ -232,10 +233,11 @@ func TestIndependentPaidRequiredToolResponseMustHaveDurableAgentReceipt(t *testi
 				t.Fatal(err)
 			}
 			run, callErr := runner.StartRun(t.Context(), agent.StartRequest{
-				ID:     "audit-paid-" + vendor,
-				Actor:  kernel.ActorRef{TenantID: "audit", ActorID: "operator"},
-				Thread: kernel.ThreadRef{Kind: "conversation", ID: "paid-tool-" + vendor},
-				Goal:   "must invoke lookup", Model: vendor + "/" + modelName,
+				MaxModelOutputTokens: 128,
+				ID:                   "audit-paid-" + vendor,
+				Actor:                kernel.ActorRef{TenantID: "audit", ActorID: "operator"},
+				Thread:               kernel.ThreadRef{Kind: "conversation", ID: "paid-tool-" + vendor},
+				Goal:                 "must invoke lookup", Model: vendor + "/" + modelName,
 				ToolKeys: []string{"lookup:v1"}, RequiredToolKeys: []string{"lookup:v1"},
 				Limits: agent.Limits{MaxLLMCalls: 2, MaxToolCalls: 2},
 			})
@@ -324,7 +326,8 @@ func TestIndependentUnfinishedOpenAIToolCallCannotExecuteThroughAgent(t *testing
 				t.Fatal(err)
 			}
 			run, callErr := runner.StartRun(t.Context(), agent.StartRequest{
-				ID: "audit-unfinished-tool-" + itemStatus, RequestID: "audit-unfinished-tool-" + itemStatus + "-req",
+				MaxModelOutputTokens: 128,
+				ID:                   "audit-unfinished-tool-" + itemStatus, RequestID: "audit-unfinished-tool-" + itemStatus + "-req",
 				Actor:  kernel.ActorRef{TenantID: "audit", ActorID: "operator"},
 				Thread: kernel.ThreadRef{Kind: "conversation", ID: "audit-unfinished-tool-" + itemStatus},
 				Goal:   "must call lookup", Model: "openai/gpt-audit", ToolKeys: []string{"lookup:v1"}, RequiredToolKeys: []string{"lookup:v1"},

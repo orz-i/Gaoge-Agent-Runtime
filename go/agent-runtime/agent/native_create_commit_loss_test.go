@@ -50,7 +50,8 @@ func TestNativeLostCreateResponseAndAdvancedRevisionRecoverByStableID(t *testing
 		t.Fatal(err)
 	}
 	request := agent.StartRequest{
-		ID: "known-before-commit", Actor: kernel.ActorRef{TenantID: "t", ActorID: "a"},
+		MaxModelOutputTokens: 128,
+		ID:                   "known-before-commit", Actor: kernel.ActorRef{TenantID: "t", ActorID: "a"},
 		Thread: kernel.ThreadRef{Kind: "conversation", ID: "thread"},
 		Goal:   "unknown Create response",
 	}

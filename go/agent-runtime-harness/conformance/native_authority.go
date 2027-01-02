@@ -299,7 +299,7 @@ func nativeAuthorityNamedChildTwoTools(t *testing.T, factory func(*testing.T) Na
 			if readMode == "always" {
 				readPolicy.ApprovalCapability = "per_call"
 			}
-			options.NamedAgents = []harness.NamedAgent{{MemberID: "child", MemberRevision: "v1", AgentSpec: harness.AgentSpec{Model: "child-model"}, Tools: []harness.SessionTool{
+			options.NamedAgents = []harness.NamedAgent{{MemberID: "child", MemberRevision: "v1", AgentSpec: harness.AgentSpec{MaxModelOutputTokens: 128, Model: "child-model"}, Tools: []harness.SessionTool{
 				{Registration: nativeAuthorityTool("child.read", &reads), Policy: readPolicy},
 				{Registration: nativeAuthorityTool("child.write", &writes), Policy: harness.ToolPolicySnapshot{DefinitionVersion: "v1", SideEffectLevel: "write", ApprovalMode: "always", ApprovalCapability: "per_call"}},
 			}}}

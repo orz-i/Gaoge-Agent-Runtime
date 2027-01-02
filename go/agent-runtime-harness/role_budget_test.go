@@ -57,7 +57,8 @@ func testRoleDelegationChildApproval(t *testing.T, wrongRoute bool, terminalPare
 	}
 	hostDelegationPolicy0 := hostSelectedAgentPolicy{
 		MemberID: "researcher", MemberRevision: "v3",
-		Agent: agent.StartRequest{Model: "specialist-model", Instructions: "Use frozen evidence.\n\n## Evidence\nQuote the evidence.",
+		Agent: agent.StartRequest{
+			MaxModelOutputTokens: 128, Model: "specialist-model", Instructions: "Use frozen evidence.\n\n## Evidence\nQuote the evidence.",
 			ToolKeys: []string{roleEvidenceTool}, Limits: budget.Limits{MaxLLMCalls: 2}},
 	}
 	delegation := harness.NewDelegationToolHandler()

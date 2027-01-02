@@ -10,14 +10,15 @@ import (
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
 )
 
-func TestHandoffModelOutputLimitInheritsAndCannotWidenParent(t *testing.T) {
+func TestHandoffModelOutputLimitRequiredAndCannotWidenParent(t *testing.T) {
 	for _, test := range []struct {
 		name      string
 		requested int64
 		want      int64
 		invalid   bool
 	}{
-		{name: "inherit", want: 64},
+		{name: "missing", invalid: true},
+		{name: "same", requested: 64, want: 64},
 		{name: "tighten", requested: 32, want: 32},
 		{name: "widen", requested: 65, invalid: true},
 		{name: "negative", requested: -1, invalid: true},
@@ -82,6 +83,41 @@ func TestHandoffModelOutputLimitInheritsAndCannotWidenParent(t *testing.T) {
 	}
 }
 
+func TestCeilinglessFrozenDelegationProvesOnlyNativeStop(t *testing.T) {
+	ctx := t.Context()
+	rt, runner, provider := deferredFixture(t, nil)
+	parent := persistHandoffParent(t, rt, verifiedHandoffParent()).Run
+	d := handoff.Delegation{ID: "stop", MemberID: "local", NativeLocal: true, ChildRunID: "original", Goal: "task", Status: handoff.StatusQueued}
+	input, err := json.Marshal(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	child, err := runner.PrepareRun(ctx, agent.StartRequest{
+		ID: d.ChildRunID, Actor: parent.Actor, Thread: parent.Thread, Goal: d.Goal, RequestID: parent.ID + ":" + d.ID,
+		LogicalParentRunID: parent.ID, OriginFingerprint: agent.FrozenOriginFingerprint(input), MaxModelOutputTokens: 128,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if handoff.VerifiedChildRun(d, parent, child) || !handoff.VerifiedNativeCancellation(d, parent, child, input) {
+		t.Fatal("missing original grant must permit only a protective stop")
+	}
+	impostor := child
+	impostor.Run.Actor.TenantID = "foreign"
+	if handoff.VerifiedNativeCancellation(d, parent, impostor, input) || handoff.VerifiedNativeCancellation(d, parent, child, []byte("other")) {
+		t.Fatal("foreign stop target accepted")
+	}
+	stopped, err := runner.Cancel(ctx, child.Run.ID, child.Run.Revision, "stop")
+	if err != nil || stopped.Run.Status != kernel.RunStatusCancelled || !handoff.VerifiedNativeCancellation(d, parent, stopped, input) ||
+		handoff.VerifiedChildRun(d, parent, stopped) || provider.calls != 0 {
+		t.Fatalf("invalid stop receipt: status=%s err=%v calls=%d", stopped.Run.Status, err, provider.calls)
+	}
+	stopped.Result = &kernel.Result{Content: json.RawMessage(`"forged"`)}
+	if handoff.VerifiedNativeCancellation(d, parent, stopped, input) {
+		t.Fatal("stop receipt must never carry a model result")
+	}
+}
+
 func TestHandoffModelOutputLimitCannotIgnoreInvalidAgentParentState(t *testing.T) {
 	runtime, runner, _ := deferredFixture(t, nil)
 	origin := verifiedHandoffParent()
@@ -98,7 +134,8 @@ func TestHandoffModelOutputLimitCannotIgnoreInvalidAgentParentState(t *testing.T
 	}
 	parent.State = json.RawMessage(`{"maxModelOutputTokens":64}`)
 	delegation := handoff.Delegation{
-		ID: "invalid-parent", MemberID: "local", NativeLocal: true, ChildRunID: "invalid-parent-child",
+		MaxModelOutputTokens: 128,
+		ID:                   "invalid-parent", MemberID: "local", NativeLocal: true, ChildRunID: "invalid-parent-child",
 		Goal: "bounded task", Status: handoff.StatusQueued,
 	}
 	if got, err := coordinator.StartNative(t.Context(), runtime, runner, parent, delegation, []byte("{}")); !errors.Is(err, handoff.ErrInvalidDelegation) || got.Run.ID != "" {

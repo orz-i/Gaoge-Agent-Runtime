@@ -1,8 +1,8 @@
-package harnesspostgres
+package harnessstore
 
 import "time"
 
-type sessionRecord struct {
+type SessionRecord struct {
 	ID             string    `gorm:"primaryKey;size:64"`
 	HostThreadKind string    `gorm:"size:64;not null;uniqueIndex:uk_harness_session_host,priority:1"`
 	HostThreadID   string    `gorm:"size:128;not null;uniqueIndex:uk_harness_session_host,priority:2"`
@@ -13,9 +13,9 @@ type sessionRecord struct {
 	UpdatedAt      time.Time `gorm:"not null"`
 }
 
-func (sessionRecord) TableName() string { return "agent_harness_sessions" }
+func (SessionRecord) TableName() string { return "agent_harness_sessions" }
 
-type turnRecord struct {
+type TurnRecord struct {
 	ID                            string    `gorm:"primaryKey;size:64"`
 	SessionID                     string    `gorm:"size:64;not null;index:idx_harness_turn_session;uniqueIndex:uk_harness_turn_host,priority:1"`
 	HostTurnKind                  string    `gorm:"size:64;not null;uniqueIndex:uk_harness_turn_host,priority:2"`
@@ -36,9 +36,9 @@ type turnRecord struct {
 	UpdatedAt                     time.Time `gorm:"not null"`
 }
 
-func (turnRecord) TableName() string { return "agent_harness_turns" }
+func (TurnRecord) TableName() string { return "agent_harness_turns" }
 
-type invocationRecord struct {
+type InvocationRecord struct {
 	ID           string `gorm:"primaryKey;size:64"`
 	TurnID       string `gorm:"size:64;not null;index:idx_harness_invocation_turn;uniqueIndex:uk_harness_invocation_root,where:parent_item_id = ''"`
 	ParentItemID string `gorm:"size:64;not null;default:''"`
@@ -56,9 +56,9 @@ type invocationRecord struct {
 	UpdatedAt      time.Time `gorm:"not null"`
 }
 
-func (invocationRecord) TableName() string { return "agent_harness_invocations" }
+func (InvocationRecord) TableName() string { return "agent_harness_invocations" }
 
-type interactionRecord struct {
+type InteractionRecord struct {
 	ID                 string    `gorm:"primaryKey;size:64"`
 	TurnID             string    `gorm:"size:64;not null;index:idx_harness_interaction_turn;uniqueIndex:uk_harness_interaction_waiting_turn,where:status = 'waiting'"`
 	InvocationID       string    `gorm:"size:64;not null;index:idx_harness_interaction_invocation"`
@@ -76,9 +76,9 @@ type interactionRecord struct {
 	UpdatedAt          time.Time `gorm:"not null"`
 }
 
-func (interactionRecord) TableName() string { return "agent_harness_interactions" }
+func (InteractionRecord) TableName() string { return "agent_harness_interactions" }
 
-type configRecord struct {
+type ConfigRecord struct {
 	ID          string    `gorm:"primaryKey;size:64"`
 	TurnID      string    `gorm:"size:64;not null;index:idx_harness_config_turn"`
 	ContentHash string    `gorm:"size:64;not null;uniqueIndex:uk_harness_config_hash,priority:2"`
@@ -86,9 +86,9 @@ type configRecord struct {
 	CreatedAt   time.Time `gorm:"not null"`
 }
 
-func (configRecord) TableName() string { return "agent_harness_config_snapshots" }
+func (ConfigRecord) TableName() string { return "agent_harness_config_snapshots" }
 
-type contextCheckpointRecord struct {
+type ContextCheckpointRecord struct {
 	ID                     string `gorm:"primaryKey;size:128"`
 	ScopeID                string `gorm:"size:128;not null;index:idx_harness_context_checkpoint_scope,priority:1;index:idx_harness_context_checkpoint_reuse,priority:1;index:idx_harness_context_checkpoint_path,priority:1"`
 	Generation             int    `gorm:"not null;index:idx_harness_context_checkpoint_scope,priority:2"`
@@ -100,44 +100,48 @@ type contextCheckpointRecord struct {
 	PayloadJSON            string `gorm:"type:text;not null"`
 }
 
-func (contextCheckpointRecord) TableName() string { return "agent_harness_context_checkpoints" }
+func (ContextCheckpointRecord) TableName() string { return "agent_harness_context_checkpoints" }
 
-type contextHeadRecord struct {
+type ContextHeadRecord struct {
 	ScopeID      string    `gorm:"primaryKey;size:128"`
 	CheckpointID string    `gorm:"size:128;not null;index:idx_harness_context_head_checkpoint"`
 	Revision     uint64    `gorm:"not null"`
 	UpdatedAt    time.Time `gorm:"not null"`
 }
 
-func (contextHeadRecord) TableName() string { return "agent_harness_context_heads" }
+func (ContextHeadRecord) TableName() string { return "agent_harness_context_heads" }
 
-type contextArtifactRecord struct {
+type ContextArtifactRecord struct {
 	ID          string `gorm:"primaryKey;size:128"`
 	ScopeID     string `gorm:"size:128;not null;index:idx_harness_context_artifact_scope,priority:1"`
 	Generation  int    `gorm:"not null;index:idx_harness_context_artifact_scope,priority:2"`
 	PayloadJSON string `gorm:"type:text;not null"`
 }
 
-func (contextArtifactRecord) TableName() string { return "agent_harness_context_artifacts" }
+func (ContextArtifactRecord) TableName() string { return "agent_harness_context_artifacts" }
 
-type itemRecord struct {
-	ID           string `gorm:"primaryKey;size:64"`
-	TurnID       string `gorm:"size:64;not null;uniqueIndex:uk_harness_item_seq,priority:1;index:idx_harness_item_turn"`
-	Seq          uint64 `gorm:"not null;uniqueIndex:uk_harness_item_seq,priority:2"`
-	Kind         string `gorm:"size:32;not null"`
-	Status       string `gorm:"size:32;not null"`
-	HostRefKind  string `gorm:"size:64;not null;default:''"`
-	HostRefID    string `gorm:"size:128;not null;default:''"`
-	RunID        string `gorm:"size:64;not null;default:'';index:idx_harness_item_run"`
-	InvocationID string `gorm:"size:64;not null;default:'';index:idx_harness_item_invocation"`
-	// Global original-parent lookups must never scan the complete Item
-	// ledger: a corrupted cross-Turn receipt must remain visible without
-	// using an untrusted TurnID as a pre-filter. AutoMigrate adds this
-	// ordinary B-tree index to both new and existing Harness Store tables.
+type ItemRecord struct {
+	ID           string    `gorm:"primaryKey;size:64"`
+	TurnID       string    `gorm:"size:64;not null;uniqueIndex:uk_harness_item_seq,priority:1;index:idx_harness_item_turn"`
+	Seq          uint64    `gorm:"not null;uniqueIndex:uk_harness_item_seq,priority:2"`
+	Kind         string    `gorm:"size:32;not null"`
+	Status       string    `gorm:"size:32;not null"`
+	HostRefKind  string    `gorm:"size:64;not null;default:''"`
+	HostRefID    string    `gorm:"size:128;not null;default:''"`
+	RunID        string    `gorm:"size:64;not null;default:'';index:idx_harness_item_run"`
+	InvocationID string    `gorm:"size:64;not null;default:'';index:idx_harness_item_invocation"`
 	ParentItemID string    `gorm:"size:64;not null;default:''"`
 	PayloadJSON  string    `gorm:"type:text;not null;default:'{}'"`
 	CreatedAt    time.Time `gorm:"not null"`
 	UpdatedAt    time.Time `gorm:"not null"`
 }
 
-func (itemRecord) TableName() string { return "agent_harness_items" }
+func (ItemRecord) TableName() string { return "agent_harness_items" }
+
+// Models returns the complete Harness persistence model set.
+func Models() []any {
+	return []any{
+		&SessionRecord{}, &TurnRecord{}, &InvocationRecord{}, &InteractionRecord{}, &ConfigRecord{},
+		&ContextCheckpointRecord{}, &ContextHeadRecord{}, &ContextArtifactRecord{}, &ItemRecord{},
+	}
+}

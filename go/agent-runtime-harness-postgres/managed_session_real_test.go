@@ -91,7 +91,7 @@ func TestRealPostgresManagedSessionCompactionAcrossStoreRestart(t *testing.T) {
 		Thread:     kernel.ThreadRef{Kind: "conversation", ID: thread},
 		Config: harness.ConfigSnapshot{
 
-			ContextPolicy: runtimecontext.Policy{PreserveRecentTurns: 1, MinimumRecentTurns: 1, MaxCompactionTokens: 80}, AgentSpec: harness.AgentSpec{Model: "fixture-model", ToolKeys: []string{harness.ContextArtifactToolKey}},
+			ContextPolicy: runtimecontext.Policy{PreserveRecentTurns: 1, MinimumRecentTurns: 1, MaxCompactionTokens: 80}, AgentSpec: harness.AgentSpec{MaxModelOutputTokens: 128, Model: "fixture-model", ToolKeys: []string{harness.ContextArtifactToolKey}},
 		},
 		Transcript: harness.TranscriptSourceFunc(seed),
 	}

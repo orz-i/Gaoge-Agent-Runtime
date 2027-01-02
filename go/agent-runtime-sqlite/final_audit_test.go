@@ -16,7 +16,7 @@ import (
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
 )
 
-const expectedKernelSchemaVersion = 18
+const expectedKernelSchemaVersion = 19
 
 func TestCancelledCreateDoesNotPublishAndCanRetry(t *testing.T) {
 	path := filepath.Join(privateDir(t), "fresh.sqlite")
@@ -53,6 +53,10 @@ func TestCancelledCreateDoesNotPublishAndCanRetry(t *testing.T) {
 	var version int
 	if err = db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != expectedKernelSchemaVersion {
 		t.Fatalf("retry schema version=%d, want %d: %v", version, expectedKernelSchemaVersion, err)
+	}
+	var obsolete int
+	if err = db.QueryRow("SELECT count(*) FROM pragma_table_info('runtime_runs') WHERE name='progress_kind'").Scan(&obsolete); err != nil || obsolete != 0 {
+		t.Fatalf("obsolete progress column count=%d: %v", obsolete, err)
 	}
 	entries, err := os.ReadDir(filepath.Dir(path))
 	if err != nil {

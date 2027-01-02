@@ -90,7 +90,7 @@ func exerciseFirstPartyLifecycle(t *testing.T, mode string) {
 	}
 	options.Session.Config.DelegationPolicy = harness.DelegationPolicySnapshot{MaxDepth: 1}
 	options.Session.Config.SharedBudget = &budget.Limits{MaxLLMCalls: 4, MaxToolCalls: 2, MaxChildRuns: 1, MaxConcurrentRuns: 2}
-	options.NamedAgents = []harness.NamedAgent{{MemberID: "specialist", MemberRevision: "v1", AgentSpec: harness.AgentSpec{Model: "specialist-model"}, Tools: []harness.SessionTool{{Registration: agentSessionTool(private, &writes), Policy: harness.ToolPolicySnapshot{DefinitionVersion: "v1", SideEffectLevel: "write", ApprovalMode: "always", ApprovalCapability: "per_call"}}}}}
+	options.NamedAgents = []harness.NamedAgent{{MemberID: "specialist", MemberRevision: "v1", AgentSpec: harness.AgentSpec{MaxModelOutputTokens: 128, Model: "specialist-model"}, Tools: []harness.SessionTool{{Registration: agentSessionTool(private, &writes), Policy: harness.ToolPolicySnapshot{DefinitionVersion: "v1", SideEffectLevel: "write", ApprovalMode: "always", ApprovalCapability: "per_call"}}}}}
 	session, err := harness.OpenAgentSession(options)
 	if err != nil {
 		t.Fatal(err)

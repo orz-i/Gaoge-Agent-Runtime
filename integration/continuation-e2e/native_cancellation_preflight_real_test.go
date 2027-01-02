@@ -40,7 +40,7 @@ func TestRealPostgresNativeCancellationPreflightReadRecoveryAcrossConnections(t 
 				Actor:         kernel.ActorRef{TenantID: "test", ActorID: "agent"},
 				Thread:        kernel.ThreadRef{Kind: "conversation", ID: "custom-cancel-preflight"},
 				Goal:          "pause then cancel without custom dispatch",
-				Config:        harness.ConfigSnapshot{AgentSpec: harness.AgentSpec{Model: "fixture-control"}},
+				Config:        harness.ConfigSnapshot{AgentSpec: harness.AgentSpec{Model: "fixture-control", MaxModelOutputTokens: 128}},
 				CallAllowance: &agent.CallAllowance{LLMCalls: 1},
 			}
 			paused, err := first.StartAgentTurn(t.Context(), request)

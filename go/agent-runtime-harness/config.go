@@ -233,7 +233,7 @@ func normalizeNamedAgentSnapshots(values []NamedAgentSnapshot) ([]NamedAgentSnap
 		value.MemberID = strings.TrimSpace(value.MemberID)
 		value.MemberRevision = strings.TrimSpace(value.MemberRevision)
 		if value.MemberID == "" || value.MemberRevision == "" || len(value.MemberID) > 160 ||
-			len(value.MemberRevision) > 256 || (!value.Remote && strings.TrimSpace(value.Model) == "") {
+			len(value.MemberRevision) > 256 || (!value.Remote && (strings.TrimSpace(value.Model) == "" || value.MaxModelOutputTokens <= 0)) {
 			return nil, ErrInvalidRequest
 		}
 		if _, duplicate := seen[value.MemberID]; duplicate {
@@ -359,8 +359,7 @@ func SealConfigSnapshot(turnID string, value ConfigSnapshot, now time.Time) (Con
 	if err != nil {
 		return ConfigSnapshot{}, err
 	}
-	if agent.ValidateWorkingStateSummaryPolicy(value.WorkingStateSummary) != nil ||
-		(value.WorkingStateSummary != nil && value.MaxModelOutputTokens <= 0) {
+	if value.MaxModelOutputTokens <= 0 || agent.ValidateWorkingStateSummaryPolicy(value.WorkingStateSummary) != nil {
 		return ConfigSnapshot{}, ErrInvalidRequest
 	}
 	value.WorkingStateSummary = agent.CloneWorkingStateSummaryPolicy(value.WorkingStateSummary)

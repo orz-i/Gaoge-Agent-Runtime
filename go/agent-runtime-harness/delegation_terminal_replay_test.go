@@ -52,7 +52,7 @@ func TestPR113VerifiedTerminalManualDelegationIsIdempotentReadOnly(t *testing.T)
 			Thread: kernel.ThreadRef{Kind: testThreadKind, ID: "terminal-read-thread"},
 			Goal:   "keep root active while manual child completes",
 			Config: harness.ConfigSnapshot{
-				ToolPolicies: []harness.ToolPolicySnapshot{harness.DelegationToolPolicySnapshot()}, AgentSpec: harness.AgentSpec{Model: delegationTestModelName, ToolKeys: []string{harness.DelegationToolKey}},
+				ToolPolicies: []harness.ToolPolicySnapshot{harness.DelegationToolPolicySnapshot()}, AgentSpec: harness.AgentSpec{MaxModelOutputTokens: 128, Model: delegationTestModelName, ToolKeys: []string{harness.DelegationToolKey}},
 			},
 		})
 		outcome <- err

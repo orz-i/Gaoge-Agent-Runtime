@@ -21,9 +21,9 @@ func (contextGrantAuditModel) Generate(context.Context, model.Request) (model.Re
 func TestDelegatedAgentDoesNotInheritSupervisorContextArtifactTool(t *testing.T) {
 	for _, nested := range []bool{false, true} {
 		t.Run(map[bool]string{false: "root", true: "nested"}[nested], func(t *testing.T) {
-			f := newDelegationPolicyFixture(t, agent.StartRequest{})
+			f := newDelegationPolicyFixture(t, agent.StartRequest{MaxModelOutputTokens: 128})
 			config, err := SealConfigSnapshot(f.turn.ID, ConfigSnapshot{
-				AdmissionHash: strings.Repeat("a", 64), AgentSpec: AgentSpec{Model: "supervisor", ToolKeys: []string{ContextArtifactToolKey}},
+				AdmissionHash: strings.Repeat("a", 64), AgentSpec: AgentSpec{MaxModelOutputTokens: 128, Model: "supervisor", ToolKeys: []string{ContextArtifactToolKey}},
 			}, time.Now().UTC())
 			if err != nil {
 				t.Fatal(err)
@@ -41,7 +41,8 @@ func TestDelegatedAgentDoesNotInheritSupervisorContextArtifactTool(t *testing.T)
 					t.Fatal(err)
 				}
 				parent, err := direct.PrepareRun(t.Context(), agent.StartRequest{
-					ID: "nested-specialist", Actor: kernel.ActorRef{TenantID: "tenant", ActorID: "actor"},
+					MaxModelOutputTokens: 128,
+					ID:                   "nested-specialist", Actor: kernel.ActorRef{TenantID: "tenant", ActorID: "actor"},
 					Thread: kernel.ThreadRef{Kind: "conversation", ID: "pr82-role-thread"},
 					Goal:   "specialist", Model: "specialist", ToolKeys: nil,
 				})
@@ -51,7 +52,7 @@ func TestDelegatedAgentDoesNotInheritSupervisorContextArtifactTool(t *testing.T)
 				owner = Invocation{ID: "nested-invocation", TurnID: turn.ID, ParentItemID: "nested-source",
 					ExecutionRefID: parent.Run.ID}
 			}
-			scope, _, err := f.runner.prepareDelegation(t.Context(), turn, owner, DelegateRequest{MemberID: "child", Goal: "inspect"})
+			scope, _, err := f.runner.prepareDelegation(t.Context(), turn, owner, DelegateRequest{MemberID: "child", Goal: "inspect", Agent: agent.StartRequest{MaxModelOutputTokens: 128}})
 			if err != nil {
 				t.Fatal(err)
 			}

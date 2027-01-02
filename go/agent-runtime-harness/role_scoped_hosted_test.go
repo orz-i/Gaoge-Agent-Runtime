@@ -92,7 +92,8 @@ func runRoleScopedHostedTool(t *testing.T, discovery bool) {
 		t.Fatal(err)
 	}
 	hostDelegationPolicy0 := hostSelectedAgentPolicy{MemberID: "researcher", Agent: agent.StartRequest{
-		Model: "specialist-model", HostedToolGrants: []agent.HostedToolGrant{{Key: scopedSearchKey, DefinitionVersion: "role-web-version-1"}},
+		MaxModelOutputTokens: 128,
+		Model:                "specialist-model", HostedToolGrants: []agent.HostedToolGrant{{Key: scopedSearchKey, DefinitionVersion: "role-web-version-1"}},
 	}}
 	delegation := harness.NewDelegationToolHandler()
 	registrations := []tools.Registration{harness.DelegationToolRegistration(delegation)}
@@ -157,7 +158,8 @@ func runRoleScopedHostedTool(t *testing.T, discovery bool) {
 		Goal:            "delegate research then summarize",
 		Config: harness.ConfigSnapshot{
 
-			ToolPolicies: policies, AgentSpec: harness.AgentSpec{Model: "root-model",
+			ToolPolicies: policies, AgentSpec: harness.AgentSpec{
+				MaxModelOutputTokens: 128, Model: "root-model",
 				ToolKeys: keys},
 		},
 	})

@@ -109,12 +109,13 @@ func TestAnthropicSSEInitialPhysicalContentCannotDispatchTool(t *testing.T) {
 				t.Fatal(err)
 			}
 			snapshot, runErr := runner.StartRun(t.Context(), agent.StartRequest{
-				ID:        "start-content-" + tc.name,
-				RequestID: "req-start-content-" + tc.name,
-				Actor:     kernel.ActorRef{TenantID: "audit", ActorID: "reviewer"},
-				Thread:    kernel.ThreadRef{Kind: "conversation", ID: tc.name},
-				Goal:      "must call lookup",
-				Model:     "anthropic/audit-model", ToolKeys: []string{"lookup:v1"},
+				MaxModelOutputTokens: 128,
+				ID:                   "start-content-" + tc.name,
+				RequestID:            "req-start-content-" + tc.name,
+				Actor:                kernel.ActorRef{TenantID: "audit", ActorID: "reviewer"},
+				Thread:               kernel.ThreadRef{Kind: "conversation", ID: tc.name},
+				Goal:                 "must call lookup",
+				Model:                "anthropic/audit-model", ToolKeys: []string{"lookup:v1"},
 				RequiredToolKeys: []string{"lookup:v1"},
 				Limits:           agent.Limits{MaxLLMCalls: 4, MaxToolCalls: 2},
 			})

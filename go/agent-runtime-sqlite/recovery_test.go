@@ -196,7 +196,8 @@ func TestAgentCrashSubprocess(t *testing.T) {
 		return
 	}
 	request := agent.StartRequest{
-		ID: "crash-agent", Actor: kernel.ActorRef{TenantID: "local", ActorID: "profile-1"},
+		MaxModelOutputTokens: 128,
+		ID:                   "crash-agent", Actor: kernel.ActorRef{TenantID: "local", ActorID: "profile-1"},
 		Thread: kernel.ThreadRef{Kind: "conversation", ID: "thread"},
 		Goal:   "complete durable work", Model: "fixture",
 	}
@@ -291,7 +292,7 @@ func TestAgentCrashAndResumeInNewProcess(t *testing.T) {
 			if models != tc.models || toolCalls != tc.tools {
 				t.Fatalf("replayed external effect: model calls=%d want=%d tool calls=%d want=%d", models, tc.models, toolCalls, tc.tools)
 			}
-			stored, err := sqlite.Open(t.Context(), path)
+			stored, err := sqlite.OpenExisting(t.Context(), path)
 			if err != nil {
 				t.Fatal(err)
 			}

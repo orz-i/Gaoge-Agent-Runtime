@@ -76,7 +76,7 @@ func TestRealPostgresModifiedBusinessResponseCannotBorrowOriginalEffect(t *testi
 		Actor:      kernel.ActorRef{TenantID: "tenant", ActorID: "actor"},
 		Thread:     kernel.ThreadRef{Kind: "conversation", ID: "business-thread"},
 		Goal:       "select candidate",
-		Config:     harness.ConfigSnapshot{Environment: harness.VersionRef{ID: "test", Revision: 1}, AgentSpec: harness.AgentSpec{Model: "fixture"}},
+		Config:     harness.ConfigSnapshot{Environment: harness.VersionRef{ID: "test", Revision: 1}, AgentSpec: harness.AgentSpec{Model: "fixture", MaxModelOutputTokens: 128}},
 	})
 	root, ok := harness.TopLevelInvocation(started)
 	if err != nil || !ok || started.Turn.Status != harness.TurnRunning {

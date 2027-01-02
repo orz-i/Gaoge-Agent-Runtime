@@ -273,6 +273,15 @@ func (runner *Runner) observeDelegation(ctx context.Context, runID string, allow
 	if err != nil {
 		return kernel.Snapshot{}, handoff.Delegation{}, err
 	}
+	// An original native cancellation is a Kernel receipt even if the
+	// sampling policy cannot authorize another action. Keep its exact digest.
+	if child.Run.Kind == agent.RunKind && child.Run.Status == kernel.RunStatusCancelled {
+		frozen, err := runner.verifyNativeStop(ctx, owner, child)
+		if err != nil {
+			return kernel.Snapshot{}, handoff.Delegation{}, err
+		}
+		return child, frozen, nil
+	}
 	frozen, _, err := runner.localHandoffCancellationAuthority(ctx, owner, child)
 	if err != nil {
 		return kernel.Snapshot{}, handoff.Delegation{}, err

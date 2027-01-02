@@ -160,7 +160,7 @@ func TestAgentSessionDelegatesAuthorizedSubAgentWithoutAnotherInterpreter(t *tes
 		return model.Response{ToolCalls: []tools.Call{{ID: "delegate-1", ToolKey: harness.DelegationToolKey, Arguments: json.RawMessage(`{"memberID":"specialist","goal":"Find evidence"}`)}}}, nil
 	}}
 	options.Relations = relations
-	options.DelegationPolicy = hostSelectedAgentPolicy{MemberID: "specialist", MemberRevision: "v1", Agent: agent.StartRequest{Model: "specialist-model"}}
+	options.DelegationPolicy = hostSelectedAgentPolicy{MemberID: "specialist", MemberRevision: "v1", Agent: agent.StartRequest{MaxModelOutputTokens: 128, Model: "specialist-model"}}
 	options.Session.Config.DelegationPolicy = harness.DelegationPolicySnapshot{MaxDepth: 1}
 	session, err := harness.OpenAgentSession(options)
 	if err != nil {
@@ -328,7 +328,7 @@ func TestAgentSessionMemberOnlyToolsAreNotOfferedToRoot(t *testing.T) {
 		return model.Response{ToolCalls: []tools.Call{{ID: "delegate-specialist", ToolKey: harness.DelegationToolKey, Arguments: json.RawMessage(`{"memberID":"specialist","goal":"Read the secret evidence"}`)}}}, nil
 	}}
 	options.Relations = relations
-	options.DelegationPolicy = hostSelectedAgentPolicy{MemberID: "specialist", MemberRevision: "v3", Agent: agent.StartRequest{Model: "specialist-model", ToolKeys: []string{privateKey}}}
+	options.DelegationPolicy = hostSelectedAgentPolicy{MemberID: "specialist", MemberRevision: "v3", Agent: agent.StartRequest{MaxModelOutputTokens: 128, Model: "specialist-model", ToolKeys: []string{privateKey}}}
 	options.MemberTools = []harness.SessionTool{private}
 	options.Session.Config.DelegationPolicy = harness.DelegationPolicySnapshot{MaxDepth: 1, LocalToolGrants: []harness.DelegatedLocalToolGrant{{MemberID: "specialist", MemberRevision: "v3", ToolKey: privateKey}}}
 	session, err := harness.OpenAgentSession(options)
@@ -417,7 +417,7 @@ func TestAgentSessionSharedBudgetCoversSelectedSubAgent(t *testing.T) {
 		return model.Response{ToolCalls: []tools.Call{{ID: "delegate-1", ToolKey: harness.DelegationToolKey, Arguments: json.RawMessage(`{"memberID":"specialist","goal":"Find a fact"}`)}}}, nil
 	}}
 	options.Relations = relations
-	options.DelegationPolicy = hostSelectedAgentPolicy{MemberID: "specialist", MemberRevision: "v1", Agent: agent.StartRequest{Model: "specialist-model", ToolKeys: []string{privateKey}}}
+	options.DelegationPolicy = hostSelectedAgentPolicy{MemberID: "specialist", MemberRevision: "v1", Agent: agent.StartRequest{MaxModelOutputTokens: 128, Model: "specialist-model", ToolKeys: []string{privateKey}}}
 	options.Session.Config.DelegationPolicy = harness.DelegationPolicySnapshot{MaxDepth: 1, LocalToolGrants: []harness.DelegatedLocalToolGrant{{MemberID: "specialist", MemberRevision: "v1", ToolKey: privateKey}}}
 	options.Session.Config.SharedBudget = &budget.Limits{MaxLLMCalls: 4, MaxToolCalls: 2, MaxChildRuns: 1, MaxConcurrentRuns: 2}
 	session, err := harness.OpenAgentSession(options)

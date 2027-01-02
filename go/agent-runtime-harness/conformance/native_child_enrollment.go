@@ -152,7 +152,7 @@ func nativeChildEnrollment(t *testing.T, factory func(*testing.T) NativeAuthorit
 			}
 			options.Session.Config.SharedBudget = &limits
 			options.Session.Config.DelegationPolicy = harness.DelegationPolicySnapshot{MaxDepth: 1}
-			options.NamedAgents = []harness.NamedAgent{{MemberID: "child", MemberRevision: "v1", AgentSpec: harness.AgentSpec{Model: "child-model"}}}
+			options.NamedAgents = []harness.NamedAgent{{MemberID: "child", MemberRevision: "v1", AgentSpec: harness.AgentSpec{MaxModelOutputTokens: 128, Model: "child-model"}}}
 			var err error
 			options.Relations, err = runrelation.New(f.Relations, nil)
 			if err != nil {

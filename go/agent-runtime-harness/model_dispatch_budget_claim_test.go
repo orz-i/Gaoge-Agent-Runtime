@@ -57,12 +57,7 @@ func (s *budgetClaimAdmissionCut) Commit(ctx context.Context, id string, rev uin
 // An earlier worker cannot reserve quota or send a Model after its native
 // admission loses the computation lease. The next worker uses the same limits.
 func TestSharedBudgetReleasesProvenUnsentModelClaimAndAllowsRecovery(t *testing.T) {
-	testSharedBudgetUnsentClaim(t, 0)
-}
-func TestSharedBudgetPreservesFrozenOutputLimitOnProvenUnsentRecovery(t *testing.T) {
-	testSharedBudgetUnsentClaim(t, 128)
-}
-func testSharedBudgetUnsentClaim(t *testing.T, outputCeiling int64) {
+	const outputCeiling int64 = 128
 	_, shared, _ := hostedBudgetFixture(t, budget.Limits{MaxLLMCalls: 2, MaxConcurrentRuns: 1})
 	clock := newBudgetClaimClock()
 	entered, release := make(chan struct{}), make(chan struct{})
@@ -199,7 +194,8 @@ func TestPreIntentFailureDoesNotReserveSharedModelBudget(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = runner.StartRun(t.Context(), agent.StartRequest{ID: parent.RunID,
+	_, err = runner.StartRun(t.Context(), agent.StartRequest{
+		MaxModelOutputTokens: 128, ID: parent.RunID,
 		Actor:  kernel.ActorRef{TenantID: "audit", ActorID: "actor"},
 		Thread: kernel.ThreadRef{Kind: "conversation", ID: "pre-intent"}, Goal: "oversized context",
 	})

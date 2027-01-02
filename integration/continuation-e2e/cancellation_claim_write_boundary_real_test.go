@@ -52,7 +52,7 @@ func TestRealPostgresCancellationLostProjectionReplyRetainsNativeOutcome(t *test
 		HostTurn:   harness.HostRef{Kind: "conversation_turn", ID: "partial-cancel-claim"},
 		Actor:      kernel.ActorRef{TenantID: "test", ActorID: "agent"},
 		Thread:     kernel.ThreadRef{Kind: "conversation", ID: "partial-cancel-claim"},
-		Goal:       "pause then wait for Host interaction", Config: harness.ConfigSnapshot{AgentSpec: harness.AgentSpec{Model: "fixture-control"}},
+		Goal:       "pause then wait for Host interaction", Config: harness.ConfigSnapshot{AgentSpec: harness.AgentSpec{Model: "fixture-control", MaxModelOutputTokens: 128}},
 		CallAllowance: &agent.CallAllowance{LLMCalls: 1},
 	}
 	paused, err := first.StartAgentTurn(t.Context(), req)

@@ -118,10 +118,11 @@ func TestBlockedA2AShadowGetTaskCannotStarveUnrelatedContinuationProjection(t *t
 		t.Fatal(err)
 	}
 	committed, err := local.PrepareRun(t.Context(), agent.StartRequest{
-		ID:     "local-independent-agent",
-		Actor:  kernel.ActorRef{TenantID: testShadowTenantID, ActorID: testShadowActorID},
-		Thread: kernel.ThreadRef{Kind: testShadowThreadKind, ID: testShadowThreadID},
-		Goal:   "unrelated local Agent continuation",
+		MaxModelOutputTokens: 128,
+		ID:                   "local-independent-agent",
+		Actor:                kernel.ActorRef{TenantID: testShadowTenantID, ActorID: testShadowActorID},
+		Thread:               kernel.ThreadRef{Kind: testShadowThreadKind, ID: testShadowThreadID},
+		Goal:                 "unrelated local Agent continuation",
 	})
 	if err != nil {
 		t.Fatal(err)

@@ -290,7 +290,7 @@ export type RuntimeBudgetUsageDTO = {
 export type StartAgentRunRequest = {
   clientRunID?: string;
   input: TextInputRequest;
-  maxModelOutputTokens?: number;
+  maxModelOutputTokens: number;
   model?: string;
   thread: ThreadRequest;
   toolKeys?: Array<string>;

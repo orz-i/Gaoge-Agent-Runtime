@@ -21,7 +21,7 @@ func TestAgentSessionToolPoliciesCoverEveryFrozenGrant(t *testing.T) {
 				Policy: harness.ToolPolicySnapshot{DefinitionVersion: "v1", ApprovalMode: "never", SideEffectLevel: "read"}}}
 			options.Relations, _ = runrelation.New(memory.NewRunRelationStore(), nil)
 			options.NamedAgents = []harness.NamedAgent{{MemberID: "specialist", MemberRevision: "v1",
-				AgentSpec: harness.AgentSpec{Model: "specialist", ToolKeys: []string{"root.read", "private.read"}}}}
+				AgentSpec: harness.AgentSpec{MaxModelOutputTokens: 128, Model: "specialist", ToolKeys: []string{"root.read", "private.read"}}}}
 			switch mode {
 			case "missing root policy":
 				options.LocalTools[0].Policy = harness.ToolPolicySnapshot{}
@@ -35,7 +35,7 @@ func TestAgentSessionToolPoliciesCoverEveryFrozenGrant(t *testing.T) {
 				options.MemberTools = append(options.MemberTools, options.LocalTools[0])
 			case "frozen roster input":
 				options.NamedAgents = nil
-				options.Session.Config.DelegationPolicy.NamedAgents = []harness.NamedAgentSnapshot{{MemberID: "specialist", MemberRevision: "v1", AgentSpec: harness.AgentSpec{Model: "specialist"}}}
+				options.Session.Config.DelegationPolicy.NamedAgents = []harness.NamedAgentSnapshot{{MemberID: "specialist", MemberRevision: "v1", AgentSpec: harness.AgentSpec{MaxModelOutputTokens: 128, Model: "specialist"}}}
 			}
 			session, err := harness.OpenAgentSession(options)
 			if mode != "complete" {

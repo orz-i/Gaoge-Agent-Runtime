@@ -81,13 +81,13 @@ func validFrozenOriginFingerprint(value string) bool {
 	return err == nil && len(decoded) == sha256.Size && hex.EncodeToString(decoded) == value
 }
 
-// MatchesFrozenOrigin is a pure restart-safe child origin check. The original
-// Host Effect input must still have its exact frozen bytes and relationship;
-// mutable relation lookup failure is not permission to discard this source.
+// MatchesFrozenOrigin proves only the original sealed child identity. It
+// remains usable for protective cancellation without granting execution.
+// Execution and result observation must also verify the native policy.
 func MatchesFrozenOrigin(snapshot kernel.Snapshot, frozenInput []byte) bool {
-	if snapshot.Run.Kind != RunKind || snapshot.Run.ParentRunID != "" || snapshot.Run.LogicalParentRunID == "" {
+	if len(frozenInput) == 0 || snapshot.Run.Kind != RunKind || snapshot.Run.ParentRunID != "" || snapshot.Run.LogicalParentRunID == "" {
 		return false
 	}
-	state, err := decodeState(snapshot.State)
+	state, err := decodeOriginalRunState(snapshot.State)
 	return err == nil && state.OriginFingerprint == FrozenOriginFingerprint(frozenInput)
 }

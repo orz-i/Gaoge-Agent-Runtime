@@ -29,7 +29,7 @@ func rootOutputOwnedNativeFixture(t *testing.T) (*Runner, *MemoryStore, Turn, In
 		t.Fatal(err)
 	}
 	turnID := "root-owned-turn"
-	config, err := SealConfigSnapshot(turnID, ConfigSnapshot{AdmissionHash: strings.Repeat("a", 64)}, now)
+	config, err := SealConfigSnapshot(turnID, ConfigSnapshot{AgentSpec: AgentSpec{MaxModelOutputTokens: 128}, AdmissionHash: strings.Repeat("a", 64)}, now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -69,7 +69,8 @@ func TestRootOutputMissingFrozenIdentityFailsClosed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	startRootFixtureResult(t, runner, agent.StartRequest{ID: root.ExecutionRefID, Actor: kernel.ActorRef{TenantID: "tenant", ActorID: "actor"},
+	startRootFixtureResult(t, runner, agent.StartRequest{
+		MaxModelOutputTokens: 128, ID: root.ExecutionRefID, Actor: kernel.ActorRef{TenantID: "tenant", ActorID: "actor"},
 		Thread: kernel.ThreadRef{Kind: "conversation", ID: "thread_startup_gap"}, RequestID: "unverified-legacy", Goal: "unowned Run"}, "unverified result")
 	if got, err := runner.Load(context.Background(), root.TurnID); !errors.Is(err, ErrConflict) || got.Output != nil {
 		t.Fatalf("missing original frozen root authority accepted physical result: %+v err=%v", got.Output, err)
@@ -78,7 +79,8 @@ func TestRootOutputMissingFrozenIdentityFailsClosed(t *testing.T) {
 
 func TestRootMatchingKindActorThreadButDifferentGoalFailsClosed(t *testing.T) {
 	runner, store, turn, root, actor, thread := rootOutputOwnedNativeFixture(t)
-	startRootFixtureResult(t, runner, agent.StartRequest{ID: root.ExecutionRefID, Actor: actor, Thread: thread,
+	startRootFixtureResult(t, runner, agent.StartRequest{
+		MaxModelOutputTokens: 128, ID: root.ExecutionRefID, Actor: actor, Thread: thread,
 		RequestID: "native-owned", Goal: "different task from frozen answer"}, "OTHER-TASK-RESULT")
 	refreshed, refreshErr := runner.Refresh(t.Context(), turn.ID)
 	afterTurn, readErr := store.GetTurn(t.Context(), turn.ID)
@@ -99,7 +101,7 @@ func TestRootOwnedResultFreeFailureStillProjectsAndFinalizes(t *testing.T) {
 		t.Fatal(err)
 	}
 	runner.agent = native
-	physical, runErr := native.StartRun(t.Context(), agent.StartRequest{ID: root.ExecutionRefID, Actor: actor, Thread: thread, RequestID: "native-owned", Goal: "answer", Limits: agent.Limits{MaxTotalTokens: 10}})
+	physical, runErr := native.StartRun(t.Context(), agent.StartRequest{MaxModelOutputTokens: 128, ID: root.ExecutionRefID, Actor: actor, Thread: thread, RequestID: "native-owned", Goal: "answer", Limits: agent.Limits{MaxTotalTokens: 10}})
 	if physical.Run.Status != kernel.RunStatusFailed || physical.Result != nil {
 		t.Fatalf("expected real result-free failure: %+v err=%v", physical.Run, runErr)
 	}

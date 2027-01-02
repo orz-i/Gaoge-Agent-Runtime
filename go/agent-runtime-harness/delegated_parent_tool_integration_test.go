@@ -125,6 +125,7 @@ func runSelectedHostedParentToolWithFrozenContext(t *testing.T, childModel strin
 		if len(selected) != 0 {
 			input.Agent.HostedToolGrants = []agent.HostedToolGrant{{Key: scopedSearchKey, DefinitionVersion: "role-web-version-1"}}
 		}
+		input.Agent.MaxModelOutputTokens = 128
 		return input, nil
 	})
 	handler := harness.NewDelegationToolHandler()
@@ -190,7 +191,7 @@ func runSelectedHostedParentToolWithFrozenContext(t *testing.T, childModel strin
 			ToolPolicies: []harness.ToolPolicySnapshot{
 				harness.DelegationToolPolicySnapshot(),
 				{Key: scopedSearchKey, DefinitionVersion: "role-web-version-1", ExecutionMode: "provider_hosted"},
-			}, AgentSpec: harness.AgentSpec{Model: "specialist-model", ToolKeys: []string{harness.DelegationToolKey, scopedSearchKey}},
+			}, AgentSpec: harness.AgentSpec{MaxModelOutputTokens: 128, Model: "specialist-model", ToolKeys: []string{harness.DelegationToolKey, scopedSearchKey}},
 		},
 	}
 	if frozen {
@@ -279,7 +280,8 @@ func TestHostHostedToolUsesInheritedParentModelWithoutParentActivation(t *testin
 		t.Fatal(err)
 	}
 	hostDelegationPolicy1 := hostSelectedAgentPolicy{MemberID: "researcher", Agent: agent.StartRequest{
-		HostedToolGrants: []agent.HostedToolGrant{{Key: scopedSearchKey, DefinitionVersion: "role-web-version-1"}},
+		MaxModelOutputTokens: 128,
+		HostedToolGrants:     []agent.HostedToolGrant{{Key: scopedSearchKey, DefinitionVersion: "role-web-version-1"}},
 	}}
 	handler := harness.NewDelegationToolHandler()
 	registry, err := tools.NewRegistry([]tools.Registration{harness.DelegationToolRegistration(handler)})
@@ -315,7 +317,7 @@ func TestHostHostedToolUsesInheritedParentModelWithoutParentActivation(t *testin
 		Actor: kernel.ActorRef{TenantID: "test", ActorID: "parent"}, Thread: kernel.ThreadRef{Kind: "conversation", ID: "inherit-hosted-tool-thread"},
 		Goal: "ask inheriting model role to research", Config: harness.ConfigSnapshot{
 
-			ToolPolicies: []harness.ToolPolicySnapshot{harness.DelegationToolPolicySnapshot()}, AgentSpec: harness.AgentSpec{Model: "specialist-model", ToolKeys: []string{harness.DelegationToolKey}},
+			ToolPolicies: []harness.ToolPolicySnapshot{harness.DelegationToolPolicySnapshot()}, AgentSpec: harness.AgentSpec{MaxModelOutputTokens: 128, Model: "specialist-model", ToolKeys: []string{harness.DelegationToolKey}},
 		},
 	})
 	if err != nil || snapshot.Turn.Status != harness.TurnCompleted || capture.rootCalls != 2 || capture.childCalls != 1 {

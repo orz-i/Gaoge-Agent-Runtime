@@ -313,7 +313,7 @@ func (runner *Runner) continueResolvedInteraction(ctx context.Context, interacti
 		return Snapshot{}, err
 	}
 	if invocation.ParentItemID == "" {
-		err = validateRootRuntimeOwnership(invocation, source)
+		err = runner.verifyRootForExecution(ctx, invocation, source)
 	} else {
 		err = runner.verifyNativeChild(ctx, invocation, source)
 	}

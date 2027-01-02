@@ -37,7 +37,8 @@ func TestNativeQuarantineBlocksContinuationUntilVerifiedRepair(t *testing.T) {
 		t.Fatal(err)
 	}
 	run, err := runner.StartRun(t.Context(), agent.StartRequest{
-		ID: "quarantined-worker-run", Actor: kernel.ActorRef{TenantID: "t", ActorID: "a"},
+		MaxModelOutputTokens: 128,
+		ID:                   "quarantined-worker-run", Actor: kernel.ActorRef{TenantID: "t", ActorID: "a"},
 		Thread: kernel.ThreadRef{Kind: "conversation", ID: "thread"},
 		Goal:   "do not run poisoned work",
 	})

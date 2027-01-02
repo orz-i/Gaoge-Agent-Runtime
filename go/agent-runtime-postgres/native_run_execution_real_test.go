@@ -83,7 +83,8 @@ func TestRealPostgresNativeRunLeaseApprovalAndResume(t *testing.T) {
 	}
 	starter, rt := mkRunner(NewKernelStore(db), "original")
 	waiting, err := starter.StartRun(t.Context(), agent.StartRequest{
-		ID: "real-pg-native-lease", Actor: kernel.ActorRef{TenantID: "p", ActorID: "a"},
+		MaxModelOutputTokens: 128,
+		ID:                   "real-pg-native-lease", Actor: kernel.ActorRef{TenantID: "p", ActorID: "a"},
 		Thread: kernel.ThreadRef{Kind: "conversation", ID: "t"},
 		Goal:   "one approval through native leases", Model: "fixture", ToolKeys: []string{"lookup"},
 	})

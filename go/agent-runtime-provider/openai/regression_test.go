@@ -63,7 +63,8 @@ func TestMissingUsageInSSEAndBudgetedAgent(t *testing.T) {
 		t.Fatal(err)
 	}
 	snapshot, runErr := runner.StartRun(context.Background(), agent.StartRequest{
-		ID: "usage-audit", Actor: kernel.ActorRef{TenantID: "audit", ActorID: "test"},
+		MaxModelOutputTokens: 128,
+		ID:                   "usage-audit", Actor: kernel.ActorRef{TenantID: "audit", ActorID: "test"},
 		Thread: kernel.ThreadRef{Kind: "conversation", ID: "test"}, Goal: "hello", Model: "gpt-test",
 	})
 	if snapshot.Run.Status == kernel.RunStatusCompleted || runErr == nil {

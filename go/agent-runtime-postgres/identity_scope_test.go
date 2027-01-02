@@ -62,7 +62,10 @@ func TestPostgresFrozenIdentityPagesAndUnknown(t *testing.T) {
 	if _, e := repo.DecideBeforeCreate(ctx, makeDecision("unknown", kernel.CreationOwner{})); e != nil {
 		t.Fatal(e)
 	}
-	if _, e := ScopedCreationDecisions(ctx, db, actor, "", 2); !errors.Is(e, kernel.ErrConflict) {
+	if _, e := ScopedCreationDecisions(ctx, db, actor, "", 2); !errors.Is(e, gorm.ErrInvalidTransaction) {
+		t.Fatal("plain pool accepted", e)
+	}
+	if e := db.Transaction(func(tx *gorm.DB) error { _, e := ScopedCreationDecisions(ctx, tx, actor, "", 2); return e }); !errors.Is(e, kernel.ErrConflict) {
 		t.Fatal("unknown origin must block", e)
 	}
 	original, e := repo.LoadCreationDecision(ctx, "target-0")
@@ -92,11 +95,14 @@ func TestRealPostgresPositiveIdentityShape(t *testing.T) {
 	ctx := t.Context()
 	actor := kernel.ActorRef{TenantID: "tenant", ActorID: "actor"}
 	store := NewKernelStore(db)
+	verify := func(id string) error {
+		return db.Transaction(func(tx *gorm.DB) error { return verifyPositiveRunIdentities(ctx, tx, actor, []string{id}) })
+	}
 	for _, id := range []string{"positive-decision", "positive-tenant", "positive-actor"} {
 		if _, err := store.Create(ctx, snapshotTestRecord(id), nil); err != nil {
 			t.Fatal(err)
 		}
-		if err := VerifyPositiveRunIdentities(ctx, db, actor, []string{id}); err != nil {
+		if err := verify(id); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -117,7 +123,7 @@ func TestRealPostgresPositiveIdentityShape(t *testing.T) {
 		if err := db.Model(&models.KernelRunIdentityRecord{}).Where("run_id=?", f.id).Update(f.column, "unexpected").Error; err != nil {
 			t.Fatal(err)
 		}
-		if err := VerifyPositiveRunIdentities(ctx, db, actor, []string{f.id}); !errors.Is(err, kernel.ErrConflict) {
+		if err := verify(f.id); !errors.Is(err, kernel.ErrConflict) {
 			t.Fatalf("verify %s: %v", f.column, err)
 		}
 		if _, err := store.LoadCreationDecision(ctx, f.id); !errors.Is(err, kernel.ErrConflict) {

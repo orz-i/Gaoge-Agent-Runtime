@@ -10,7 +10,7 @@ import (
 )
 
 func completionAuthorityFixture() (*modelCompletionAuthority, model.Response) {
-	request := model.Request{RunID: "run", InvocationID: "inv", Messages: []model.Message{{Role: model.RoleUser, Content: model.TextParts("frozen")}}}
+	request := model.Request{MaxOutputTokens: 128, RunID: "run", InvocationID: "inv", Messages: []model.Message{{Role: model.RoleUser, Content: model.TextParts("frozen")}}}
 	plan, err := newPhysicalSamplingPlan(request, request)
 	if err != nil {
 		panic(err)

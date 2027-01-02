@@ -20,7 +20,8 @@ func TestFrozenWaitingDelegationRejectsForgedToolAndAuthority(t *testing.T) {
 		Arguments: json.RawMessage(`{"memberID":"analyst","goal":"review","toolKeys":["web"]}`)}
 	id := delegationToolID(owner, call.ID)
 	childID := stableID("hchild", owner.ExecutionRefID, id)
-	frozen := handoff.Delegation{ID: id, MemberRevision: "frozen-v1",
+	frozen := handoff.Delegation{
+		MaxModelOutputTokens: 128, ID: id, MemberRevision: "frozen-v1",
 		MemberID: "analyst", ChildRunID: childID, Goal: "review",
 		Status: handoff.StatusQueued, ToolKeys: []string{"web"}}
 	payload := delegationItemPayload{

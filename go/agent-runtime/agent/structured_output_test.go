@@ -33,7 +33,8 @@ func (m *structuredFixtureModel) Generate(_ context.Context, req model.Request) 
 }
 func structuredRequest(id string) agent.StartRequest {
 	return agent.StartRequest{
-		ID: id, Actor: kernel.ActorRef{TenantID: "tenant", ActorID: "actor"},
+		MaxModelOutputTokens: 128,
+		ID:                   id, Actor: kernel.ActorRef{TenantID: "tenant", ActorID: "actor"},
 		Thread:    kernel.ThreadRef{Kind: "conversation", ID: "structured"},
 		RequestID: id + "-req", Goal: "Extract the answer", Model: "structured-model",
 		OutputContract: &model.OutputContract{Name: "answer", Schema: append(json.RawMessage(nil), strictAnswerSchema...)},

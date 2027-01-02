@@ -111,7 +111,7 @@ func TestPendingToolCatalogRechecksAfterApprovalPolicy(t *testing.T) {
 }
 
 func TestPendingToolCatalogMissingProofRejectsEveryCeiling(t *testing.T) {
-	for _, ceiling := range []int64{0, 128} {
+	for _, ceiling := range []int64{32, 128} {
 		base := memory.NewStore()
 		fault := &modelInvocationFaultStore{Store: base, eventType: "tool.batch_requested", afterCommit: true, blockReadback: true}
 		executions := 0
@@ -159,6 +159,6 @@ func TestPendingToolCatalogMissingProofCannotAuthorizeOldApproval(t *testing.T) 
 	}
 	done, err := runner.Resume(t.Context(), admitted.Run.ID, admitted.Run.Revision)
 	if !errors.Is(err, agent.ErrInvalidRequest) || *executions != 0 {
-		t.Fatalf("unsealed zero-ceiling approval created a Tool effect: %v tools=%d status=%s", err, *executions, done.Run.Status)
+		t.Fatalf("unsealed approval created a Tool effect: %v tools=%d status=%s", err, *executions, done.Run.Status)
 	}
 }

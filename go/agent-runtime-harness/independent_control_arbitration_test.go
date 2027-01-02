@@ -34,7 +34,7 @@ func TestNativeCancellationRejectsStaleApproval(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	config := harness.ConfigSnapshot{ToolPolicies: []harness.ToolPolicySnapshot{{Key: approvalTestToolKey, DefinitionVersion: "v1", ApprovalCapability: approvalTestCapabilityPerCall, ApprovalMode: "always"}}, AgentSpec: harness.AgentSpec{ToolKeys: []string{approvalTestToolKey}}}
+	config := harness.ConfigSnapshot{ToolPolicies: []harness.ToolPolicySnapshot{{Key: approvalTestToolKey, DefinitionVersion: "v1", ApprovalCapability: approvalTestCapabilityPerCall, ApprovalMode: "always"}}, AgentSpec: harness.AgentSpec{MaxModelOutputTokens: 128, ToolKeys: []string{approvalTestToolKey}}}
 	waiting := startApprovalHarness(t, runner, config)
 	checkpoint := latestApprovalCheckpoint(t, waiting)
 	root, ok := harness.TopLevelInvocation(waiting)

@@ -105,7 +105,8 @@ func TestOpenAIContradictorySSEDoneNeverDispatchesLocalTool(t *testing.T) {
 				t.Fatal(err)
 			}
 			run, callErr := runner.StartRun(t.Context(), agent.StartRequest{
-				ID: "tool-done-" + tc.name, RequestID: "tool-done-req-" + tc.name,
+				MaxModelOutputTokens: 128,
+				ID:                   "tool-done-" + tc.name, RequestID: "tool-done-req-" + tc.name,
 				Actor:  kernel.ActorRef{TenantID: "audit", ActorID: "reviewer"},
 				Thread: kernel.ThreadRef{Kind: "conversation", ID: tc.name},
 				Goal:   "must call lookup", Model: "openai/gpt-audit",

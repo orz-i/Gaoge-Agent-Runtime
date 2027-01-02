@@ -60,7 +60,7 @@ func TestModelPolicyBoundsConcurrentProviderCalls(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			if _, callErr := runner.generateModelWithPolicyGuarded(t.Context(), model.Request{RunID: "run"}, nil, nil); callErr != nil {
+			if _, callErr := runner.generateModelWithPolicyGuarded(t.Context(), model.Request{MaxOutputTokens: 128, RunID: "run"}, nil, nil); callErr != nil {
 				t.Errorf("generate: %v", callErr)
 			}
 		}()
@@ -95,9 +95,10 @@ func TestModelTimeoutRetainsUnknownWithoutReceipt(t *testing.T) {
 		t.Fatal(err)
 	}
 	snapshot, err := runner.StartRun(t.Context(), StartRequest{
-		Actor:  kernel.ActorRef{TenantID: "tenant", ActorID: "actor"},
-		Thread: kernel.ThreadRef{Kind: "test", ID: "thread"},
-		Goal:   "timeout",
+		MaxModelOutputTokens: 128,
+		Actor:                kernel.ActorRef{TenantID: "tenant", ActorID: "actor"},
+		Thread:               kernel.ThreadRef{Kind: "test", ID: "thread"},
+		Goal:                 "timeout",
 	})
 	if !errors.Is(err, ErrModelTimeout) || snapshot.Run.Status != kernel.RunStatusRunning {
 		t.Fatalf("first attempt status=%q err=%v", snapshot.Run.Status, err)
@@ -200,7 +201,7 @@ func TestModelPanicIsContained(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = runner.generateModelWithPolicyGuarded(t.Context(), model.Request{RunID: "run"}, nil, nil)
+	_, err = runner.generateModelWithPolicyGuarded(t.Context(), model.Request{MaxOutputTokens: 128, RunID: "run"}, nil, nil)
 	if !errors.Is(err, ErrModelPanic) {
 		t.Fatalf("model panic error = %v", err)
 	}
@@ -247,10 +248,11 @@ func TestRunDeadlineBoundsModelInvocation(t *testing.T) {
 	}
 	deadline := time.Now().Add(50 * time.Millisecond)
 	snapshot, err := runner.StartRun(t.Context(), StartRequest{
-		Actor:      kernel.ActorRef{TenantID: "tenant", ActorID: "actor"},
-		Thread:     kernel.ThreadRef{Kind: "test", ID: "deadline"},
-		Goal:       "deadline",
-		DeadlineAt: &deadline,
+		MaxModelOutputTokens: 128,
+		Actor:                kernel.ActorRef{TenantID: "tenant", ActorID: "actor"},
+		Thread:               kernel.ThreadRef{Kind: "test", ID: "deadline"},
+		Goal:                 "deadline",
+		DeadlineAt:           &deadline,
 	})
 	if !errors.Is(err, kernel.ErrDeadline) {
 		t.Fatalf("deadline error = %v", err)

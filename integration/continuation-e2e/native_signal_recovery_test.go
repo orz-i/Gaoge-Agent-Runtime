@@ -186,7 +186,8 @@ func TestRealPostgresRedisNativeEarlySignalProviderRecovery(t *testing.T) {
 	}
 	firstRunner, _ = buildRunner(db, "starter")
 	started, err := firstRunner.StartRun(ctx, agent.StartRequest{
-		ID: id, Actor: kernel.ActorRef{TenantID: "hosted-tenant", ActorID: "hosted-actor"},
+		MaxModelOutputTokens: 128,
+		ID:                   id, Actor: kernel.ActorRef{TenantID: "hosted-tenant", ActorID: "hosted-actor"},
 		Thread: kernel.ThreadRef{Kind: "conversation", ID: "hosted-thread"}, Goal: "wait for provider", ToolKeys: []string{"test.external"},
 	})
 	if err != nil || started.Run.Status != kernel.RunStatusRunning || !errors.Is(earlyErr, agent.ErrToolSignalNotReady) ||

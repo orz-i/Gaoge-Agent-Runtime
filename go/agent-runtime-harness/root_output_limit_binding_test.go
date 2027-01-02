@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"testing"
+	"time"
 
 	harness "github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-harness"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/agent"
@@ -236,13 +237,17 @@ func (s *protectiveCancelReadFaultStore) GetSession(ctx context.Context, id stri
 }
 
 func TestRootModelOutputCeilingMismatchStillAllowsProtectiveCancel(t *testing.T) {
-	for _, failConfig := range []bool{false, true} {
-		name := "readable-config"
-		if failConfig {
-			name = "unavailable-config"
-		}
-		t.Run(name, func(t *testing.T) {
-			f := newRootOutputBindingFixture(t, 128, 512, false)
+	for _, tc := range []struct {
+		name       string
+		actual     int64
+		failConfig bool
+	}{
+		{"readable-config", 512, false},
+		{"unavailable-config", 512, true},
+		{"missing-native-ceiling", 0, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newRootOutputBindingFixture(t, 128, tc.actual, false)
 			client := &agentSessionModel{}
 			rt, err := kernel.New(kernel.Dependencies{Store: f.runs})
 			if err != nil {
@@ -253,7 +258,7 @@ func TestRootModelOutputCeilingMismatchStillAllowsProtectiveCancel(t *testing.T)
 				t.Fatal(err)
 			}
 			store := &protectiveCancelReadFaultStore{Store: f.store}
-			if failConfig {
+			if tc.failConfig {
 				store.failMode = "config"
 			}
 			host, err := harness.NewRunner(harness.Dependencies{Runtime: rt, Agent: loop, Store: store})
@@ -265,7 +270,7 @@ func TestRootModelOutputCeilingMismatchStillAllowsProtectiveCancel(t *testing.T)
 			if err != nil || actual.Run.Status != kernel.RunStatusCancelled || len(client.requests) != 0 {
 				t.Fatalf("output policy prevented protective stop: status=%s err=%v cancel=%v generations=%d", actual.Run.Status, err, cancelErr, len(client.requests))
 			}
-			if !failConfig {
+			if !tc.failConfig {
 				if cancelErr != nil || cancelled.Turn.Status != harness.TurnCancelled {
 					t.Fatalf("stopped Run could not settle cancellation: status=%s err=%v", cancelled.Turn.Status, cancelErr)
 				}
@@ -277,9 +282,11 @@ func TestRootModelOutputCeilingMismatchStillAllowsProtectiveCancel(t *testing.T)
 	}
 }
 
-func TestRootModelOutputCeilingZeroRejectsSubstitutedCap(t *testing.T) {
-	f := newRootOutputBindingFixture(t, 0, 512, false)
-	if !errors.Is(f.firstError, harness.ErrConflict) || len(f.model.requests) != 0 {
-		t.Fatalf("unspecified frozen ceiling accepted substituted native cap: %v generations=%d", f.firstError, len(f.model.requests))
+func TestRootModelOutputCeilingRequiredWithoutSummary(t *testing.T) {
+	options := resumeTurnSessionOptions()
+	options.Config.MaxModelOutputTokens = 0
+	options.Config.WorkingStateSummary = nil
+	if _, err := harness.SealConfigSnapshot("turn", options.Config, time.Now()); !errors.Is(err, harness.ErrInvalidRequest) {
+		t.Fatalf("missing root output ceiling accepted: %v", err)
 	}
 }

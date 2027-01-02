@@ -13,6 +13,8 @@ import (
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/tools"
 )
 
+// An absent output ceiling must stay absent when verifying a stop target's
+// original seal. Native admission and decodeState require a positive ceiling.
 type runState struct {
 	ExternalToolCancellation *externalToolCancellation `json:"externalToolCancellation,omitempty"`
 
@@ -91,7 +93,7 @@ func decodeState(encoded json.RawMessage) (runState, error) {
 		return runState{}, ErrInvalidRequest
 	}
 	if ValidateWorkingStateSummaryPolicy(state.WorkingStateSummary) != nil || !validContextSummaryState(state) ||
-		state.MaxModelOutputTokens < 0 || !modelInvocationsMatchOutputCeiling(state.ModelInvocations, state.MaxModelOutputTokens) ||
+		state.MaxModelOutputTokens <= 0 || !modelInvocationsMatchOutputCeiling(state.ModelInvocations, state.MaxModelOutputTokens) ||
 		state.Budget.Limits.MaxLLMCalls <= 0 || state.Budget.Limits.MaxToolCalls <= 0 ||
 		!validAgentLimits(state.Budget.Limits) || !validAgentUsage(state.Budget.Usage) ||
 		!validCallAllowance(state.CallAllowance, state.Budget.Limits) ||

@@ -101,11 +101,12 @@ func TestDuplicatePhysicalProviderCompletionIDNeverAuthorizesNewTool(t *testing.
 				t.Fatal(err)
 			}
 			run, callErr := runner.StartRun(t.Context(), agent.StartRequest{
-				ID:        "duplicate-response-" + kind + "-" + tc.second,
-				RequestID: "duplicate-response-request-" + kind + "-" + tc.second,
-				Actor:     kernel.ActorRef{TenantID: "audit", ActorID: "reviewer"},
-				Thread:    kernel.ThreadRef{Kind: "conversation", ID: kind + "-" + tc.second},
-				Goal:      "must call lookup", Model: kind + "/audit-model",
+				MaxModelOutputTokens: 128,
+				ID:                   "duplicate-response-" + kind + "-" + tc.second,
+				RequestID:            "duplicate-response-request-" + kind + "-" + tc.second,
+				Actor:                kernel.ActorRef{TenantID: "audit", ActorID: "reviewer"},
+				Thread:               kernel.ThreadRef{Kind: "conversation", ID: kind + "-" + tc.second},
+				Goal:                 "must call lookup", Model: kind + "/audit-model",
 				ToolKeys: []string{"lookup:v1"}, RequiredToolKeys: []string{"lookup:v1"},
 				Limits: agent.Limits{MaxLLMCalls: 4, MaxToolCalls: 2},
 			})
@@ -229,11 +230,12 @@ func TestLateDuplicatePhysicalProviderCompletionIDNeverAuthorizesNewTool(t *test
 				t.Fatal(err)
 			}
 			run, callErr := runner.StartRun(t.Context(), agent.StartRequest{
-				ID:        "duplicate-response-" + kind + "-" + tc.second,
-				RequestID: "duplicate-response-request-" + kind + "-" + tc.second,
-				Actor:     kernel.ActorRef{TenantID: "audit", ActorID: "reviewer"},
-				Thread:    kernel.ThreadRef{Kind: "conversation", ID: kind + "-" + tc.second},
-				Goal:      "must call lookup", Model: kind + "/audit-model",
+				MaxModelOutputTokens: 128,
+				ID:                   "duplicate-response-" + kind + "-" + tc.second,
+				RequestID:            "duplicate-response-request-" + kind + "-" + tc.second,
+				Actor:                kernel.ActorRef{TenantID: "audit", ActorID: "reviewer"},
+				Thread:               kernel.ThreadRef{Kind: "conversation", ID: kind + "-" + tc.second},
+				Goal:                 "must call lookup", Model: kind + "/audit-model",
 				ToolKeys: []string{"lookup:v1"}, RequiredToolKeys: []string{"lookup:v1"},
 				Limits: agent.Limits{MaxLLMCalls: 4, MaxToolCalls: 2},
 			})

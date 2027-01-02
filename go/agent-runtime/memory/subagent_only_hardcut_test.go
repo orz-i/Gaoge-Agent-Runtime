@@ -27,7 +27,8 @@ func TestRemovedCompositeKindCannotRunAgentLoop(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			req := agent.StartRequest{ID: "original-agent", Goal: "prepare Agent state",
+			req := agent.StartRequest{
+				MaxModelOutputTokens: 128, ID: "original-agent", Goal: "prepare Agent state",
 				Actor:  kernel.ActorRef{TenantID: "t", ActorID: "a"},
 				Thread: kernel.ThreadRef{Kind: "conversation", ID: "thread"}}
 			prepared, err := loop.PrepareRun(t.Context(), req)

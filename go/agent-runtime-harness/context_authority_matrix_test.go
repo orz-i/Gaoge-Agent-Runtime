@@ -152,7 +152,7 @@ func TestAuditMatrixExcludedContextCannotCarryReboundCheckpoint(t *testing.T) {
 func TestAuditPropertyContextAuthorityTransitions(t *testing.T) {
 	property := func(runClass, callerContext, operation uint8) bool {
 		store, turn, checkpoint, root := contextRunMiddlewareFixture(t)
-		delegation := handoff.Delegation{ID: "state-specialist", MemberID: "specialist", ChildRunID: "state-specialist-run", Goal: "isolated", Status: handoff.StatusQueued}
+		delegation := handoff.Delegation{MaxModelOutputTokens: 128, ID: "state-specialist", MemberID: "specialist", ChildRunID: "state-specialist-run", Goal: "isolated", Status: handoff.StatusQueued}
 		input, hash, err := marshalInvocationValue(delegation)
 		if err != nil {
 			t.Error(err)
@@ -374,7 +374,7 @@ func (s matrixBudgetOwnerSwapStore) GetInvocationByExecutionRefID(ctx context.Co
 func TestAuditMatrixBudgetCannotBillAnotherSessionOnForgedInvocationTurn(t *testing.T) {
 	store, _, request := hostedBudgetFixture(t, budget.Limits{MaxLLMCalls: 3})
 	now := time.Now().UTC()
-	foreignConf, err := SealConfigSnapshot("foreign-budget-turn", ConfigSnapshot{SharedBudget: &budget.Limits{MaxLLMCalls: 3}}, now)
+	foreignConf, err := SealConfigSnapshot("foreign-budget-turn", ConfigSnapshot{AgentSpec: AgentSpec{MaxModelOutputTokens: 128}, SharedBudget: &budget.Limits{MaxLLMCalls: 3}}, now)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -202,8 +202,7 @@ type StartRequest struct {
 	Model              string
 	ModelOptions       json.RawMessage
 	OutputContract     *model.OutputContract
-	// MaxModelOutputTokens bounds each model sampling request. Zero leaves the
-	// per-request ceiling unspecified; Limits.MaxOutputTokens bounds Run usage.
+	// MaxModelOutputTokens must be positive for native sampling. Limits.MaxOutputTokens bounds Run usage.
 	MaxModelOutputTokens int64                      `json:"maxModelOutputTokens,omitempty"`
 	WorkingStateSummary  *WorkingStateSummaryPolicy `json:"workingStateSummary,omitempty"`
 	ToolKeys             []string
@@ -509,7 +508,7 @@ func (runner *Runner) startRun(ctx context.Context, request StartRequest, deferr
 func (runner *Runner) prepareStartState(ctx context.Context, request StartRequest) (json.RawMessage, error) {
 	parented := request.LogicalParentRunID != ""
 	if ValidateWorkingStateSummaryPolicy(request.WorkingStateSummary) != nil ||
-		(request.WorkingStateSummary != nil && (runner.contextSummary == nil || parented || request.MaxModelOutputTokens <= 0)) {
+		(request.WorkingStateSummary != nil && (runner.contextSummary == nil || parented)) {
 		return nil, ErrInvalidRequest
 	}
 	if request.WorkingStateSummary != nil {
@@ -517,7 +516,7 @@ func (runner *Runner) prepareStartState(ctx context.Context, request StartReques
 			return nil, err
 		}
 	}
-	if request.MaxModelOutputTokens < 0 || parented != (request.OriginFingerprint != "") ||
+	if request.MaxModelOutputTokens <= 0 || parented != (request.OriginFingerprint != "") ||
 		(parented && (request.RetryOf != "" || !validFrozenOriginFingerprint(request.OriginFingerprint))) {
 		return nil, ErrInvalidRequest
 	}

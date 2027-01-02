@@ -105,7 +105,8 @@ func TestNativeExternalSignalChild(t *testing.T) {
 	switch phase {
 	case "start":
 		snap, e := runner.StartRun(ctx, agent.StartRequest{
-			ID: "native-external", Actor: kernel.ActorRef{TenantID: "profile", ActorID: "a"},
+			MaxModelOutputTokens: 128,
+			ID:                   "native-external", Actor: kernel.ActorRef{TenantID: "profile", ActorID: "a"},
 			Thread: kernel.ThreadRef{Kind: "conversation", ID: "t"}, Goal: "pending externally",
 			ToolKeys: []string{"lookup"},
 		})

@@ -35,7 +35,7 @@ func TestRunInputAdmissionRejectsMalformedBatchBeforeStateMutation(t *testing.T)
 		if err != nil {
 			t.Fatal(err)
 		}
-		request := StartRequest{ID: "run", RequestID: "request", Actor: kernel.ActorRef{TenantID: "tenant", ActorID: "actor"}, Thread: kernel.ThreadRef{Kind: "thread", ID: "thread"}, Goal: "start", Model: "test"}
+		request := StartRequest{MaxModelOutputTokens: 128, ID: "run", RequestID: "request", Actor: kernel.ActorRef{TenantID: "tenant", ActorID: "actor"}, Thread: kernel.ThreadRef{Kind: "thread", ID: "thread"}, Goal: "start", Model: "test"}
 		result, err := runner.StartRun(t.Context(), request)
 		if !errors.Is(err, ErrInvalidRequest) {
 			t.Fatalf("case %d: %v", index, err)

@@ -540,7 +540,7 @@ func runNativeEffectCancellationRaceAndChildren(t *testing.T, factory nativeEffe
 }
 
 func nativeRequest(id string) agent.StartRequest {
-	return agent.StartRequest{ID: id, Actor: kernel.ActorRef{TenantID: "tenant", ActorID: "actor"}, Thread: kernel.ThreadRef{Kind: "test", ID: "thread"}, Goal: "native operation"}
+	return agent.StartRequest{MaxModelOutputTokens: 128, ID: id, Actor: kernel.ActorRef{TenantID: "tenant", ActorID: "actor"}, Thread: kernel.ThreadRef{Kind: "test", ID: "thread"}, Goal: "native operation"}
 }
 
 func runChildOrigin(t *testing.T, factory nativeEffectStoreFactory) {

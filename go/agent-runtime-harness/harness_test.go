@@ -301,7 +301,7 @@ func TestMemoryStoreUsesCASAndMonotonicItemSequence(t *testing.T) {
 	now := time.Date(2026, 8, 15, 2, 0, 0, 0, time.UTC)
 	session := harness.Session{ID: "hs_test", HostThread: harness.HostRef{Kind: testThreadKind, ID: testThreadID}, Actor: kernel.ActorRef{TenantID: testTenant, ActorID: testActor}, Revision: 1, CreatedAt: now, UpdatedAt: now}
 	assertCreatedSession(t, store, session)
-	config, err := harness.SealConfigSnapshot("ht_test", harness.ConfigSnapshot{Environment: harness.VersionRef{ID: testEnvironment, Revision: 1}}, now)
+	config, err := harness.SealConfigSnapshot("ht_test", harness.ConfigSnapshot{AgentSpec: harness.AgentSpec{MaxModelOutputTokens: 128}, Environment: harness.VersionRef{ID: testEnvironment, Revision: 1}}, now)
 	if err != nil {
 		t.Fatalf("seal config: %v", err)
 	}
@@ -338,7 +338,7 @@ func newHarnessRunnerWithModel(t *testing.T, agentModel model.Client) *harness.R
 	return runner
 }
 func testStartRequest() harness.StartRequest {
-	return harness.StartRequest{HostThread: harness.HostRef{Kind: testThreadKind, ID: testThreadID}, HostTurn: harness.HostRef{Kind: "conversation_turn", ID: testTurnID}, Actor: kernel.ActorRef{TenantID: testTenant, ActorID: testActor}, Thread: kernel.ThreadRef{Kind: testThreadKind, ID: testThreadID}, Goal: "answer directly", Config: harness.ConfigSnapshot{Environment: harness.VersionRef{ID: testEnvironment, Revision: 1}, AgentSpec: harness.AgentSpec{Model: "model"}}}
+	return harness.StartRequest{HostThread: harness.HostRef{Kind: testThreadKind, ID: testThreadID}, HostTurn: harness.HostRef{Kind: "conversation_turn", ID: testTurnID}, Actor: kernel.ActorRef{TenantID: testTenant, ActorID: testActor}, Thread: kernel.ThreadRef{Kind: testThreadKind, ID: testThreadID}, Goal: "answer directly", Config: harness.ConfigSnapshot{Environment: harness.VersionRef{ID: testEnvironment, Revision: 1}, AgentSpec: harness.AgentSpec{MaxModelOutputTokens: 128, Model: "model"}}}
 }
 
 type directModel struct{}

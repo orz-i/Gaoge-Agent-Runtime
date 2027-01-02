@@ -88,14 +88,14 @@ func TestDispatchModelRequestHasOnlyMonotonicPermissions(t *testing.T) {
 }
 
 func TestDispatchModelRequestCanIntroduceOnlyBoundedLimits(t *testing.T) {
-	base := model.Request{RunID: "frozen", InvocationID: "frozen-step", Model: "provider/model"}
+	base := model.Request{MaxOutputTokens: 128, RunID: "frozen", InvocationID: "frozen-step", Model: "provider/model"}
 	for _, test := range []struct {
 		name   string
 		change func(*model.Request)
 		want   bool
 	}{
 		{name: "none", want: true},
-		{name: "introduce_token_ceiling", change: func(r *model.Request) { r.MaxOutputTokens = 20 }, want: true},
+		{name: "tighten_token_ceiling", change: func(r *model.Request) { r.MaxOutputTokens = 20 }, want: true},
 		{name: "introduce_zero_hosted_ceiling", change: func(r *model.Request) { n := 0; r.HostedToolCallLimit = &n }, want: true},
 		{name: "introduce_positive_hosted_ceiling", change: func(r *model.Request) { n := 5; r.HostedToolCallLimit = &n }, want: true},
 		{name: "escalate_require_tools", change: func(r *model.Request) { r.RequireToolCall = true }},

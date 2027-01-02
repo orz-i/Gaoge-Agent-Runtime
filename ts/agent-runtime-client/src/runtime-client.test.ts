@@ -114,7 +114,7 @@ describe("RuntimeClient target API", () => {
         : json(snapshot),
     ));
     const client = new RuntimeClient({ baseURL: "https://runtime.test/api/v1", fetch: fetcher });
-    await client.agent.start({ thread: { kind: "conversation", id: "thread-1" }, input: { content: "Answer" } });
+    await client.agent.start({ thread: { kind: "conversation", id: "thread-1" }, input: { content: "Answer" }, maxModelOutputTokens: 1024 });
     await client.runs.get("run/1");
     await client.runs.events("run/1", { afterSeq: 4, limit: 25 });
     await client.runs.cancel("run/1", { expectedRevision: 2, reason: "stop" });
@@ -142,14 +142,16 @@ describe("RuntimeClient target API", () => {
     const fetcher = vi.fn<typeof fetch>().mockImplementation(() => Promise.resolve(json(snapshot)));
     const client = new RuntimeClient({ baseURL: "https://runtime.test/api/v1", fetch: fetcher });
     const payload = { thread: { kind: "conversation", id: "thread-1" }, input: { content: "Answer" } };
-    for (const ceiling of [undefined, 0, 1024]) {
+    for (const ceiling of [1, 1024, Number.MAX_SAFE_INTEGER]) {
       await client.agent.start({ ...payload, maxModelOutputTokens: ceiling });
       const body = JSON.parse(String(fetcher.mock.calls.at(-1)?.[1]?.body));
       expect(body.maxModelOutputTokens).toBe(ceiling);
       expect(body).not.toHaveProperty("maxOutputTokens");
     }
-    for (const ceiling of [-1, 1.5, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1]) {
-      expect(() => client.agent.start({ ...payload, maxModelOutputTokens: ceiling })).toThrow("maxModelOutputTokens");
+    for (const ceiling of [undefined, null, 0, -1, 1.5, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1, "1024"]) {
+      const malformed = { ...payload, maxModelOutputTokens: 1 };
+      Object.assign(malformed, { maxModelOutputTokens: ceiling });
+      expect(() => client.agent.start(malformed)).toThrow("maxModelOutputTokens");
     }
     expect(fetcher).toHaveBeenCalledTimes(3);
   });
@@ -342,7 +344,8 @@ describe("RuntimeClient target API", () => {
 type FeedKind = "run" | "harness";
 const sseFrame = (kind: FeedKind, seq: number, terminal = false) => `data: ${JSON.stringify({
   seq, ...(kind === "run" ? { runID: "run-1" } : { turnID: "ht-1" }),
-  type: terminal ? "completed" : "delta", terminal,
+  type: (kind === "run" ? "run" : "turn") + (terminal ? ".completed" : ".started"),
+  terminal, createdAt: "2026-08-17T00:00:00Z",
 })}\n\n`;
 
 function feedFor(client: RuntimeClient, kind: FeedKind, options: {

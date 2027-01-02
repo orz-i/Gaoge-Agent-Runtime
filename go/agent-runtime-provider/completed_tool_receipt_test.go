@@ -222,7 +222,8 @@ func assertCompletedRejectedToolReceipt(t *testing.T, rejectedOutput []any) {
 		t.Fatal(err)
 	}
 	run, callErr := runner.StartRun(t.Context(), agent.StartRequest{
-		ID: "completed-malformed-tool", RequestID: "completed-malformed-tool-request",
+		MaxModelOutputTokens: 128,
+		ID:                   "completed-malformed-tool", RequestID: "completed-malformed-tool-request",
 		Actor:  kernel.ActorRef{TenantID: "audit", ActorID: "reviewer"},
 		Thread: kernel.ThreadRef{Kind: "conversation", ID: "malformed-tool"},
 		Goal:   "must call lookup", Model: "openai/gpt-audit",

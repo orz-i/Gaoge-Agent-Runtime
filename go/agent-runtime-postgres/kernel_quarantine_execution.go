@@ -3,25 +3,17 @@ package postgres
 import (
 	"context"
 	"math"
-	"strings"
 
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-postgres/models"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
+	"github.com/orz-i/Gaoge-Agent-Runtime/go/internal/kernelstore"
 	"gorm.io/gorm"
 )
-
-func validPGQuarantine(value kernel.ExecutionQuarantine) bool {
-	return value.RunID != "" && strings.TrimSpace(value.RunID) == value.RunID &&
-		value.Revision > 0 && value.Revision <= math.MaxInt64 &&
-		value.Generation <= math.MaxInt64 &&
-		value.Reason != "" && len(value.Reason) <= 64 &&
-		strings.TrimSpace(value.Reason) == value.Reason
-}
 
 // QuarantineExecution serializes with the Run's authoritative PG row lock,
 // revoking even an active execution lease before the transport can DLQ work.
 func (store *KernelStore) QuarantineExecution(ctx context.Context, value kernel.ExecutionQuarantine) error {
-	if store == nil || store.db == nil || ctx == nil || !validPGQuarantine(value) {
+	if store == nil || store.db == nil || ctx == nil || !kernelstore.ValidQuarantine(value) {
 		return kernel.ErrInvalidInput
 	}
 	return store.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
@@ -70,7 +62,7 @@ func (store *KernelStore) QuarantineExecution(ctx context.Context, value kernel.
 // RepairExecutionQuarantine clears only the exact blocked work. Host actor
 // authorization and provider outcome verification precede this trusted port.
 func (store *KernelStore) RepairExecutionQuarantine(ctx context.Context, value kernel.ExecutionQuarantine) error {
-	if store == nil || store.db == nil || ctx == nil || !validPGQuarantine(value) {
+	if store == nil || store.db == nil || ctx == nil || !kernelstore.ValidQuarantine(value) {
 		return kernel.ErrInvalidInput
 	}
 	return store.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {

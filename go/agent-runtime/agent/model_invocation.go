@@ -644,10 +644,8 @@ func dispatchToolChoiceWithinIntent(frozen, candidate model.Request) bool {
 		(candidate.HostedToolCallLimit != nil && *candidate.HostedToolCallLimit == 0))
 }
 
-// A zero output ceiling means unspecified (not zero new tokens). A positive
-// bound may be added to an unbounded intent, but never removed or increased.
 func dispatchOutputCeilingWithinIntent(frozen, candidate int64) bool {
-	return frozen >= 0 && candidate >= 0 && (frozen == 0 || (candidate > 0 && candidate <= frozen))
+	return candidate > 0 && candidate <= frozen
 }
 
 // Active intents retain the Run's exact sampling ceiling across restart.

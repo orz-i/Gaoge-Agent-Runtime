@@ -100,5 +100,5 @@ func (runner *Runner) requireLiveInvocationParents(ctx context.Context, invocati
 	if err != nil || state.Run.ID != root.ExecutionRefID || terminalRuntimeStatus(state.Run.Status) {
 		return errors.Join(ErrConflict, err)
 	}
-	return validateRootRuntimeOwnership(root, state)
+	return runner.verifyRootForExecution(ctx, root, state)
 }

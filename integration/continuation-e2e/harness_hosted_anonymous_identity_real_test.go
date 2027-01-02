@@ -61,6 +61,7 @@ func TestRealPostgresAnonymousHostedTerminalStaysHeldAfterRestart(t *testing.T) 
 		t.Fatal(err)
 	}
 	config, err := harness.SealConfigSnapshot(turnID, harness.ConfigSnapshot{
+		AgentSpec:    harness.AgentSpec{MaxModelOutputTokens: 128},
 		SharedBudget: &budget.Limits{MaxHostedToolCalls: 2, MaxToolCalls: 2, MaxLLMCalls: 3},
 	}, now)
 	if err != nil {

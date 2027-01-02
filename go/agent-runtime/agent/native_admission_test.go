@@ -54,7 +54,7 @@ func TestNativeRunAdmissionDenialAtStartPrepareAndApproval(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			req := StartRequest{ID: "native-admission-root", Actor: kernel.ActorRef{TenantID: "tenant", ActorID: "actor"}, Thread: kernel.ThreadRef{Kind: "test", ID: "thread"}, Goal: "read", ToolKeys: []string{"read"}}
+			req := StartRequest{MaxModelOutputTokens: 128, ID: "native-admission-root", Actor: kernel.ActorRef{TenantID: "tenant", ActorID: "actor"}, Thread: kernel.ThreadRef{Kind: "test", ID: "thread"}, Goal: "read", ToolKeys: []string{"read"}}
 			c := budget.Coordinator{Store: ledger}
 			limits := budget.Limits{MaxToolCalls: 2}
 			var before kernel.Snapshot

@@ -88,7 +88,7 @@ var (
 )
 
 var (
-	_                                                                                                     = agent.StartRequest{WorkingStateSummary: &agent.WorkingStateSummaryPolicy{MaxInputTokens: 8192, MaxSerializedBytes: 64 << 10}}
+	_                                                                                                     = agent.StartRequest{MaxModelOutputTokens: 1024, WorkingStateSummary: &agent.WorkingStateSummaryPolicy{MaxInputTokens: 8192, MaxSerializedBytes: 64 << 10}}
 	_ func(*agent.WorkingStateSummaryPolicy) error                                                        = agent.ValidateWorkingStateSummaryPolicy
 	_ func(*agent.WorkingStateSummaryPolicy) *agent.WorkingStateSummaryPolicy                             = agent.CloneWorkingStateSummaryPolicy
 	_ func(*agent.BoundedContextAdapter, agent.ContextSummaryPorts) (*agent.ContextSummaryAdapter, error) = agent.NewContextSummaryAdapter
@@ -102,7 +102,7 @@ var (
 	_ func(context.Context, *kernel.Runtime, agent.ModelInvocation) (model.Response, error) = agent.ReadModelResponse
 	_ func([]byte) string                                                                   = agent.FrozenOriginFingerprint
 	_ func(kernel.Snapshot, []byte) bool                                                    = agent.MatchesFrozenOrigin
-	_                                                                                       = agent.StartRequest{RetryOf: "terminal-origin"}
+	_                                                                                       = agent.StartRequest{RetryOf: "terminal-origin", MaxModelOutputTokens: 1024}
 )
 
 // SubAgent uses the same original Agent loop, not a composite executor.

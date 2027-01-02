@@ -7,6 +7,7 @@ import (
 	"time"
 
 	harness "github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime-harness"
+	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/agent"
 	"github.com/orz-i/Gaoge-Agent-Runtime/go/agent-runtime/kernel"
 )
 
@@ -14,7 +15,7 @@ import (
 // optional manual policy may turn an unapproved MemberID into a physical Run.
 func TestManualDelegationUsesExactHostNamedAgentPolicy(t *testing.T) {
 	model := &manualTerminalReplayModel{parentStarted: make(chan struct{}, 1), parentRelease: make(chan struct{})}
-	runner, _ := newDelegationHarnessWithModel(t, model, 4, hostSelectedAgentPolicy{MemberID: "approved", MemberRevision: "v7"})
+	runner, _ := newDelegationHarnessWithModel(t, model, 4, hostSelectedAgentPolicy{Agent: agent.StartRequest{MaxModelOutputTokens: 128}, MemberID: "approved", MemberRevision: "v7"})
 	hostThread := harness.HostRef{Kind: testThreadKind, ID: "host-auth-thread"}
 	hostTurn := harness.HostRef{Kind: testContextHostKind, ID: "host-auth-turn"}
 	rootDone := make(chan error, 1)
@@ -24,7 +25,7 @@ func TestManualDelegationUsesExactHostNamedAgentPolicy(t *testing.T) {
 			Actor:  kernel.ActorRef{TenantID: testTenant, ActorID: testActor},
 			Thread: kernel.ThreadRef{Kind: testThreadKind, ID: hostThread.ID},
 			Goal:   "keep parent active for Host manual delegation",
-			Config: harness.ConfigSnapshot{ToolPolicies: []harness.ToolPolicySnapshot{harness.DelegationToolPolicySnapshot()}, AgentSpec: harness.AgentSpec{Model: delegationTestModelName, ToolKeys: []string{harness.DelegationToolKey}}},
+			Config: harness.ConfigSnapshot{ToolPolicies: []harness.ToolPolicySnapshot{harness.DelegationToolPolicySnapshot()}, AgentSpec: harness.AgentSpec{MaxModelOutputTokens: 128, Model: delegationTestModelName, ToolKeys: []string{harness.DelegationToolKey}}},
 		})
 		rootDone <- err
 	}()

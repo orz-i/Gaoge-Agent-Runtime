@@ -19,7 +19,7 @@ func pgAppendHistory(tx *gorm.DB, id string, deltas []statehistory.Append) error
 	if len(rows) == 0 {
 		return nil
 	}
-	return translateKernelApplyError(tx.CreateInBatches(&rows, 100).Error)
+	return translateKernelError(tx.CreateInBatches(&rows, 100).Error)
 }
 func pgReadHistory(db *gorm.DB, id string, stream int, gen uint64, count int) ([]json.RawMessage, error) {
 	var rows []models.KernelStateHistoryRecord

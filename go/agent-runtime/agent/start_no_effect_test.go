@@ -19,7 +19,7 @@ type pr72ForgedStartNoEffectPreparer struct {
 
 func (m *pr72ForgedStartNoEffectPreparer) Prepare(ctx context.Context, _ model.Request) (model.Request, error) {
 	m.calls.Add(1)
-	_, err := (*m.runner).StartRun(ctx, agent.StartRequest{ID: "nested-invalid-run", Goal: "nested", RequiredToolKeys: []string{"missing"}})
+	_, err := (*m.runner).StartRun(ctx, agent.StartRequest{MaxModelOutputTokens: 128, ID: "nested-invalid-run", Goal: "nested", RequiredToolKeys: []string{"missing"}})
 	return model.Request{}, err
 }
 
@@ -35,7 +35,8 @@ func TestPR72NativeStartPreCreateFailureIsDirectAndHasNoRun(t *testing.T) {
 		t.Fatal(err)
 	}
 	request := agent.StartRequest{
-		ID: "pr72-invalid-start", Goal: "invalid mandatory tool",
+		MaxModelOutputTokens: 128,
+		ID:                   "pr72-invalid-start", Goal: "invalid mandatory tool",
 		Actor:            kernel.ActorRef{TenantID: "t", ActorID: "actor"},
 		Thread:           kernel.ThreadRef{Kind: "conversation", ID: "thread"},
 		RequiredToolKeys: []string{"tool.not.authorized"},
@@ -70,7 +71,8 @@ func TestPR72NativeStartPreparerCannotForwardNestedNoEffectAuthority(t *testing.
 		t.Fatal(err)
 	}
 	_, err = runner.StartRun(t.Context(), agent.StartRequest{
-		ID: "pr72-preparer-outer", Goal: "outer", Actor: kernel.ActorRef{TenantID: "t", ActorID: "actor"},
+		MaxModelOutputTokens: 128,
+		ID:                   "pr72-preparer-outer", Goal: "outer", Actor: kernel.ActorRef{TenantID: "t", ActorID: "actor"},
 		Thread: kernel.ThreadRef{Kind: "conversation", ID: "thread"},
 	})
 	if !errors.Is(err, agent.ErrInvalidRequest) || agent.IsNativeStartNoEffect(err) || preparer.calls.Load() != 1 {
@@ -90,7 +92,8 @@ func TestPR72NativeStartCommittedCreateLostReplyIsNotNoEffect(t *testing.T) {
 		t.Fatal(err)
 	}
 	request := agent.StartRequest{
-		ID: "pr72-commit-ack-lost", Goal: "must not fake no effects",
+		MaxModelOutputTokens: 128,
+		ID:                   "pr72-commit-ack-lost", Goal: "must not fake no effects",
 		Actor:  kernel.ActorRef{TenantID: "t", ActorID: "actor"},
 		Thread: kernel.ThreadRef{Kind: "conversation", ID: "thread"},
 	}
@@ -119,7 +122,8 @@ func TestPR72NativeStartInvalidInputNeverEntersPreparer(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err = runner.StartRun(t.Context(), agent.StartRequest{
-		ID: "pr72-invalid-before-any-preparer", Goal: "missing required local tool",
+		MaxModelOutputTokens: 128,
+		ID:                   "pr72-invalid-before-any-preparer", Goal: "missing required local tool",
 		Actor:            kernel.ActorRef{TenantID: "t", ActorID: "actor"},
 		Thread:           kernel.ThreadRef{Kind: "conversation", ID: "thread"},
 		RequiredToolKeys: []string{"tool.not.authorized"},

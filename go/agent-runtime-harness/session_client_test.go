@@ -42,7 +42,7 @@ func TestSessionFacadeRestartsAcrossTurnsWithFrozenContextProjection(t *testing.
 		HostThread: harness.HostRef{Kind: "conversation", ID: "session-conversation"},
 		Actor:      kernel.ActorRef{TenantID: "tenant", ActorID: "operator"},
 		Thread:     kernel.ThreadRef{Kind: "conversation", ID: "session-conversation"},
-		Config:     harness.ConfigSnapshot{AgentSpec: harness.AgentSpec{Model: "fixture", Instructions: "answer accurately"}},
+		Config:     harness.ConfigSnapshot{AgentSpec: harness.AgentSpec{MaxModelOutputTokens: 128, Model: "fixture", Instructions: "answer accurately"}},
 		Transcript: transcript,
 	}
 	makeSession := func(provider *multiContextCaptureModel) (*harness.SessionClient, *kernel.Runtime) {
@@ -133,6 +133,7 @@ func TestSessionFacadeRejectsUntrustedOrStaleContext(t *testing.T) {
 	}
 	options := harness.SessionOptions{
 		HostThread: harness.HostRef{Kind: "conversation", ID: "secure"},
+		Config:     harness.ConfigSnapshot{AgentSpec: harness.AgentSpec{MaxModelOutputTokens: 128}},
 		Actor:      kernel.ActorRef{TenantID: "t1", ActorID: "a"}, Thread: kernel.ThreadRef{Kind: "conversation", ID: "secure"},
 		Transcript: harness.TranscriptSourceFunc(func(_ context.Context, _, _ harness.HostRef, _ string) (*harness.ContextSeed, error) {
 			return contextSeed("", contextEntry("m1", "turn", model.RoleAssistant, "wrong role", false)), nil

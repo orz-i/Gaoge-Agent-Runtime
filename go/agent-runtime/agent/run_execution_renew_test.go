@@ -79,7 +79,8 @@ func TestNativeRunExecutionRenewsOneSegmentAcrossManySteps(t *testing.T) {
 		t.Fatal(err)
 	}
 	final, err := runner.StartRun(t.Context(), agent.StartRequest{
-		ID: "many-steps", Actor: kernel.ActorRef{TenantID: "p", ActorID: "a"},
+		MaxModelOutputTokens: 128,
+		ID:                   "many-steps", Actor: kernel.ActorRef{TenantID: "p", ActorID: "a"},
 		Thread: kernel.ThreadRef{Kind: "conversation", ID: "t"}, Goal: "multiple models and tools",
 		ToolKeys: []string{"increment"},
 	})

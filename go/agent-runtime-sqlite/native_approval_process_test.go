@@ -79,7 +79,8 @@ func TestNativeLeaseApprovalChild(t *testing.T) {
 	switch phase {
 	case "start":
 		pending, err := runner.StartRun(ctx, agent.StartRequest{
-			ID: "native-leased-agent", Actor: kernel.ActorRef{TenantID: "local", ActorID: "profile"},
+			MaxModelOutputTokens: 128,
+			ID:                   "native-leased-agent", Actor: kernel.ActorRef{TenantID: "local", ActorID: "profile"},
 			Thread: kernel.ThreadRef{Kind: "conversation", ID: "t"}, Goal: "two independent tool approvals",
 			Model: "fixture", ToolKeys: []string{"publish"},
 		})

@@ -50,7 +50,7 @@ func TestDelegationForwardsAnswerWithoutEmbeddingNativeSearchPages(t *testing.T)
 	}
 	options.HostedTools = childSearchCatalog{}
 	options.NamedAgents = []harness.NamedAgent{{MemberID: "searcher", MemberRevision: "v1",
-		AgentSpec: harness.AgentSpec{Model: "search", HostedToolGrants: []agent.HostedToolGrant{{Key: "native.search", DefinitionVersion: "v1"}}}}}
+		AgentSpec: harness.AgentSpec{MaxModelOutputTokens: 128, Model: "search", HostedToolGrants: []agent.HostedToolGrant{{Key: "native.search", DefinitionVersion: "v1"}}}}}
 	session, err := harness.OpenAgentSession(options)
 	if err != nil {
 		t.Fatal(err)

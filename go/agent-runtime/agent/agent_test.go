@@ -179,7 +179,8 @@ func mustRunner(
 
 func startRequest(id, requestID, goal string, toolKeys ...string) agent.StartRequest {
 	return agent.StartRequest{
-		ID: id, Actor: kernel.ActorRef{TenantID: defaultTenantID, ActorID: "1"},
+		MaxModelOutputTokens: 128,
+		ID:                   id, Actor: kernel.ActorRef{TenantID: defaultTenantID, ActorID: "1"},
 		Thread:    kernel.ThreadRef{Kind: conversationThreadKind, ID: "conversation_1"},
 		RequestID: requestID, Goal: goal, ToolKeys: toolKeys,
 	}

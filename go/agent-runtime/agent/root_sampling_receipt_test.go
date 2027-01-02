@@ -187,7 +187,7 @@ func TestRootFrozenSamplingRecoveryUsesOriginalPhysicalReceipt(t *testing.T) {
 }
 
 func TestSamplingToolSubsetRetainsOriginalCatalogFingerprints(t *testing.T) {
-	original := model.Request{RunID: "run", InvocationID: "call", Tools: []tools.Definition{{Key: "a", Name: "a"}, {Key: "b", Name: "b"}, {Key: "c", Name: "c"}}}
+	original := model.Request{MaxOutputTokens: 128, RunID: "run", InvocationID: "call", Tools: []tools.Definition{{Key: "a", Name: "a"}, {Key: "b", Name: "b"}, {Key: "c", Name: "c"}}}
 	for _, keys := range [][]string{{"b"}, {"c", "a"}} {
 		physical := model.CloneRequest(original)
 		physical.Tools = samplingTools(physical.Tools, keys, false, localSamplingKey)
