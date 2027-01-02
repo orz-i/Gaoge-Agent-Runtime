@@ -8,7 +8,7 @@ import (
 
 func TestOpenAIResponsesStatelessReplayPreservesOutputItems(t *testing.T) {
 	body := []byte(`{
-      "id":"resp_replay",
+      "id":"resp_replay","object":"response","status":"completed",
       "output":[
         {"id":"rs_1","type":"reasoning","status":"completed","encrypted_content":"cipher_1","summary":[{"type":"summary_text","text":"plan"}]},
         {"id":"msg_1","type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":"answer"}]},

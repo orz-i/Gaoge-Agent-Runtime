@@ -14,7 +14,7 @@ test("an independently edited transport corpus fails the production checker", (t
     mkdirSync(join(dir, dirname(file)), {recursive: true});
     copyFileSync(new URL("../" + file, import.meta.url), join(dir, file));
   }
-  const run = () => spawnSync(process.execPath, [join(dir, script)], {encoding: "utf8"});
+  const run = (...args) => spawnSync(process.execPath, [join(dir, script), ...args], {encoding: "utf8"});
   assert.equal(run().status, 0);
   const corpus = JSON.parse(readFileSync(join(dir, copy), "utf8"));
   assert.equal(corpus[0].stopReason, "end_turn");
@@ -23,4 +23,14 @@ test("an independently edited transport corpus fails the production checker", (t
   const bad = run();
   assert.equal(bad.status, 1);
   assert.match(bad.stderr, /Responses conformance fixtures diverged/);
+  assert.equal(run("--sync").status, 0);
+  assert.equal(run().status, 0);
+
+  const original = join(dir, "go/agent-runtime-provider/openai/testdata/responses-corpus.json");
+  const cases = JSON.parse(readFileSync(original, "utf8"));
+  for (const broken of [cases.filter(t => !t.frames), cases.filter(t => !t.raw), cases.concat(cases[0])]) {
+    writeFileSync(original, JSON.stringify(broken));
+    assert.equal(run("--sync").status, 1);
+    assert.deepEqual(JSON.parse(readFileSync(join(dir, copy), "utf8")), cases);
+  }
 });

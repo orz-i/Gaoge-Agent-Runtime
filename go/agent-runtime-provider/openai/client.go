@@ -79,9 +79,10 @@ func (c *Client) BindingFingerprintForRequest(request model.Request) string {
 }
 
 type outputItem struct {
-	Type    string  `json:"type"`
-	Role    string  `json:"role"`
-	Phase   *string `json:"phase"`
+	ID      json.RawMessage `json:"id"`
+	Type    string          `json:"type"`
+	Role    string          `json:"role"`
+	Phase   *string         `json:"phase"`
 	Content []struct {
 		Type    string `json:"type"`
 		Text    string `json:"text"`
@@ -93,6 +94,7 @@ type outputItem struct {
 	EncryptedContent string `json:"encrypted_content"`
 }
 type responseBody struct {
+	ToolCalls         json.RawMessage   `json:"tool_calls"`
 	ID                string            `json:"id"`
 	Object            string            `json:"object"`
 	Status            string            `json:"status"`
@@ -301,7 +303,7 @@ func (c *Client) prepare(request model.Request, streaming bool) (prepared, error
 func decodeResponse(body responseBody, names map[string]string, required bool) (model.Response, error) {
 	// An outer object from a different API cannot authorize any local
 	// function_call, even if it copied the Responses output/usage shape.
-	if body.Object != "response" {
+	if body.Object != "response" || len(body.ToolCalls) != 0 {
 		return model.Response{}, ErrUnsupported
 	}
 	if body.Status == "incomplete" {
@@ -463,15 +465,26 @@ func (c *Client) GenerateStream(ctx context.Context, request model.Request, emit
 		return model.Response{}, err
 	}
 	defer func() { _ = resp.Body.Close() }()
+	return readResponsesStream(resp, prepared.names, request, emit)
+}
+
+func readResponsesStream(resp *http.Response, names map[string]string, request model.Request, emit func(model.StreamEvent) error) (model.Response, error) {
 	var final *responseBody
 	var observedResponseID string
-	var createdSeen bool
+	var doneSeen bool
 	var addedItems addedOutputItems
 	var completedItems completedOutputItems
 	var completedArguments completedToolArguments
 	var completedContent completedMessageContent
-	err = providerhttp.Stream(resp, func(event string, data []byte) error {
-		if string(data) == "[DONE]" && final != nil {
+	err := providerhttp.Stream(resp, func(event string, data []byte) error {
+		if string(data) == "[DONE]" {
+			if final == nil {
+				return errors.Join(providerhttp.ErrProtocol, ErrIncomplete)
+			}
+			if doneSeen {
+				return providerhttp.ErrProtocol
+			}
+			doneSeen = true
 			return nil
 		}
 		if final != nil {
@@ -483,35 +496,51 @@ func (c *Client) GenerateStream(ctx context.Context, request model.Request, emit
 			return err
 		}
 		var frame struct {
-			Type         string          `json:"type"`
-			Code         string          `json:"code"`
-			Delta        string          `json:"delta"`
-			ItemID       string          `json:"item_id"`
-			Arguments    *string         `json:"arguments"`
-			ContentIndex *int            `json:"content_index"`
-			Refusal      *string         `json:"refusal"`
-			Text         *string         `json:"text"`
-			Part         json.RawMessage `json:"part"`
-			OutputIndex  *int            `json:"output_index"`
-			Item         json.RawMessage `json:"item"`
-			Response     json.RawMessage `json:"response"`
+			Type              string          `json:"type"`
+			Code              string          `json:"code"`
+			Delta             *string         `json:"delta"`
+			ToolCalls         json.RawMessage `json:"tool_calls"`
+			Error             any             `json:"error"`
+			IncompleteDetails any             `json:"incomplete_details"`
+			ResponseID        json.RawMessage `json:"response_id"`
+			ItemID            string          `json:"item_id"`
+			Arguments         *string         `json:"arguments"`
+			ContentIndex      *int            `json:"content_index"`
+			Refusal           *string         `json:"refusal"`
+			Text              *string         `json:"text"`
+			Part              json.RawMessage `json:"part"`
+			OutputIndex       *int            `json:"output_index"`
+			Item              json.RawMessage `json:"item"`
+			Response          json.RawMessage `json:"response"`
 		}
 		if err := json.Unmarshal(data, &frame); err != nil {
 			return providerhttp.ErrProtocol
 		}
-		if event != "" && event != frame.Type {
+		if frame.Type == "" || strings.TrimSpace(frame.Type) != frame.Type || len(frame.ToolCalls) != 0 || event != "" && event != frame.Type {
+			return providerhttp.ErrProtocol
+		}
+		hadOwner := observedResponseID != ""
+		if len(frame.ResponseID) != 0 {
+			var id string
+			if json.Unmarshal(frame.ResponseID, &id) != nil || id == "" || strings.TrimSpace(id) != id || observedResponseID != "" && observedResponseID != id {
+				return providerhttp.ErrProtocol
+			}
+			observedResponseID = id
+		}
+		if (frame.Type == "response.created" || frame.Type == "response.in_progress" || frame.Type == "response.completed") && (frame.Error != nil || frame.IncompleteDetails != nil) {
 			return providerhttp.ErrProtocol
 		}
 		switch frame.Type {
 		case "response.created", "response.in_progress":
 			var identity struct {
+				ToolCalls         json.RawMessage `json:"tool_calls"`
 				ID                string          `json:"id"`
 				Object            string          `json:"object"`
 				Status            json.RawMessage `json:"status"`
 				Error             json.RawMessage `json:"error"`
 				IncompleteDetails json.RawMessage `json:"incomplete_details"`
 			}
-			if json.Unmarshal(frame.Response, &identity) != nil || identity.Object != "response" || identity.ID == "" || strings.TrimSpace(identity.ID) != identity.ID || (observedResponseID != "" && observedResponseID != identity.ID) {
+			if json.Unmarshal(frame.Response, &identity) != nil || len(identity.ToolCalls) != 0 || identity.Object != "response" || identity.ID == "" || strings.TrimSpace(identity.ID) != identity.ID || (observedResponseID != "" && observedResponseID != identity.ID) {
 				return providerhttp.ErrProtocol
 			}
 			// Intermediate physical response observations may not already
@@ -533,20 +562,25 @@ func (c *Client) GenerateStream(ctx context.Context, request model.Request, emit
 				return providerhttp.ErrProtocol
 			}
 			if frame.Type == "response.created" {
-				if createdSeen || observedResponseID != "" {
+				if hadOwner {
 					return providerhttp.ErrProtocol
 				}
-				createdSeen = true
 			}
 			observedResponseID = identity.ID
 		case "response.output_text.delta", "response.refusal.delta":
+			if frame.Delta == nil {
+				return providerhttp.ErrProtocol
+			}
 			if emit != nil {
-				return emit(model.StreamEvent{Delta: frame.Delta})
+				return emit(model.StreamEvent{Delta: *frame.Delta})
 			}
 		case "response.reasoning_summary_text.delta":
+			if frame.Delta == nil {
+				return providerhttp.ErrProtocol
+			}
 			if emit != nil {
 				return emit(model.StreamEvent{Reasoning: &model.ReasoningDelta{
-					EventType: frame.Type, ItemID: frame.ItemID, Kind: "summary", Text: frame.Delta,
+					EventType: frame.Type, ItemID: frame.ItemID, Kind: "summary", Text: *frame.Delta,
 				}})
 			}
 		case "response.output_text.done":
@@ -561,10 +595,23 @@ func (c *Client) GenerateStream(ctx context.Context, request model.Request, emit
 			if err := completedContent.observePart(frame.OutputIndex, frame.ContentIndex, frame.ItemID, frame.Part); err != nil {
 				return err
 			}
-		case "response.function_call_arguments.done":
-			if err := completedArguments.observe(frame.OutputIndex, frame.ItemID, frame.Arguments); err != nil {
+		case "response.function_call_arguments.delta", "response.function_call_arguments.done":
+			if frame.OutputIndex == nil {
+				return providerhttp.ErrProtocol
+			}
+			if _, finished := completedItems.byIndex[*frame.OutputIndex]; finished {
+				return providerhttp.ErrProtocol
+			}
+			done := frame.Type == "response.function_call_arguments.done"
+			value := frame.Delta
+			if done {
+				value = frame.Arguments
+			}
+			if err := completedArguments.observe(frame.OutputIndex, frame.ItemID, value, done); err != nil {
 				return err
 			}
+		case "response.output_item.in_progress", "response.custom_tool_call_input.delta", "response.custom_tool_call_input.done":
+			return providerhttp.ErrProtocol
 		case "response.output_item.added":
 			if err := addedItems.observe(frame.OutputIndex, frame.Item); err != nil {
 				return err
@@ -617,9 +664,9 @@ func (c *Client) GenerateStream(ctx context.Context, request model.Request, emit
 		return model.Response{}, err
 	}
 	if final == nil {
-		return model.Response{}, providerhttp.ErrProtocol
+		return model.Response{}, errors.Join(providerhttp.ErrProtocol, ErrIncomplete)
 	}
-	result, err := decodeResponse(*final, prepared.names, request.RequireToolCall)
+	result, err := decodeResponse(*final, names, request.RequireToolCall)
 	if err != nil {
 		// An unfinished Tool item can carry a completed rejection receipt,
 		// but never executable Calls or a successful terminal SSE event.

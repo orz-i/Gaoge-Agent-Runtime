@@ -116,7 +116,7 @@ func TestMiniMaxHostedSearchSSEEmitsTraceAndRetainsReplay(t *testing.T) {
 func TestMiniMaxHostedSearchDisableToolsOmitsDeclarations(t *testing.T) {
 	for _, protocol := range []string{AdapterOpenAIResponses, AdapterMiniMaxAnthropic} {
 		t.Run(protocol, func(t *testing.T) {
-			path, response := testResponsesEndpointPath, `{"id":"no-search","status":"completed","output_text":"answer","output":[]}`
+			path, response := testResponsesEndpointPath, `{"id":"no-search","object":"response","status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"answer"}]}]}`
 			if protocol == AdapterMiniMaxAnthropic {
 				path, response = miniMaxFixtureMessagesPath, `{"id":"no-search","content":[{"type":"text","text":"answer"}],"stop_reason":"end_turn"}`
 			}

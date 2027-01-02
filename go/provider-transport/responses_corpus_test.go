@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -19,6 +20,8 @@ func TestSharedResponsesCorpus(t *testing.T) {
 	}
 	var cases []struct {
 		Name, Text, ErrorCategory, StopReason string
+		Raw                                   string
+		Frames                                []string
 		Tools                                 []corpusTool
 		Calls                                 int
 		Reject, Refused                       bool
@@ -33,15 +36,34 @@ func TestSharedResponsesCorpus(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.Name, func(t *testing.T) {
-			envelope := map[string]any{"id": "resp-corpus", "object": "response", "status": "completed", "output": tc.Output}
-			for k, v := range tc.Envelope {
-				envelope[k] = v
+			wire := tc.Raw
+			if tc.Frames != nil {
+				wire = "data: " + strings.Join(tc.Frames, "\n\ndata: ") + "\n\n"
+			} else if wire == "" {
+				envelope := map[string]any{"id": "resp-corpus", "object": "response", "status": "completed", "output": tc.Output}
+				for k, v := range tc.Envelope {
+					envelope[k] = v
+				}
+				data, err := json.Marshal(envelope)
+				if err != nil {
+					t.Fatal(err)
+				}
+				wire = string(data)
 			}
-			data, err := json.Marshal(envelope)
-			if err != nil {
-				t.Fatal(err)
+			var err error
+			var out *GenerateOutput
+			if tc.Frames != nil {
+				out = &GenerateOutput{}
+				err = consumeOpenAIGenerateStream(EndpointResponses, AdapterOpenAIResponses, strings.NewReader(wire), out, nil, false)
+				if err != nil {
+					if len(out.ToolCalls) != 0 || out.ReplayStateJSON != "" {
+						t.Fatal("unconfirmed stream authorized a call or replay")
+					}
+					out = nil
+				}
+			} else {
+				out, err = parseOpenAIGenerateOutput(EndpointResponses, AdapterOpenAIResponses, []byte(wire), false)
 			}
-			out, err := parseOpenAIGenerateOutput(EndpointResponses, AdapterOpenAIResponses, data, false)
 			var text string
 			var refused bool
 			var calls []corpusTool
@@ -54,11 +76,14 @@ func TestSharedResponsesCorpus(t *testing.T) {
 			if err == nil && out == nil {
 				t.Fatal("missing response")
 			}
+			if err == nil && out.ResponseID != "resp-corpus" {
+				t.Fatalf("response identity changed: %q", out.ResponseID)
+			}
 			category, stop := "none", "end_turn"
 			switch {
 			case errors.Is(err, errIncompleteResponsesOutput):
 				category, stop = "incomplete_output", "not_deliverable"
-			case errors.Is(err, errInvalidResponsesPhase), errors.Is(err, errInvalidResponsesEnvelope):
+			case errors.Is(err, errInvalidStreamIndex), errors.Is(err, errInvalidResponsesPhase), errors.Is(err, errInvalidResponsesEnvelope):
 				category, stop = "invalid_output", "not_deliverable"
 			case err != nil:
 				t.Fatalf("unexpected error class: %v", err)

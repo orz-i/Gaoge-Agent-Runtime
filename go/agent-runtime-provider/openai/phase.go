@@ -27,6 +27,7 @@ type outputProjection struct {
 
 func projectOutput(outputs []json.RawMessage) (outputProjection, error) {
 	var result outputProjection
+	itemIDs, callIDs := map[string]bool{}, map[string]bool{}
 	var legacy, commentary strings.Builder
 	var final string
 	var sawLegacy, sawFinal, missingEncrypted bool
@@ -34,6 +35,13 @@ func projectOutput(outputs []json.RawMessage) (outputProjection, error) {
 		var item outputItem
 		if err := json.Unmarshal(raw, &item); err != nil {
 			return outputProjection{}, ErrUnsupported
+		}
+		if len(item.ID) != 0 {
+			var id string
+			if json.Unmarshal(item.ID, &id) != nil || id == "" || strings.TrimSpace(id) != id || itemIDs[id] {
+				return outputProjection{}, ErrUnsupported
+			}
+			itemIDs[id] = true
 		}
 		switch item.Type {
 		case "message":
@@ -119,9 +127,10 @@ func projectOutput(outputs []json.RawMessage) (outputProjection, error) {
 			// Preserve exact physical Call ID identity even when projecting
 			// replay evidence without the earlier response-item fence.
 			if item.CallID == "" || strings.TrimSpace(item.CallID) != item.CallID ||
-				item.Name == "" || providerhttp.ValidateUniqueJSONObject([]byte(item.Arguments)) != nil {
+				callIDs[item.CallID] || item.Name == "" || strings.TrimSpace(item.Name) != item.Name || providerhttp.ValidateUniqueJSONObject([]byte(item.Arguments)) != nil {
 				return outputProjection{}, ErrUnsupported
 			}
+			callIDs[item.CallID] = true
 			result.calls = append(result.calls, item)
 		case "reasoning":
 			// Final response completion cannot certify an explicitly unfinished

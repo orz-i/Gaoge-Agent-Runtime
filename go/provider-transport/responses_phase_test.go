@@ -15,7 +15,7 @@ func TestResponsesPhaseProjection(t *testing.T) {
 	final := phaseFixture("final_answer", `{"ok":true}`)
 	for _, adapter := range []string{AdapterOpenAIResponses, AdapterOpenRouterResponses} {
 		t.Run(adapter, func(t *testing.T) {
-			result, err := buildGenerateOutputFromParsedForAdapter(EndpointResponses, adapter, map[string]any{"output": []any{commentary, final}, "output_text": "Working{\"ok\":true}"}, false)
+			result, err := buildGenerateOutputFromParsedForAdapter(EndpointResponses, adapter, map[string]any{"id": "r", "object": "response", "status": "completed", "output": []any{commentary, final}, "output_text": "Working{\"ok\":true}"}, false)
 			require.NoError(t, err)
 			require.Equal(t, `{"ok":true}`, result.Text)
 			require.False(t, result.Refused)
@@ -27,7 +27,7 @@ func TestResponsesPhaseProjection(t *testing.T) {
 	}
 	refusal := phaseFixture("commentary", "")
 	refusal["content"] = []any{map[string]any{"type": "refusal", "refusal": "Cannot comply."}}
-	result, err := buildGenerateOutputFromParsedForAdapter(EndpointResponses, AdapterOpenAIResponses, map[string]any{"output": []any{refusal, final}}, false)
+	result, err := buildGenerateOutputFromParsedForAdapter(EndpointResponses, AdapterOpenAIResponses, map[string]any{"id": "r", "object": "response", "status": "completed", "output": []any{refusal, final}}, false)
 	require.NoError(t, err)
 	require.True(t, result.Refused)
 	require.Equal(t, `{"ok":true}`, result.Text)
@@ -36,22 +36,22 @@ func TestResponsesPhaseProjection(t *testing.T) {
 		if phase == "legacy-absent" {
 			delete(legacy, "phase")
 		}
-		result, err := buildGenerateOutputFromParsedForAdapter(EndpointResponses, AdapterOpenAIResponses, map[string]any{"output": []any{legacy}}, false)
+		result, err := buildGenerateOutputFromParsedForAdapter(EndpointResponses, AdapterOpenAIResponses, map[string]any{"id": "r", "object": "response", "status": "completed", "output": []any{legacy}}, false)
 		require.NoError(t, err)
 		require.Equal(t, "Old answer", result.Text)
 	}
 	call := map[string]any{"type": "function_call", "call_id": "c", "name": "lookup", "arguments": "{}"}
 	for name, items := range map[string][]any{
 		"unknown": {phaseFixture("future", "x")}, "empty": {phaseFixture("", "x")}, "nonstring": {phaseFixture(1, "x")},
-		"commentary only": {commentary}, "late commentary": {final, commentary}, "duplicate final": {final, final},
+		"commentary only": {commentary}, "late commentary": {final, commentary}, "duplicate final": {final, phaseFixture("final_answer", "other")},
 		"mixed legacy": {phaseFixture(nil, "old"), final}, "final tool": {final, call}, "refusal tool": {refusal, call},
 	} {
 		t.Run(name, func(t *testing.T) {
-			_, err := buildGenerateOutputFromParsedForAdapter(EndpointResponses, AdapterOpenAIResponses, map[string]any{"output": items}, false)
+			_, err := buildGenerateOutputFromParsedForAdapter(EndpointResponses, AdapterOpenAIResponses, map[string]any{"id": "r", "object": "response", "status": "completed", "output": items}, false)
 			require.ErrorIs(t, err, errInvalidResponsesPhase)
 		})
 	}
-	result, err = buildGenerateOutputFromParsedForAdapter(EndpointResponses, AdapterOpenAIResponses, map[string]any{"output": []any{commentary, call}}, false)
+	result, err = buildGenerateOutputFromParsedForAdapter(EndpointResponses, AdapterOpenAIResponses, map[string]any{"id": "r", "object": "response", "status": "completed", "output": []any{commentary, call}}, false)
 	require.NoError(t, err)
 	require.Equal(t, "Working", result.Text)
 	require.Len(t, result.ToolCalls, 1)
@@ -71,12 +71,12 @@ func TestResponsesPhaseStreaming(t *testing.T) {
 	send("response.output_text.done", map[string]any{"output_index": 0, "text": "Working"})
 	send("response.output_item.added", map[string]any{"output_index": 1, "item": final})
 	send("response.output_text.delta", map[string]any{"output_index": 1, "delta": "answer"})
-	send("response.completed", map[string]any{"response": map[string]any{"output": []any{commentary, final}}})
+	send("response.completed", map[string]any{"response": map[string]any{"id": "r", "object": "response", "status": "completed", "output": []any{commentary, final}}})
 	require.Equal(t, "answer", result.Text)
 	require.Equal(t, "answer", visible.String())
 	require.Contains(t, result.ReplayStateJSON, "commentary")
 	require.ErrorIs(t, applyResponsesStreamEvent(AdapterOpenAIResponses, "response.output_item.added", map[string]any{"output_index": 2, "item": phaseFixture("unknown", "bad")}, "", result, nil), errInvalidResponsesPhase)
-	require.ErrorIs(t, applyResponsesStreamEvent(AdapterOpenAIResponses, "response.completed", map[string]any{"response": map[string]any{"output": []any{commentary}}}, "", result, nil), errInvalidResponsesPhase)
+	require.ErrorIs(t, applyResponsesStreamEvent(AdapterOpenAIResponses, "response.completed", map[string]any{"response": map[string]any{"id": "r", "object": "response", "status": "completed", "output": []any{commentary}}}, "", result, nil), errInvalidResponsesPhase)
 }
 func TestAnthropicMalformedStreamJSONFailsClosed(t *testing.T) {
 	parser := &anthropicSSEParser{result: &GenerateOutput{}}
@@ -94,7 +94,7 @@ func TestResponsesUnassociatedStreamDeltasWaitForProjection(t *testing.T) {
 	require.NoError(t, applyResponsesTextDeltaEvent(map[string]any{"item_id": "other", "output_index": 0, "delta": "Working"}, result, callback))
 	require.Empty(t, visible.String())
 	final := phaseFixture("final_answer", "answer")
-	require.NoError(t, applyResponsesCompletedEvent(AdapterOpenAIResponses, "response.completed", map[string]any{"response": map[string]any{"output": []any{phaseFixture("commentary", "Working"), final}}}, result, callback))
+	require.NoError(t, applyResponsesCompletedEvent(AdapterOpenAIResponses, "response.completed", map[string]any{"response": map[string]any{"id": "r", "object": "response", "status": "completed", "output": []any{phaseFixture("commentary", "Working"), final}}}, result, callback))
 	require.Equal(t, "answer", visible.String())
 	require.Equal(t, "answer", result.Text)
 }
@@ -111,7 +111,7 @@ func TestResponsesCompletedEmitsMissingTextExactlyOnce(t *testing.T) {
 				require.NoError(t, applyResponsesTextDeltaEvent(map[string]any{"output_index": 0, "delta": partial}, result, callback))
 			}
 			require.NoError(t, applyResponsesTextDoneEvent(map[string]any{"output_index": 0, "text": "answer"}, result, "text"))
-			event := map[string]any{"response": map[string]any{"output": []any{final}}}
+			event := map[string]any{"response": map[string]any{"id": "r", "object": "response", "status": "completed", "output": []any{final}}}
 			require.NoError(t, applyResponsesCompletedEvent(AdapterOpenAIResponses, "response.completed", event, result, callback))
 			require.NoError(t, applyResponsesCompletedEvent(AdapterOpenAIResponses, "response.completed", event, result, callback))
 			require.Equal(t, "answer", visible.String())
@@ -124,7 +124,7 @@ func TestExplicitResponsesPhaseRequiresPhysicalOutput(t *testing.T) {
 	for _, content := range []any{nil, "text", []any{}, []any{map[string]any{"type": "input_text", "text": "x"}}, []any{map[string]any{"type": "output_text"}}, []any{map[string]any{"type": "output_text", "text": nil}}, []any{map[string]any{"type": "refusal", "refusal": ""}}} {
 		item := phaseFixture("final_answer", "")
 		item["content"] = content
-		_, err := buildGenerateOutputFromParsedForAdapter(EndpointResponses, AdapterOpenAIResponses, map[string]any{"output": []any{item}}, false)
+		_, err := buildGenerateOutputFromParsedForAdapter(EndpointResponses, AdapterOpenAIResponses, map[string]any{"id": "r", "object": "response", "status": "completed", "output": []any{item}}, false)
 		require.ErrorIs(t, err, errInvalidResponsesPhase)
 	}
 }
@@ -148,7 +148,7 @@ func TestLegacyResponsesCompletionReconcilesText(t *testing.T) {
 					require.NoError(t, applyResponsesTextDeltaEvent(map[string]any{"output_index": 0, "delta": partial}, result, callback))
 				}
 				require.NoError(t, applyResponsesTextDoneEvent(map[string]any{"output_index": 0, "text": "answer"}, result, "text"))
-				event := map[string]any{"response": map[string]any{"output": []any{item}}}
+				event := map[string]any{"response": map[string]any{"id": "r", "object": "response", "status": "completed", "output": []any{item}}}
 				for i := 0; i < 2; i++ {
 					require.NoError(t, applyResponsesCompletedEvent(AdapterOpenAIResponses, "response.completed", event, result, callback))
 					require.Equal(t, "answer", result.Text)
@@ -160,13 +160,12 @@ func TestLegacyResponsesCompletionReconcilesText(t *testing.T) {
 		}
 	}
 }
-func TestLegacyResponsesEmptyCompletionPreservesConfirmedText(t *testing.T) {
+func TestSparseNativeCompletionCannotConfirmDeltas(t *testing.T) {
 	result := &GenerateOutput{Text: "answer"}
-	require.NoError(t, applyResponsesCompletedEvent(AdapterOpenAIResponses, "response.completed", map[string]any{"response": map[string]any{"id": "r"}}, result, nil))
-	require.Equal(t, "answer", result.Text)
+	require.ErrorIs(t, applyResponsesCompletedEvent(AdapterOpenAIResponses, "response.completed", map[string]any{"response": map[string]any{"id": "r"}}, result, nil), errInvalidResponsesEnvelope)
 }
 
-func TestLegacyDoneReconcilesWithoutCompletionOutput(t *testing.T) {
+func TestDoneReconcilesWithCompletionOutput(t *testing.T) {
 	for _, omitted := range []bool{true, false} {
 		for _, noCallback := range []bool{true, false} {
 			result := &GenerateOutput{}
@@ -183,7 +182,7 @@ func TestLegacyDoneReconcilesWithoutCompletionOutput(t *testing.T) {
 			require.NoError(t, applyResponsesTextDeltaEvent(map[string]any{"output_index": 0, "delta": "ans"}, result, callback))
 			require.NoError(t, applyResponsesTextDoneEvent(map[string]any{"output_index": 0, "text": "answer"}, result, "text"))
 			require.NoError(t, applyResponsesTextDoneEvent(map[string]any{"output_index": 0, "text": "answer"}, result, "text"))
-			require.NoError(t, applyResponsesCompletedEvent(AdapterOpenAIResponses, "response.completed", map[string]any{"response": map[string]any{"id": "r"}}, result, callback))
+			require.NoError(t, applyResponsesCompletedEvent(AdapterOpenAIResponses, "response.completed", map[string]any{"response": map[string]any{"id": "r", "object": "response", "status": "completed", "output": []any{phaseFixture(nil, "answer")}}}, result, callback))
 			require.Equal(t, "answer", result.Text)
 			if !noCallback {
 				require.Equal(t, "answer", visible.String())
@@ -194,7 +193,7 @@ func TestLegacyDoneReconcilesWithoutCompletionOutput(t *testing.T) {
 	}
 }
 
-func TestLegacySparseCompletionEventSequence(t *testing.T) {
+func TestUnphasedCompletionEventSequence(t *testing.T) {
 	for _, omitted := range []bool{true, false} {
 		for _, noCallback := range []bool{true, false} {
 			result := &GenerateOutput{}
@@ -212,7 +211,7 @@ func TestLegacySparseCompletionEventSequence(t *testing.T) {
 				{"type": "response.output_item.added", "output_index": 0, "item": item},
 				{"type": "response.output_text.delta", "item_id": "m", "output_index": 0, "content_index": 0, "delta": "ans"},
 				{"type": "response.output_text.done", "item_id": "m", "output_index": 0, "content_index": 0, "text": "answer"},
-				{"type": "response.completed", "response": map[string]any{"id": "r"}},
+				{"type": "response.completed", "response": map[string]any{"id": "r", "object": "response", "status": "completed", "output": []any{map[string]any{"id": "m", "type": "message", "content": []any{map[string]any{"type": "output_text", "text": "answer"}}}}}},
 			}
 			for _, event := range events {
 				require.NoError(t, applyResponsesStreamEvent(AdapterOpenAIResponses, "", event, "", result, callback))
@@ -247,13 +246,12 @@ func TestResponsesItemIdentityIsImmutable(t *testing.T) {
 	require.Equal(t, [2]int{}, key)
 }
 
-// An absent final message can confirm earlier SSE output, but cannot create it.
 func TestResponsesTerminalEvidence(t *testing.T) {
-	envelope := map[string]any{"status": "completed", "output": []any{}}
+	envelope := map[string]any{"id": "r", "object": "response", "status": "completed", "output": []any{}}
 	completed := map[string]any{"response": envelope}
 	require.ErrorIs(t, applyResponsesStreamEvent(AdapterOpenAIResponses, "response.completed", completed, "", &GenerateOutput{}, nil), errInvalidResponsesEnvelope)
 	retained := &GenerateOutput{Text: "answer"}
-	require.NoError(t, applyResponsesStreamEvent(AdapterOpenAIResponses, "response.completed", completed, "", retained, nil))
+	require.ErrorIs(t, applyResponsesStreamEvent(AdapterOpenAIResponses, "response.completed", completed, "", retained, nil), errInvalidResponsesEnvelope)
 	require.Equal(t, "answer", retained.Text)
 	require.ErrorIs(t, applyResponsesStreamEvent(AdapterOpenAIResponses, "response.incomplete", nil, "", retained, nil), errIncompleteResponsesOutput)
 	envelope["error"] = map[string]any{"message": "failed"}
@@ -270,12 +268,11 @@ func TestGenerateRejectsEmptyCompletedResponsesMessage(t *testing.T) {
 func TestNativeResponsesCallValidationScopes(t *testing.T) {
 	// OpenRouter and the vendor extension list are not the official output schema.
 	alias := map[string]any{"type": "function_call", "id": "vendor-id", "name": "example", "input": map[string]any{}}
-	tests := []struct{ adapter, field string }{
-		{AdapterOpenRouterResponses, "output"}, {AdapterOpenAIResponses, "tool_calls"},
-	}
-	for _, tc := range tests {
-		out, err := buildGenerateOutputFromParsedForAdapter(EndpointResponses, tc.adapter, map[string]any{tc.field: []any{alias}}, false)
-		require.NoError(t, err)
-		require.Len(t, out.ToolCalls, 1)
+	out, err := buildGenerateOutputFromParsedForAdapter(EndpointResponses, AdapterOpenRouterResponses, map[string]any{"output": []any{alias}}, false)
+	require.NoError(t, err)
+	require.Len(t, out.ToolCalls, 1)
+	for _, field := range []string{"output", "tool_calls"} {
+		_, err := buildGenerateOutputFromParsedForAdapter(EndpointResponses, AdapterOpenAIResponses, map[string]any{"id": "r", "object": "response", "status": "completed", field: []any{alias}}, false)
+		require.ErrorIs(t, err, errInvalidResponsesEnvelope)
 	}
 }

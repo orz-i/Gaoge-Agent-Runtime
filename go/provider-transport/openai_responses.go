@@ -25,7 +25,6 @@ const (
 	valueContentText122E4760                = "content_text"
 	valueContents80305C22                   = "contents"
 	valueCustomToolCall09C0F085             = "custom_tool_call"
-	valueFunction24B5C282                   = "function"
 	valueFunctionCall1DF305D6               = "function_call"
 	valueFunctionCallOutput9A6E5C46         = "function_call_output"
 	valueImageJpegE9507F70                  = "image/jpeg"
@@ -58,24 +57,8 @@ type openAIResponsesAdapter struct {
 	client *Client
 }
 
-func upsertOpenAIResponsesReplayItem(raw string, outputIndex int, item map[string]interface{}) string {
-	if outputIndex < 0 || len(item) == 0 {
-		return raw
-	}
-	existing := decodeProviderReplayItems(raw, AdapterOpenAIResponses)
-	if outputIndex > len(existing) {
-		return raw
-	}
-	if outputIndex == len(existing) {
-		existing = append(existing, cloneMap(item))
-	} else {
-		existing[outputIndex] = cloneMap(item)
-	}
-	return encodeProviderReplayItems(AdapterOpenAIResponses, providerReplayItemsAsInterfaces(existing))
-}
-
-func parseResponseServerToolCallAt(item map[string]interface{}, outputIndex interface{}) ToolCall {
-	call := parseResponseServerToolCall(item)
+func parseResponseServerToolCallAt(adapter string, item map[string]interface{}, outputIndex interface{}) ToolCall {
+	call := parseResponseServerToolCall(adapter, item)
 	if strings.TrimSpace(call.ToolCallID) != "" || outputIndex == nil {
 		return call
 	}
@@ -526,7 +509,7 @@ func applyResponsesStreamEvent(
 		eventType = strings.TrimSpace(eventName)
 	}
 
-	if handled, err := applyResponsesServerToolStatusEvent(eventType, parsed, result, onEvent); handled {
+	if handled, err := applyResponsesServerToolStatusEvent(adapter, eventType, parsed, result, onEvent); handled {
 		return err
 	}
 	if handler, ok := responsesStreamNoErrorEventHandlers[eventType]; ok {
@@ -603,13 +586,8 @@ func handleResponsesOutputItemStreamEvent(ctx responsesStreamEventContext) error
 	if err := rememberResponsesPhase(ctx.result, item, index); err != nil {
 		return err
 	}
-	if err := mergeResponsesStreamOutputItem(ctx.result, item, ctx.parsed["output_index"], ctx.onEvent); err != nil {
+	if err := mergeResponsesStreamOutputItem(ctx.adapter, ctx.result, item, ctx.parsed["output_index"], ctx.onEvent); err != nil {
 		return err
-	}
-	if ctx.eventType == "response.output_item.done" && NormalizeAdapter(ctx.adapter) == AdapterOpenAIResponses {
-		ctx.result.ReplayStateJSON = upsertOpenAIResponsesReplayItem(
-			ctx.result.ReplayStateJSON, index, item,
-		)
 	}
 	return nil
 }
@@ -619,6 +597,9 @@ func handleResponsesCustomToolInputStreamEvent(ctx responsesStreamEventContext) 
 }
 
 func handleResponsesFunctionCallArgumentsStreamEvent(ctx responsesStreamEventContext) error {
+	if NormalizeAdapter(ctx.adapter) == AdapterOpenAIResponses {
+		return nil
+	}
 	return mergeResponsesToolInputEvent(ctx.result, ctx.parsed, ctx.onEvent)
 }
 
@@ -654,13 +635,13 @@ func handleResponsesErrorStreamEvent(ctx responsesStreamEventContext) error {
 	return parseResponsesStreamErrorEvent(ctx.parsed, ctx.rawBody)
 }
 
-func applyResponsesServerToolStatusEvent(
+func applyResponsesServerToolStatusEvent(adapter string,
 	eventType string,
 	parsed map[string]interface{},
 	result *GenerateOutput,
 	onEvent func(GenerateStreamEvent) error,
 ) (bool, error) {
-	call, ok := parseResponsesServerToolStatusEvent(eventType, parsed)
+	call, ok := parseResponsesServerToolStatusEvent(adapter, eventType, parsed)
 	if !ok {
 		return false, nil
 	}
@@ -821,12 +802,16 @@ func applyResponsesCompletedEvent(
 	if err != nil {
 		return err
 	}
-	// Sparse final SSE receipts may legitimately confirm earlier deltas or tools.
-	if envelope["status"] == "completed" && emptyResponsesResult(output) && emptyResponsesResult(result) {
+	// Only vendor-specific receipts can confirm earlier partial output.
+	native := NormalizeAdapter(adapter) == AdapterOpenAIResponses
+	if envelope["status"] == "completed" && emptyResponsesResult(output) && (native || emptyResponsesResult(result)) {
 		return errInvalidResponsesEnvelope
 	}
+	if native {
+		result.ResponseID = output.ResponseID
+	}
 	visibleText := output.Text
-	if visibleText == "" && !output.responsesPhased {
+	if visibleText == "" && !output.responsesPhased && !native {
 		visibleText = result.Text
 	}
 	if visibleText != "" {
@@ -841,7 +826,7 @@ func applyResponsesCompletedEvent(
 	}
 	// A nonempty completed projection is authoritative for legacy endpoints too.
 	// An absent compatible completion payload must not erase confirmed deltas.
-	if output.responsesPhased || output.Text != "" {
+	if native || output.responsesPhased || output.Text != "" {
 		result.Text = output.Text
 	}
 	if err := emitResponsesCompletedReasoning(eventType, result, output, onEvent); err != nil {
@@ -891,7 +876,7 @@ func emitResponsesCompletedUsage(
 	})
 }
 
-func parseResponsesServerToolStatusEvent(eventType string, parsed map[string]interface{}) (ToolCall, bool) {
+func parseResponsesServerToolStatusEvent(adapter string, eventType string, parsed map[string]interface{}) (ToolCall, bool) {
 	value := strings.TrimSpace(eventType)
 	if !strings.HasPrefix(value, "response.") {
 		return ToolCall{}, false
@@ -904,7 +889,7 @@ func parseResponsesServerToolStatusEvent(eventType string, parsed map[string]int
 			break
 		}
 	}
-	if status == "" || !isResponsesServerToolCallType(value) {
+	if status == "" || !isResponsesServerToolCallType(adapter, value) {
 		return ToolCall{}, false
 	}
 	item := cloneMap(asMap(parsed["item"]))
@@ -913,18 +898,18 @@ func parseResponsesServerToolStatusEvent(eventType string, parsed map[string]int
 	}
 	mergeMapValueIfEmpty(item, valueType1F400FCE, value)
 	mergeMapValueIfEmpty(item, "status", status)
-	for _, key := range responseServerToolIdentifierKeys() {
+	for _, key := range responseServerToolIdentifierKeys(adapter) {
 		mergeMapValueIfEmpty(item, key, parsed[key])
 	}
 	for _, key := range []string{"action", valueArgumentsEF974DA2, valueInput53CC344B, "query", valueOutputAD4FEFDA, "outputs", "results", "search_results", valueSources6CEF08E9, valueCitations47439605, "data", "items", valueContent95A71030, "response", "result", "error"} {
 		mergeMapValueIfEmpty(item, key, parsed[key])
 	}
-	return parseResponseServerToolCallAt(item, parsed["output_index"]), true
+	return parseResponseServerToolCallAt(adapter, item, parsed["output_index"]), true
 }
 
-func responseServerToolIdentifierKeys() []string {
+func responseServerToolIdentifierKeys(adapter string) []string {
 	keys := []string{"item_id", "id", valueCallIdFD3C070D, "tool_call_id"}
-	for _, extension := range allResponsesProtocolExtensions() {
+	for _, extension := range responsesProtocolExtensionsForAdapter(adapter) {
 		if extension.serverToolIdentifierKeys != nil {
 			keys = append(keys, extension.serverToolIdentifierKeys()...)
 		}
@@ -932,7 +917,7 @@ func responseServerToolIdentifierKeys() []string {
 	return keys
 }
 
-func mergeResponsesStreamOutputItem(
+func mergeResponsesStreamOutputItem(adapter string,
 	result *GenerateOutput,
 	item map[string]interface{},
 	outputIndex interface{},
@@ -941,11 +926,13 @@ func mergeResponsesStreamOutputItem(
 	if result == nil || len(item) == 0 {
 		return nil
 	}
-	if !isResponsesServerToolCallItem(item) {
-		mergeResponsesOutputItem(result, item, false, outputIndex)
+	if !isResponsesServerToolCallItem(adapter, item) {
+		if NormalizeAdapter(adapter) != AdapterOpenAIResponses || !isResponsesClientToolCallType(getString(item["type"])) {
+			mergeResponsesOutputItem(adapter, result, item, outputIndex)
+		}
 		return nil
 	}
-	call := parseResponseServerToolCallAt(item, outputIndex)
+	call := parseResponseServerToolCallAt(adapter, item, outputIndex)
 	appendUniqueToolCall(&result.ServerToolCalls, call)
 	appendResponsesGeneratedImages(result, item)
 	result.Citations = appendUniqueStrings(result.Citations, parseResponseCitations(item)...)
@@ -1013,66 +1000,39 @@ func parseResponsesOutput(adapter string, parsed map[string]interface{}, result 
 		return err
 	}
 	outputItems := asSlice(parsed[valueOutputAD4FEFDA])
-	if NormalizeAdapter(adapter) == AdapterOpenAIResponses {
-		if err := validateNativeResponsesCalls(outputItems); err != nil {
+	native := NormalizeAdapter(adapter) == AdapterOpenAIResponses
+	if native {
+		if err := validateNativeResponsesOutput(parsed, outputItems); err != nil {
 			return err
 		}
 	}
-	phaseItems := append([]any(nil), outputItems...)
-	phaseItems = append(phaseItems, asSlice(parsed["tool_calls"])...)
-	phaseText, phased, refused, err := projectResponsesPhase(phaseItems)
+	phaseText, phased, refused, err := projectResponsesPhase(adapter, outputItems)
 	if err != nil {
 		return err
 	}
-	result.responsesPhased = phased
-	result.Refused = refused
-	result.Text = getString(parsed[valueOutputTextFDC62B9B])
-	if NormalizeAdapter(adapter) == AdapterOpenAIResponses {
+	result.responsesPhased, result.Refused = phased, refused
+	result.Text = phaseText
+	if native {
 		result.ReplayStateJSON = encodeProviderReplayItems(AdapterOpenAIResponses, outputItems)
+	} else if !phased && phaseText == "" {
+		result.Text = getString(parsed[valueOutputTextFDC62B9B])
 	}
-	textChunks := make([]string, 0, len(outputItems))
-
-	for outputIndex, raw := range outputItems {
-		item := asMap(raw)
-		if chunk := mergeResponsesOutputItem(result, item, true, outputIndex); chunk != "" {
-			textChunks = append(textChunks, chunk)
+	for index, raw := range outputItems {
+		mergeResponsesOutputItem(adapter, result, asMap(raw), index)
+	}
+	// xAI also reports hosted operations outside output. They cannot
+	// authorize local tools, even on the explicitly selected xAI route.
+	if isXAIResponsesAdapter(adapter) {
+		for index, raw := range asSlice(parsed["tool_calls"]) {
+			if item := asMap(raw); isResponsesServerToolCallItem(adapter, item) {
+				mergeResponsesOutputItem(adapter, result, item, index)
+			}
 		}
-	}
-
-	if result.Text == "" && len(textChunks) > 0 {
-		result.Text = strings.Join(textChunks, "")
-	}
-
-	mergeResponsesTopLevelToolCalls(result, parsed["tool_calls"])
-
-	if phased {
-		result.Text = phaseText
 	}
 	result.Usage = parseOpenAICompatibleUsageForAdapter(adapter, parsed)
-	result.ServerSideToolUsage = parseServerSideToolUsage(parsed)
+	result.ServerSideToolUsage = parseServerSideToolUsage(adapter, parsed)
 	result.Citations = appendUniqueStrings(result.Citations, parseResponseCitations(parsed)...)
 	return nil
-}
-
-func mergeResponsesTopLevelToolCalls(result *GenerateOutput, raw interface{}) {
-	if result == nil {
-		return
-	}
-	for outputIndex, value := range asSlice(raw) {
-		item := asMap(value)
-		if len(item) == 0 {
-			continue
-		}
-		if isResponsesServerToolCallItem(item) {
-			appendUniqueToolCall(&result.ServerToolCalls, parseResponseServerToolCallAt(item, outputIndex))
-			result.Citations = appendUniqueStrings(result.Citations, parseResponseCitations(item)...)
-			continue
-		}
-		itemType := strings.TrimSpace(getString(item[valueType1F400FCE]))
-		if isResponsesClientToolCallType(itemType) {
-			appendUniqueToolCall(&result.ToolCalls, parseResponseToolCall(item))
-		}
-	}
 }
 
 func mergeReasoningDeltaOutput(dst **ReasoningOutput, delta *ReasoningDelta) {
@@ -1234,75 +1194,42 @@ func mergeReasoningOutput(dst **ReasoningOutput, src *ReasoningOutput) {
 	}
 }
 
-func mergeResponsesOutputItem(result *GenerateOutput, item map[string]interface{}, collectText bool, outputIndex interface{}) string {
-	if result == nil || len(item) == 0 {
-		return ""
-	}
+func mergeResponsesOutputItem(adapter string, result *GenerateOutput, item map[string]interface{}, outputIndex interface{}) {
 	itemType := strings.TrimSpace(getString(item[valueType1F400FCE]))
 	switch {
 	case itemType == valueReasoning506E158B:
 		mergeReasoningOutput(&result.Reasoning, parseReasoningOutputItem(item))
-	case isResponsesServerToolCallItem(item):
-		appendUniqueToolCall(&result.ServerToolCalls, parseResponseServerToolCallAt(item, outputIndex))
+	case isResponsesServerToolCallItem(adapter, item):
+		appendUniqueToolCall(&result.ServerToolCalls, parseResponseServerToolCallAt(adapter, item, outputIndex))
 		appendResponsesGeneratedImages(result, item)
 		result.Citations = appendUniqueStrings(result.Citations, parseResponseCitations(item)...)
 	case isResponsesClientToolCallType(itemType):
-		appendUniqueToolCall(&result.ToolCalls, parseResponseToolCall(item))
+		id, _ := item["call_id"].(string)
+		args, _ := item["arguments"].(string)
+		if NormalizeAdapter(adapter) == AdapterOpenRouterResponses || isXAIResponsesAdapter(adapter) {
+			if id == "" {
+				id = getString(item["id"])
+			}
+			if args == "" {
+				args = normalizeJSONString(item["input"])
+			}
+		}
+		appendUniqueToolCall(&result.ToolCalls, ToolCall{
+			ProviderItemID: getString(item["id"]), ToolCallID: id, ToolType: itemType,
+			ToolName: getString(item["name"]), ArgumentsJSON: args,
+			Status: firstNonEmptyString(getString(item["status"]), valueRequested53D2A287),
+		})
 	default:
 		result.Citations = appendUniqueStrings(result.Citations, parseResponseCitations(item)...)
-		if collectText {
-			return extractOutputTextChunk(item)
-		}
-	}
-	return ""
-}
-
-func parseResponseToolCall(item map[string]interface{}) ToolCall {
-	arguments := normalizeJSONString(item[valueArgumentsEF974DA2])
-	if arguments == "" {
-		arguments = normalizeJSONString(item[valueInput53CC344B])
-	}
-	if arguments == "" {
-		arguments = "{}"
-	}
-
-	providerItemID := strings.TrimSpace(getString(item["id"]))
-	toolCallID := strings.TrimSpace(getString(item[valueCallIdFD3C070D]))
-	if toolCallID == "" {
-		toolCallID = providerItemID
-	}
-
-	toolName := strings.TrimSpace(getString(item[valueNameC25F4D03]))
-	if toolName == "" {
-		toolName = strings.TrimSpace(getStringFromPath(item, valueFunction24B5C282, valueNameC25F4D03))
-	}
-
-	toolType := strings.TrimSpace(getString(item[valueType1F400FCE]))
-	if toolType == "" {
-		toolType = valueFunction24B5C282
-	}
-
-	status := strings.TrimSpace(getString(item["status"]))
-	if status == "" {
-		status = valueRequested53D2A287
-	}
-
-	return ToolCall{
-		ProviderItemID: providerItemID,
-		ToolCallID:     toolCallID,
-		ToolType:       toolType,
-		ToolName:       toolName,
-		ArgumentsJSON:  arguments,
-		Status:         status,
 	}
 }
 
-func parseResponseServerToolCall(item map[string]interface{}) ToolCall {
+func parseResponseServerToolCall(adapter string, item map[string]interface{}) ToolCall {
 	itemType := strings.TrimSpace(getString(item[valueType1F400FCE]))
 	if itemType == "" {
 		itemType = "server_tool_call"
 	}
-	toolCallID := responseServerToolCallID(item, itemType)
+	toolCallID := responseServerToolCallID(adapter, item, itemType)
 	toolName := firstNonEmptyString(getString(item[valueNameC25F4D03]), responseServerToolNameFromType(itemType))
 	status := firstNonEmptyString(getString(item["status"]), "completed")
 	actionInputJSON, actionOutputJSON := splitResponsesServerToolAction(item["action"])
@@ -1338,8 +1265,8 @@ func parseResponseServerToolCall(item map[string]interface{}) ToolCall {
 	}
 }
 
-func responseServerToolCallID(item map[string]interface{}, itemType string) string {
-	for _, extension := range allResponsesProtocolExtensions() {
+func responseServerToolCallID(adapter string, item map[string]interface{}, itemType string) string {
+	for _, extension := range responsesProtocolExtensionsForAdapter(adapter) {
 		if extension.serverToolCallID == nil {
 			continue
 		}
@@ -1387,12 +1314,12 @@ func splitResponsesServerToolAction(raw interface{}) (string, string) {
 	return normalizeJSONString(input), outputJSON
 }
 
-func isResponsesServerToolCallItem(item map[string]interface{}) bool {
+func isResponsesServerToolCallItem(adapter string, item map[string]interface{}) bool {
 	itemType := strings.TrimSpace(getString(item[valueType1F400FCE]))
-	if isResponsesServerToolCallType(itemType) {
+	if isResponsesServerToolCallType(adapter, itemType) {
 		return true
 	}
-	for _, extension := range allResponsesProtocolExtensions() {
+	for _, extension := range responsesProtocolExtensionsForAdapter(adapter) {
 		if extension.isServerToolCallItem != nil && extension.isServerToolCallItem(item) {
 			return true
 		}
@@ -1400,7 +1327,7 @@ func isResponsesServerToolCallItem(item map[string]interface{}) bool {
 	return false
 }
 
-func isResponsesServerToolCallType(itemType string) bool {
+func isResponsesServerToolCallType(adapter string, itemType string) bool {
 	switch strings.TrimSpace(itemType) {
 	case "web_search_call",
 		"web_search_call_output",
@@ -1426,7 +1353,7 @@ func isResponsesServerToolCallType(itemType string) bool {
 		"local_shell_call_output":
 		return true
 	default:
-		for _, extension := range allResponsesProtocolExtensions() {
+		for _, extension := range responsesProtocolExtensionsForAdapter(adapter) {
 			if extension.isServerToolCallType != nil && extension.isServerToolCallType(itemType) {
 				return true
 			}
@@ -1436,14 +1363,7 @@ func isResponsesServerToolCallType(itemType string) bool {
 }
 
 func isResponsesClientToolCallType(itemType string) bool {
-	value := strings.TrimSpace(itemType)
-	if value == "" {
-		return false
-	}
-	if value == valueFunctionCall1DF305D6 || value == "tool_call" || value == valueCustomToolCall09C0F085 {
-		return true
-	}
-	return strings.HasSuffix(value, "_tool_call") && !isResponsesServerToolCallType(value)
+	return itemType == valueFunctionCall1DF305D6 || itemType == valueCustomToolCall09C0F085
 }
 
 func parseResponseCitations(parsed map[string]interface{}) []string {
@@ -1493,7 +1413,7 @@ func collectResponseCitationURLs(raw interface{}, result *[]string) {
 	}
 }
 
-func parseServerSideToolUsage(parsed map[string]interface{}) map[string]int64 {
+func parseServerSideToolUsage(adapter string, parsed map[string]interface{}) map[string]int64 {
 	usage := asMap(parsed["usage"])
 	if len(usage) == 0 {
 		return nil
@@ -1510,14 +1430,14 @@ func parseServerSideToolUsage(parsed map[string]interface{}) map[string]int64 {
 	}
 	result := make(map[string]int64, len(raw))
 	for key, value := range raw {
-		if normalized := normalizeServerSideToolUsageKey(key); normalized != "" {
+		if normalized := normalizeServerSideToolUsageKey(adapter, key); normalized != "" {
 			result[normalized] = toInt64(value)
 		}
 	}
 	return result
 }
 
-func normalizeServerSideToolUsageKey(key string) string {
+func normalizeServerSideToolUsageKey(adapter string, key string) string {
 	value := strings.TrimSpace(key)
 	value = strings.TrimSuffix(value, "_calls")
 	value = strings.TrimSuffix(value, "_call")
@@ -1525,7 +1445,7 @@ func normalizeServerSideToolUsageKey(key string) string {
 	case valueWebSearch29553E49, valueCodeInterpreterEE1C409F, "image_generation", "shell", "file_search", "mcp", "document_search":
 		return value
 	default:
-		for _, extension := range allResponsesProtocolExtensions() {
+		for _, extension := range responsesProtocolExtensionsForAdapter(adapter) {
 			if extension.normalizeServerSideToolUsageKey == nil {
 				continue
 			}
@@ -1535,14 +1455,4 @@ func normalizeServerSideToolUsageKey(key string) string {
 		}
 		return key
 	}
-}
-
-func extractOutputTextChunk(item map[string]interface{}) string {
-	if chunk := extractContentText(item[valueContent95A71030]); chunk != "" {
-		return chunk
-	}
-	if chunk := getString(item[valueText239B340C]); chunk != "" {
-		return chunk
-	}
-	return ""
 }

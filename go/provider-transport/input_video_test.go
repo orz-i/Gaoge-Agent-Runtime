@@ -55,7 +55,7 @@ func TestVideoTransmitsOriginalBytesAndTextOverGenerationAndStreams(t *testing.T
 
 func nativeVideoTestResponse(protocol string, streaming bool) string {
 	if protocol == AdapterOpenAIResponses {
-		response := `{"id":"video-response","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"video received"}]}]}`
+		response := `{"id":"video-response","object":"response","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"video received"}]}]}`
 		if streaming {
 			return "data: {\"type\":\"response.output_text.delta\",\"delta\":\"video received\"}\n\ndata: {\"type\":\"response.completed\",\"response\":" + response + "}\n\n"
 		}

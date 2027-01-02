@@ -811,5 +811,508 @@
         "arguments": "{}"
       }
     ]
+  },
+  {
+    "name": "duplicate-envelope-owner",
+    "raw": "{\"object\":\"response\",\"ID\":\"other\",\"id\":\"resp-corpus\",\"status\":\"completed\",\"output\":[{\"type\":\"function_call\",\"id\":\"fc\",\"name\":\"example\",\"call_id\":\"call-original\",\"arguments\":\"{\\\"x\\\":1}\",\"status\":\"completed\"}]}",
+    "reject": true,
+    "errorCategory": "invalid_output",
+    "stopReason": "not_deliverable",
+    "calls": 0,
+    "tools": []
+  },
+  {
+    "name": "duplicate-escaped-item-key",
+    "raw": "{\"object\":\"response\",\"id\":\"resp-corpus\",\"status\":\"completed\",\"output\":[{\"type\":\"function_call\",\"id\":\"fc\",\"name\":\"example\",\"call_\\u0069d\":\"shadow\",\"call_id\":\"call-original\",\"arguments\":\"{\\\"x\\\":1}\",\"status\":\"completed\"}]}",
+    "reject": true,
+    "errorCategory": "invalid_output",
+    "stopReason": "not_deliverable",
+    "calls": 0,
+    "tools": []
+  },
+  {
+    "name": "duplicate-nested-field",
+    "raw": "{\"object\":\"response\",\"id\":\"resp-corpus\",\"status\":\"completed\",\"output\":[{\"type\":\"message\",\"id\":\"msg\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"shadow\",\"text\":\"OK\"}]},{\"type\":\"function_call\",\"id\":\"fc\",\"name\":\"example\",\"call_id\":\"call-original\",\"arguments\":\"{\\\"x\\\":1}\",\"status\":\"completed\"}]}",
+    "reject": true,
+    "errorCategory": "invalid_output",
+    "stopReason": "not_deliverable",
+    "calls": 0,
+    "tools": []
+  },
+  {
+    "name": "duplicate-arguments",
+    "raw": "{\"object\":\"response\",\"id\":\"resp-corpus\",\"status\":\"completed\",\"output\":[{\"type\":\"function_call\",\"id\":\"fc\",\"name\":\"example\",\"call_id\":\"call-original\",\"arguments\":\"{\\\"nested\\\":[{\\\"x\\\":1,\\\"x\\\":2}]}\",\"status\":\"completed\"}]}",
+    "reject": true,
+    "errorCategory": "invalid_output",
+    "stopReason": "not_deliverable",
+    "calls": 0,
+    "tools": []
+  },
+  {
+    "name": "folded-arguments",
+    "raw": "{\"object\":\"response\",\"id\":\"resp-corpus\",\"status\":\"completed\",\"output\":[{\"type\":\"function_call\",\"id\":\"fc\",\"name\":\"example\",\"call_id\":\"call-original\",\"arguments\":\"{\\\"X\\\":1,\\\"x\\\":2}\",\"status\":\"completed\"}]}",
+    "reject": true,
+    "errorCategory": "invalid_output",
+    "stopReason": "not_deliverable",
+    "calls": 0,
+    "tools": []
+  },
+  {
+    "name": "unpaired-surrogate-arguments",
+    "raw": "{\"object\":\"response\",\"id\":\"resp-corpus\",\"status\":\"completed\",\"output\":[{\"type\":\"function_call\",\"id\":\"fc\",\"name\":\"example\",\"call_id\":\"call-original\",\"arguments\":\"{\\\"id\\\":\\\"\\\\ud800\\\"}\",\"status\":\"completed\"}]}",
+    "reject": true,
+    "errorCategory": "invalid_output",
+    "stopReason": "not_deliverable",
+    "calls": 0,
+    "tools": []
+  },
+  {
+    "name": "numeric-arguments",
+    "raw": "{\"object\":\"response\",\"id\":\"resp-corpus\",\"status\":\"completed\",\"output\":[{\"type\":\"function_call\",\"id\":\"fc\",\"name\":\"example\",\"call_id\":\"call-original\",\"arguments\":\"1\",\"status\":\"completed\"}]}",
+    "reject": true,
+    "errorCategory": "invalid_output",
+    "stopReason": "not_deliverable",
+    "calls": 0,
+    "tools": []
+  },
+  {
+    "name": "object-arguments-not-encoded",
+    "raw": "{\"object\":\"response\",\"id\":\"resp-corpus\",\"status\":\"completed\",\"output\":[{\"type\":\"function_call\",\"id\":\"fc\",\"name\":\"example\",\"call_id\":\"call-original\",\"arguments\":{\"x\":1},\"status\":\"completed\"}]}",
+    "reject": true,
+    "errorCategory": "invalid_output",
+    "stopReason": "not_deliverable",
+    "calls": 0,
+    "tools": []
+  },
+  {
+    "name": "trailing-arguments",
+    "raw": "{\"object\":\"response\",\"id\":\"resp-corpus\",\"status\":\"completed\",\"output\":[{\"type\":\"function_call\",\"id\":\"fc\",\"name\":\"example\",\"call_id\":\"call-original\",\"arguments\":\"{}{}\",\"status\":\"completed\"}]}",
+    "reject": true,
+    "errorCategory": "invalid_output",
+    "stopReason": "not_deliverable",
+    "calls": 0,
+    "tools": []
+  },
+  {
+    "name": "duplicate-call-id",
+    "raw": "{\"object\":\"response\",\"id\":\"resp-corpus\",\"status\":\"completed\",\"output\":[{\"type\":\"function_call\",\"id\":\"fc\",\"name\":\"example\",\"call_id\":\"call-original\",\"arguments\":\"{\\\"x\\\":1}\",\"status\":\"completed\"},{\"type\":\"function_call\",\"id\":\"fc-2\",\"name\":\"example\",\"call_id\":\"call-original\",\"arguments\":\"{\\\"x\\\":1}\",\"status\":\"completed\"}]}",
+    "reject": true,
+    "errorCategory": "invalid_output",
+    "stopReason": "not_deliverable",
+    "calls": 0,
+    "tools": []
+  },
+  {
+    "name": "duplicate-output-item-id",
+    "raw": "{\"object\":\"response\",\"id\":\"resp-corpus\",\"status\":\"completed\",\"output\":[{\"type\":\"function_call\",\"id\":\"fc\",\"name\":\"example\",\"call_id\":\"call-original\",\"arguments\":\"{\\\"x\\\":1}\",\"status\":\"completed\"},{\"type\":\"function_call\",\"id\":\"fc\",\"name\":\"example\",\"call_id\":\"call-2\",\"arguments\":\"{\\\"x\\\":1}\",\"status\":\"completed\"}]}",
+    "reject": true,
+    "errorCategory": "invalid_output",
+    "stopReason": "not_deliverable",
+    "calls": 0,
+    "tools": []
+  },
+  {
+    "name": "padded-item-id",
+    "raw": "{\"object\":\"response\",\"id\":\"resp-corpus\",\"status\":\"completed\",\"output\":[{\"type\":\"function_call\",\"id\":\" fc\",\"name\":\"example\",\"call_id\":\"call-original\",\"arguments\":\"{\\\"x\\\":1}\",\"status\":\"completed\"}]}",
+    "reject": true,
+    "errorCategory": "invalid_output",
+    "stopReason": "not_deliverable",
+    "calls": 0,
+    "tools": []
+  },
+  {
+    "name": "padded-response-id",
+    "raw": "{\"object\":\"response\",\"id\":\" resp-corpus\",\"status\":\"completed\",\"output\":[{\"type\":\"function_call\",\"id\":\"fc\",\"name\":\"example\",\"call_id\":\"call-original\",\"arguments\":\"{\\\"x\\\":1}\",\"status\":\"completed\"}]}",
+    "reject": true,
+    "errorCategory": "invalid_output",
+    "stopReason": "not_deliverable",
+    "calls": 0,
+    "tools": []
+  },
+  {
+    "name": "missing-response-id",
+    "raw": "{\"object\":\"response\",\"id\":null,\"status\":\"completed\",\"output\":[{\"type\":\"function_call\",\"id\":\"fc\",\"name\":\"example\",\"call_id\":\"call-original\",\"arguments\":\"{\\\"x\\\":1}\",\"status\":\"completed\"}]}",
+    "reject": true,
+    "errorCategory": "invalid_output",
+    "stopReason": "not_deliverable",
+    "calls": 0,
+    "tools": []
+  },
+  {
+    "name": "foreign-response",
+    "raw": "{\"object\":\"chat.completion\",\"id\":\"resp-corpus\",\"status\":\"completed\",\"output\":[{\"type\":\"function_call\",\"id\":\"fc\",\"name\":\"example\",\"call_id\":\"call-original\",\"arguments\":\"{\\\"x\\\":1}\",\"status\":\"completed\"}]}",
+    "reject": true,
+    "errorCategory": "invalid_output",
+    "stopReason": "not_deliverable",
+    "calls": 0,
+    "tools": []
+  },
+  {
+    "name": "null-status",
+    "raw": "{\"object\":\"response\",\"id\":\"resp-corpus\",\"status\":null,\"output\":[{\"type\":\"function_call\",\"id\":\"fc\",\"name\":\"example\",\"call_id\":\"call-original\",\"arguments\":\"{\\\"x\\\":1}\",\"status\":\"completed\"}]}",
+    "reject": true,
+    "errorCategory": "invalid_output",
+    "stopReason": "not_deliverable",
+    "calls": 0,
+    "tools": []
+  },
+  {
+    "name": "no-status",
+    "raw": "{\"object\":\"response\",\"id\":\"resp-corpus\",\"output\":[{\"type\":\"function_call\",\"id\":\"fc\",\"name\":\"example\",\"call_id\":\"call-original\",\"arguments\":\"{\\\"x\\\":1}\",\"status\":\"completed\"}]}",
+    "reject": true,
+    "errorCategory": "invalid_output",
+    "stopReason": "not_deliverable",
+    "calls": 0,
+    "tools": []
+  },
+  {
+    "name": "native-and-alias",
+    "raw": "{\"object\":\"response\",\"id\":\"resp-corpus\",\"status\":\"completed\",\"output\":[{\"type\":\"function_call\",\"id\":\"fc\",\"name\":\"example\",\"call_id\":\"call-original\",\"arguments\":\"{\\\"x\\\":1}\",\"status\":\"completed\"}],\"tool_calls\":[{\"type\":\"function_call\",\"id\":\"fc\",\"name\":\"example\",\"call_id\":\"call-original\",\"arguments\":\"{\\\"x\\\":1}\",\"status\":\"completed\"}]}",
+    "reject": true,
+    "errorCategory": "invalid_output",
+    "stopReason": "not_deliverable",
+    "calls": 0,
+    "tools": []
+  },
+  {
+    "name": "native-and-empty-alias",
+    "raw": "{\"object\":\"response\",\"id\":\"resp-corpus\",\"status\":\"completed\",\"output\":[{\"type\":\"function_call\",\"id\":\"fc\",\"name\":\"example\",\"call_id\":\"call-original\",\"arguments\":\"{\\\"x\\\":1}\",\"status\":\"completed\"}],\"tool_calls\":[]}",
+    "reject": true,
+    "errorCategory": "invalid_output",
+    "stopReason": "not_deliverable",
+    "calls": 0,
+    "tools": []
+  },
+  {
+    "name": "no-native-output",
+    "raw": "{\"object\":\"response\",\"id\":\"resp-corpus\",\"status\":\"completed\",\"output\":[],\"tool_calls\":[{\"type\":\"function_call\",\"id\":\"fc\",\"name\":\"example\",\"call_id\":\"call-original\",\"arguments\":\"{\\\"x\\\":1}\",\"status\":\"completed\"}]}",
+    "reject": true,
+    "errorCategory": "invalid_output",
+    "stopReason": "not_deliverable",
+    "calls": 0,
+    "tools": []
+  },
+  {
+    "name": "nonobject-output-item",
+    "raw": "{\"object\":\"response\",\"id\":\"resp-corpus\",\"status\":\"completed\",\"output\":[{\"type\":\"function_call\",\"id\":\"fc\",\"name\":\"example\",\"call_id\":\"call-original\",\"arguments\":\"{\\\"x\\\":1}\",\"status\":\"completed\"},1]}",
+    "reject": true,
+    "errorCategory": "invalid_output",
+    "stopReason": "not_deliverable",
+    "calls": 0,
+    "tools": []
+  },
+  {
+    "name": "unknown-call-alias",
+    "raw": "{\"object\":\"response\",\"id\":\"resp-corpus\",\"status\":\"completed\",\"output\":[{\"type\":\"project_tool_call\",\"id\":\"fc\",\"name\":\"example\",\"call_id\":\"call-original\",\"arguments\":\"{\\\"x\\\":1}\",\"status\":\"completed\"}]}",
+    "reject": true,
+    "errorCategory": "invalid_output",
+    "stopReason": "not_deliverable",
+    "calls": 0,
+    "tools": []
+  },
+  {
+    "name": "unfinished-reasoning",
+    "raw": "{\"object\":\"response\",\"id\":\"resp-corpus\",\"status\":\"completed\",\"output\":[{\"type\":\"reasoning\",\"status\":\"in_progress\"},{\"type\":\"function_call\",\"id\":\"fc\",\"name\":\"example\",\"call_id\":\"call-original\",\"arguments\":\"{\\\"x\\\":1}\",\"status\":\"completed\"}]}",
+    "reject": true,
+    "errorCategory": "invalid_output",
+    "stopReason": "not_deliverable",
+    "calls": 0,
+    "tools": []
+  },
+  {
+    "name": "completed-receipt",
+    "raw": "{\"object\":\"response\",\"id\":\"resp-corpus\",\"status\":\"completed\",\"output\":[{\"type\":\"function_call\",\"id\":\"fc\",\"name\":\"example\",\"call_id\":\"call-original\",\"arguments\":\"{\\\"x\\\":1}\",\"status\":\"completed\"}]}",
+    "reject": false,
+    "errorCategory": "none",
+    "stopReason": "tool_calls",
+    "calls": 1,
+    "tools": [
+      {
+        "id": "call-original",
+        "name": "example",
+        "arguments": "{\"x\":1}"
+      }
+    ]
+  },
+  {
+    "name": "sse-success",
+    "frames": [
+      "{\"type\":\"response.created\",\"response\":{\"object\":\"response\",\"id\":\"resp-corpus\",\"status\":\"in_progress\",\"output\":[]}}",
+      "{\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"type\":\"function_call\",\"id\":\"fc\",\"name\":\"example\",\"call_id\":\"call-original\",\"arguments\":\"\",\"status\":\"in_progress\"}}",
+      "{\"type\":\"response.function_call_arguments.delta\",\"item_id\":\"fc\",\"output_index\":0,\"delta\":\"{\\\"x\\\":\"}",
+      "{\"type\":\"response.function_call_arguments.done\",\"item_id\":\"fc\",\"output_index\":0,\"arguments\":\"{\\\"x\\\":1}\"}",
+      "{\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"function_call\",\"id\":\"fc\",\"name\":\"example\",\"call_id\":\"call-original\",\"arguments\":\"{\\\"x\\\":1}\",\"status\":\"completed\"}}",
+      "{\"type\":\"response.completed\",\"response\":{\"object\":\"response\",\"id\":\"resp-corpus\",\"status\":\"completed\",\"output\":[{\"type\":\"function_call\",\"id\":\"fc\",\"name\":\"example\",\"call_id\":\"call-original\",\"arguments\":\"{\\\"x\\\":1}\",\"status\":\"completed\"}]}}",
+      "[DONE]"
+    ],
+    "reject": false,
+    "errorCategory": "none",
+    "stopReason": "tool_calls",
+    "calls": 1,
+    "tools": [
+      {
+        "id": "call-original",
+        "name": "example",
+        "arguments": "{\"x\":1}"
+      }
+    ]
+  },
+  {
+    "name": "sse-final-only",
+    "frames": [
+      "{\"type\":\"response.completed\",\"response\":{\"object\":\"response\",\"id\":\"resp-corpus\",\"status\":\"completed\",\"output\":[{\"type\":\"function_call\",\"id\":\"fc\",\"name\":\"example\",\"call_id\":\"call-original\",\"arguments\":\"{\\\"x\\\":1}\",\"status\":\"completed\"}]}}"
+    ],
+    "reject": false,
+    "errorCategory": "none",
+    "stopReason": "tool_calls",
+    "calls": 1,
+    "tools": [
+      {
+        "id": "call-original",
+        "name": "example",
+        "arguments": "{\"x\":1}"
+      }
+    ]
+  },
+  {
+    "name": "sse-EOF-before-terminal",
+    "frames": [
+      "{\"type\":\"response.created\",\"response\":{\"object\":\"response\",\"id\":\"resp-corpus\",\"status\":\"in_progress\",\"output\":[]}}",
+      "{\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"type\":\"function_call\",\"id\":\"fc\",\"name\":\"example\",\"call_id\":\"call-original\",\"arguments\":\"\",\"status\":\"in_progress\"}}",
+      "{\"type\":\"response.function_call_arguments.done\",\"item_id\":\"fc\",\"output_index\":0,\"arguments\":\"{\\\"x\\\":1}\"}",
+      "{\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"function_call\",\"id\":\"fc\",\"name\":\"example\",\"call_id\":\"call-original\",\"arguments\":\"{\\\"x\\\":1}\",\"status\":\"completed\"}}"
+    ],
+    "reject": true,
+    "errorCategory": "incomplete_output",
+    "stopReason": "not_deliverable",
+    "calls": 0,
+    "tools": []
+  },
+  {
+    "name": "sse-DONE-without-terminal",
+    "frames": [
+      "{\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"type\":\"function_call\",\"id\":\"fc\",\"name\":\"example\",\"call_id\":\"call-original\",\"arguments\":\"\",\"status\":\"in_progress\"}}",
+      "[DONE]"
+    ],
+    "reject": true,
+    "errorCategory": "incomplete_output",
+    "stopReason": "not_deliverable",
+    "calls": 0,
+    "tools": []
+  },
+  {
+    "name": "sse-incomplete",
+    "frames": [
+      "{\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"type\":\"function_call\",\"id\":\"fc\",\"name\":\"example\",\"call_id\":\"call-original\",\"arguments\":\"\",\"status\":\"in_progress\"}}",
+      "{\"type\":\"response.incomplete\"}"
+    ],
+    "reject": true,
+    "errorCategory": "incomplete_output",
+    "stopReason": "not_deliverable",
+    "calls": 0,
+    "tools": []
+  },
+  {
+    "name": "sse-nonterminal-receipt",
+    "frames": [
+      "{\"type\":\"response.completed\",\"response\":{\"object\":\"response\",\"id\":\"resp-corpus\",\"status\":\"in_progress\",\"output\":[{\"type\":\"function_call\",\"id\":\"fc\",\"name\":\"example\",\"call_id\":\"call-original\",\"arguments\":\"{\\\"x\\\":1}\",\"status\":\"completed\"}]}}"
+    ],
+    "reject": true,
+    "errorCategory": "invalid_output",
+    "stopReason": "not_deliverable",
+    "calls": 0,
+    "tools": []
+  },
+  {
+    "name": "sse-duplicate-terminal",
+    "frames": [
+      "{\"type\":\"response.completed\",\"response\":{\"object\":\"response\",\"id\":\"resp-corpus\",\"status\":\"completed\",\"output\":[{\"type\":\"function_call\",\"id\":\"fc\",\"name\":\"example\",\"call_id\":\"call-original\",\"arguments\":\"{\\\"x\\\":1}\",\"status\":\"completed\"}]}}",
+      "{\"type\":\"response.completed\",\"response\":{\"object\":\"response\",\"id\":\"resp-corpus\",\"status\":\"completed\",\"output\":[{\"type\":\"function_call\",\"id\":\"fc\",\"name\":\"example\",\"call_id\":\"call-original\",\"arguments\":\"{\\\"x\\\":1}\",\"status\":\"completed\"}]}}"
+    ],
+    "reject": true,
+    "errorCategory": "invalid_output",
+    "stopReason": "not_deliverable",
+    "calls": 0,
+    "tools": []
+  },
+  {
+    "name": "sse-post-terminal-frame",
+    "frames": [
+      "{\"type\":\"response.completed\",\"response\":{\"object\":\"response\",\"id\":\"resp-corpus\",\"status\":\"completed\",\"output\":[{\"type\":\"function_call\",\"id\":\"fc\",\"name\":\"example\",\"call_id\":\"call-original\",\"arguments\":\"{\\\"x\\\":1}\",\"status\":\"completed\"}]}}",
+      "{\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"type\":\"function_call\",\"id\":\"fc\",\"name\":\"example\",\"call_id\":\"call-original\",\"arguments\":\"\",\"status\":\"in_progress\"}}"
+    ],
+    "reject": true,
+    "errorCategory": "invalid_output",
+    "stopReason": "not_deliverable",
+    "calls": 0,
+    "tools": []
+  },
+  {
+    "name": "sse-foreign-identity",
+    "frames": [
+      "{\"type\":\"response.created\",\"response\":{\"object\":\"response\",\"id\":\"resp-corpus\",\"status\":\"in_progress\",\"output\":[]}}",
+      "{\"type\":\"response.completed\",\"response\":{\"object\":\"response\",\"id\":\"other\",\"status\":\"completed\",\"output\":[{\"type\":\"function_call\",\"id\":\"fc\",\"name\":\"example\",\"call_id\":\"call-original\",\"arguments\":\"{\\\"x\\\":1}\",\"status\":\"completed\"}]}}"
+    ],
+    "reject": true,
+    "errorCategory": "invalid_output",
+    "stopReason": "not_deliverable",
+    "calls": 0,
+    "tools": []
+  },
+  {
+    "name": "sse-alias",
+    "frames": [
+      "{\"type\":\"response.completed\",\"response\":{\"object\":\"response\",\"id\":\"resp-corpus\",\"status\":\"completed\",\"output\":[{\"type\":\"function_call\",\"id\":\"fc\",\"name\":\"example\",\"call_id\":\"call-original\",\"arguments\":\"{\\\"x\\\":1}\",\"status\":\"completed\"}],\"tool_calls\":[{\"type\":\"function_call\",\"id\":\"fc\",\"name\":\"example\",\"call_id\":\"call-original\",\"arguments\":\"{\\\"x\\\":1}\",\"status\":\"completed\"}]}}"
+    ],
+    "reject": true,
+    "errorCategory": "invalid_output",
+    "stopReason": "not_deliverable",
+    "calls": 0,
+    "tools": []
+  },
+  {
+    "name": "sse-duplicate-key",
+    "frames": [
+      "{\"type\":\"response.failed\",\"type\":\"response.completed\",\"response\":{\"object\":\"response\",\"id\":\"resp-corpus\",\"status\":\"completed\",\"output\":[{\"type\":\"function_call\",\"id\":\"fc\",\"name\":\"example\",\"call_id\":\"call-original\",\"arguments\":\"{\\\"x\\\":1}\",\"status\":\"completed\"}]}}"
+    ],
+    "reject": true,
+    "errorCategory": "invalid_output",
+    "stopReason": "not_deliverable",
+    "calls": 0,
+    "tools": []
+  },
+  {
+    "name": "sse-changed-call-id",
+    "frames": [
+      "{\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"type\":\"function_call\",\"id\":\"fc\",\"name\":\"example\",\"call_id\":\"call-original\",\"arguments\":\"\",\"status\":\"in_progress\"}}",
+      "{\"type\":\"response.completed\",\"response\":{\"object\":\"response\",\"id\":\"resp-corpus\",\"status\":\"completed\",\"output\":[{\"type\":\"function_call\",\"id\":\"fc\",\"name\":\"example\",\"call_id\":\"substitute\",\"arguments\":\"{\\\"x\\\":1}\",\"status\":\"completed\"}]}}"
+    ],
+    "reject": true,
+    "errorCategory": "invalid_output",
+    "stopReason": "not_deliverable",
+    "calls": 0,
+    "tools": []
+  },
+  {
+    "name": "sse-changed-item-id",
+    "frames": [
+      "{\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"type\":\"function_call\",\"id\":\"fc\",\"name\":\"example\",\"call_id\":\"call-original\",\"arguments\":\"\",\"status\":\"in_progress\"}}",
+      "{\"type\":\"response.completed\",\"response\":{\"object\":\"response\",\"id\":\"resp-corpus\",\"status\":\"completed\",\"output\":[{\"type\":\"function_call\",\"id\":\"substitute\",\"name\":\"example\",\"call_id\":\"call-original\",\"arguments\":\"{\\\"x\\\":1}\",\"status\":\"completed\"}]}}"
+    ],
+    "reject": true,
+    "errorCategory": "invalid_output",
+    "stopReason": "not_deliverable",
+    "calls": 0,
+    "tools": []
+  },
+  {
+    "name": "sse-foreign-delta",
+    "frames": [
+      "{\"type\":\"response.function_call_arguments.delta\",\"item_id\":\"foreign\",\"output_index\":0,\"delta\":\"{\\\"x\\\":\"}",
+      "{\"type\":\"response.function_call_arguments.done\",\"item_id\":\"fc\",\"output_index\":0,\"arguments\":\"{\\\"x\\\":1}\"}",
+      "{\"type\":\"response.completed\",\"response\":{\"object\":\"response\",\"id\":\"resp-corpus\",\"status\":\"completed\",\"output\":[{\"type\":\"function_call\",\"id\":\"fc\",\"name\":\"example\",\"call_id\":\"call-original\",\"arguments\":\"{\\\"x\\\":1}\",\"status\":\"completed\"}]}}"
+    ],
+    "reject": true,
+    "errorCategory": "invalid_output",
+    "stopReason": "not_deliverable",
+    "calls": 0,
+    "tools": []
+  },
+  {
+    "name": "sse-conflicting-delta",
+    "frames": [
+      "{\"type\":\"response.function_call_arguments.delta\",\"item_id\":\"fc\",\"output_index\":0,\"delta\":\"{\\\"other\\\":\"}",
+      "{\"type\":\"response.function_call_arguments.done\",\"item_id\":\"fc\",\"output_index\":0,\"arguments\":\"{\\\"x\\\":1}\"}",
+      "{\"type\":\"response.completed\",\"response\":{\"object\":\"response\",\"id\":\"resp-corpus\",\"status\":\"completed\",\"output\":[{\"type\":\"function_call\",\"id\":\"fc\",\"name\":\"example\",\"call_id\":\"call-original\",\"arguments\":\"{\\\"x\\\":1}\",\"status\":\"completed\"}]}}"
+    ],
+    "reject": true,
+    "errorCategory": "invalid_output",
+    "stopReason": "not_deliverable",
+    "calls": 0,
+    "tools": []
+  },
+  {
+    "name": "sse-conflicting-arguments",
+    "frames": [
+      "{\"type\":\"response.function_call_arguments.done\",\"item_id\":\"fc\",\"output_index\":0,\"arguments\":\"{\\\"x\\\":2}\"}",
+      "{\"type\":\"response.completed\",\"response\":{\"object\":\"response\",\"id\":\"resp-corpus\",\"status\":\"completed\",\"output\":[{\"type\":\"function_call\",\"id\":\"fc\",\"name\":\"example\",\"call_id\":\"call-original\",\"arguments\":\"{\\\"x\\\":1}\",\"status\":\"completed\"}]}}"
+    ],
+    "reject": true,
+    "errorCategory": "invalid_output",
+    "stopReason": "not_deliverable",
+    "calls": 0,
+    "tools": []
+  },
+  {
+    "name": "sse-missing-done-arguments",
+    "frames": [
+      "{\"type\":\"response.function_call_arguments.done\",\"item_id\":\"fc\",\"output_index\":0,\"arguments\":null}",
+      "{\"type\":\"response.completed\",\"response\":{\"object\":\"response\",\"id\":\"resp-corpus\",\"status\":\"completed\",\"output\":[{\"type\":\"function_call\",\"id\":\"fc\",\"name\":\"example\",\"call_id\":\"call-original\",\"arguments\":\"{\\\"x\\\":1}\",\"status\":\"completed\"}]}}"
+    ],
+    "reject": true,
+    "errorCategory": "invalid_output",
+    "stopReason": "not_deliverable",
+    "calls": 0,
+    "tools": []
+  },
+  {
+    "name": "sse-unknown-tool-index",
+    "frames": [
+      "{\"type\":\"response.output_item.added\",\"output_index\":1,\"item\":{\"type\":\"function_call\",\"id\":\"fc\",\"name\":\"example\",\"call_id\":\"call-original\",\"arguments\":\"\",\"status\":\"in_progress\"}}",
+      "{\"type\":\"response.completed\",\"response\":{\"object\":\"response\",\"id\":\"resp-corpus\",\"status\":\"completed\",\"output\":[{\"type\":\"function_call\",\"id\":\"fc\",\"name\":\"example\",\"call_id\":\"call-original\",\"arguments\":\"{\\\"x\\\":1}\",\"status\":\"completed\"}]}}"
+    ],
+    "reject": true,
+    "errorCategory": "invalid_output",
+    "stopReason": "not_deliverable",
+    "calls": 0,
+    "tools": []
+  },
+  {
+    "name": "sse-orphan-tool",
+    "frames": [
+      "{\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"type\":\"function_call\",\"id\":\"fc\",\"name\":\"example\",\"call_id\":\"call-original\",\"arguments\":\"\",\"status\":\"in_progress\"}}",
+      "{\"type\":\"response.completed\",\"response\":{\"object\":\"response\",\"id\":\"resp-corpus\",\"status\":\"completed\",\"output\":[{\"type\":\"message\",\"id\":\"msg\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"OK\"}]}]}}"
+    ],
+    "reject": true,
+    "errorCategory": "invalid_output",
+    "stopReason": "not_deliverable",
+    "calls": 0,
+    "tools": []
+  },
+  {
+    "name": "sse-duplicate-done",
+    "frames": [
+      "{\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"function_call\",\"id\":\"fc\",\"name\":\"example\",\"call_id\":\"call-original\",\"arguments\":\"{\\\"x\\\":1}\",\"status\":\"completed\"}}",
+      "{\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"function_call\",\"id\":\"fc\",\"name\":\"example\",\"call_id\":\"call-original\",\"arguments\":\"{\\\"x\\\":1}\",\"status\":\"completed\"}}",
+      "{\"type\":\"response.completed\",\"response\":{\"object\":\"response\",\"id\":\"resp-corpus\",\"status\":\"completed\",\"output\":[{\"type\":\"function_call\",\"id\":\"fc\",\"name\":\"example\",\"call_id\":\"call-original\",\"arguments\":\"{\\\"x\\\":1}\",\"status\":\"completed\"}]}}"
+    ],
+    "reject": true,
+    "errorCategory": "invalid_output",
+    "stopReason": "not_deliverable",
+    "calls": 0,
+    "tools": []
+  },
+  {
+    "name": "sse-done-altered",
+    "frames": [
+      "{\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"function_call\",\"id\":\"fc\",\"name\":\"example\",\"call_id\":\"call-original\",\"arguments\":\"{}\",\"status\":\"completed\"}}",
+      "{\"type\":\"response.completed\",\"response\":{\"object\":\"response\",\"id\":\"resp-corpus\",\"status\":\"completed\",\"output\":[{\"type\":\"function_call\",\"id\":\"fc\",\"name\":\"example\",\"call_id\":\"call-original\",\"arguments\":\"{\\\"x\\\":1}\",\"status\":\"completed\"}]}}"
+    ],
+    "reject": true,
+    "errorCategory": "invalid_output",
+    "stopReason": "not_deliverable",
+    "calls": 0,
+    "tools": []
+  },
+  {
+    "name": "sse-malformed-final-call",
+    "frames": [
+      "{\"type\":\"response.completed\",\"response\":{\"object\":\"response\",\"id\":\"resp-corpus\",\"status\":\"completed\",\"output\":[{\"type\":\"function_call\",\"id\":\"fc\",\"name\":\"example\",\"call_id\":\"call-original\",\"arguments\":\"{\\\"a\\\":1,\\\"a\\\":2}\",\"status\":\"completed\"}]}}"
+    ],
+    "reject": true,
+    "errorCategory": "invalid_output",
+    "stopReason": "not_deliverable",
+    "calls": 0,
+    "tools": []
   }
 ]

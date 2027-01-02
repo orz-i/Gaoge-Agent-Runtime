@@ -76,6 +76,7 @@ func TestParseChatStreamUsageIgnoresServiceTierOnlyChunks(t *testing.T) {
 
 func TestParseResponsesUsage(t *testing.T) {
 	payload := mustDecodeObject(t, `{
+		"id":"resp","object":"response","status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"ok"}]}],
 		"service_tier": "flex",
 		"usage": {
 			"input_tokens": 101,

@@ -270,27 +270,43 @@ func (items *completedOutputItems) reconcile(final *responseBody) error {
 	return nil
 }
 
-// completedToolArguments records finalized argument evidence independently of
-// output_item.done, then reconciles it before any executable call is emitted.
+// Reconcile each argument fragment against the final item at the same
+// output index. An arguments.done event cannot erase a conflicting delta.
+type toolArgumentEvidence struct {
+	id    string
+	delta strings.Builder
+	done  *string
+}
+
 type completedToolArguments struct {
-	byIndex map[int]struct{ id, arguments string }
+	byIndex map[int]*toolArgumentEvidence
 	size    int
 }
 
-func (a *completedToolArguments) observe(index *int, id string, arguments *string) error {
-	if index == nil || *index < 0 || *index >= maxReplayItems || id == "" || strings.TrimSpace(id) != id || arguments == nil || a.size+len(id)+len(*arguments) > maxReplayBytes {
+func (a *completedToolArguments) observe(index *int, id string, value *string, done bool) error {
+	if index == nil || *index < 0 || *index >= maxReplayItems || id == "" || strings.TrimSpace(id) != id || value == nil || a.size+len(id)+len(*value) > maxReplayBytes {
 		return providerhttp.ErrProtocol
 	}
 	if a.byIndex == nil {
-		a.byIndex = make(map[int]struct{ id, arguments string })
+		a.byIndex = make(map[int]*toolArgumentEvidence)
 	}
-	if _, exists := a.byIndex[*index]; exists {
+	e := a.byIndex[*index]
+	if e == nil {
+		e = &toolArgumentEvidence{id: id}
+		a.byIndex[*index] = e
+	}
+	if e.done != nil || e.id != id {
 		return providerhttp.ErrProtocol
 	}
-	a.byIndex[*index] = struct{ id, arguments string }{id, *arguments}
-	a.size += len(id) + len(*arguments)
+	if done {
+		e.done = value
+	} else {
+		e.delta.WriteString(*value)
+	}
+	a.size += len(id) + len(*value)
 	return nil
 }
+
 func (a *completedToolArguments) reconcile(final *responseBody) error {
 	for index, evidence := range a.byIndex {
 		if index >= len(final.Output) {
@@ -301,7 +317,7 @@ func (a *completedToolArguments) reconcile(final *responseBody) error {
 			ID        string  `json:"id"`
 			Arguments *string `json:"arguments"`
 		}
-		if json.Unmarshal(final.Output[index], &item) != nil || item.Type != "function_call" || item.ID != evidence.id || item.Arguments == nil || *item.Arguments != evidence.arguments {
+		if json.Unmarshal(final.Output[index], &item) != nil || item.Type != "function_call" || item.ID != evidence.id || item.Arguments == nil || evidence.done != nil && *item.Arguments != *evidence.done || !strings.HasPrefix(*item.Arguments, evidence.delta.String()) {
 			return providerhttp.ErrProtocol
 		}
 	}

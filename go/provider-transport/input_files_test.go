@@ -17,7 +17,7 @@ type originalFileTestRequest struct {
 
 func newOriginalFileTestServer(protocol string) (*httptest.Server, <-chan originalFileTestRequest) {
 	captured := make(chan originalFileTestRequest, 1)
-	response := `{"id":"resp-file","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"summary"}]}]}`
+	response := `{"id":"resp-file","object":"response","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"summary"}]}]}`
 	if protocol == AdapterOpenAIChatCompletions {
 		response = `{"choices":[{"message":{"role":"assistant","content":"summary"},"finish_reason":"stop"}]}`
 	}

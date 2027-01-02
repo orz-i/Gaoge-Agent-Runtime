@@ -84,31 +84,6 @@ const (
 )
 
 const (
-	EndpointAudioGenerations    = "audio_generations"
-	EndpointWorldGenerations    = "world_generations"
-	Endpoint3DGenerations       = "3d_generations"
-	EndpointAudioTranscriptions = "audio_transcriptions"
-	EndpointEmbeddings          = "embeddings"
-	EndpointRerank              = "rerank"
-	EndpointResponses           = "responses"
-
-	EndpointChatCompletions = "chat_completions"
-
-	EndpointInteractions = "interactions"
-
-	EndpointImageGenerations = "image_generations"
-
-	EndpointImageEdits = "image_edits"
-
-	EndpointMessages          = "messages"
-	EndpointVideoGenerations  = "video_generations"
-	EndpointSpeechGenerations = "speech_generations"
-	EndpointMusicGenerations  = "music_generations"
-
-	EndpointContentGenerationTasks = "content_generation_tasks"
-)
-
-const (
 	defaultConnectTimeoutMS    = 10000
 	defaultReadTimeoutMS       = 120000
 	defaultStreamIdleTimeoutMS = 60000
@@ -1595,33 +1570,6 @@ func extractReasoningDeltaText(raw interface{}) string {
 		}
 	}
 	return ""
-}
-
-func extractContentText(raw interface{}) string {
-	switch value := raw.(type) {
-	case string:
-		return value
-	case []interface{}:
-		chunks := make([]string, 0, len(value))
-		for _, item := range value {
-			if text := extractContentText(item); text != "" {
-				chunks = append(chunks, text)
-			}
-		}
-		return strings.Join(chunks, "")
-	case map[string]interface{}:
-		return extractContentObjectText(value)
-	}
-	return ""
-}
-
-func extractContentObjectText(value map[string]interface{}) string {
-	for _, key := range []string{valueText1D495308, "output_text", "input_text", "refusal"} {
-		if text := getString(value[key]); text != "" {
-			return text
-		}
-	}
-	return extractContentText(value[valueContent03EE2C26])
 }
 
 func getStringFromPath(payload map[string]interface{}, keys ...string) string {

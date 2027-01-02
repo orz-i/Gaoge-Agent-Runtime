@@ -451,10 +451,18 @@ func consumeOpenAIGenerateStream(
 	if err := parser.flush(); err != nil && !errors.Is(err, errStreamDone) {
 		return err
 	}
+	if parser.native != nil {
+		if parser.native.final == nil {
+			return errIncompleteResponsesOutput
+		}
+		return applyResponsesCompletedEvent(adapter, "response.completed", parser.native.final, result, onEvent)
+	}
 	return parser.flushChatVisibleBuffer()
 }
 
 type openAIGenerateSSEParser struct {
+	native                    *responsesStream
+	done                      bool
 	endpoint                  string
 	adapter                   string
 	eventName                 string
@@ -471,7 +479,12 @@ func newOpenAIGenerateSSEParser(
 	onEvent func(GenerateStreamEvent) error,
 	allowTextEncodedToolCalls bool,
 ) *openAIGenerateSSEParser {
+	var native *responsesStream
+	if normalizeEndpoint(endpoint) == EndpointResponses && NormalizeAdapter(adapter) == AdapterOpenAIResponses {
+		native = newResponsesStream()
+	}
 	return &openAIGenerateSSEParser{
+		native:                    native,
 		endpoint:                  normalizeEndpoint(endpoint),
 		adapter:                   adapter,
 		dataLines:                 make([]string, 0, 4),
@@ -512,7 +525,17 @@ func (p *openAIGenerateSSEParser) dispatch(eventName string, payloadText string)
 	if trimmedPayload == "" {
 		return nil
 	}
+	if p.done {
+		return errInvalidResponsesEnvelope
+	}
 	if trimmedPayload == valueDONEF318DF9A {
+		if p.native != nil {
+			if p.native.final == nil {
+				return errIncompleteResponsesOutput
+			}
+			p.done = true
+			return nil
+		}
 		if err := p.flushChatVisibleBuffer(); err != nil {
 			return err
 		}
@@ -522,7 +545,19 @@ func (p *openAIGenerateSSEParser) dispatch(eventName string, payloadText string)
 }
 
 func (p *openAIGenerateSSEParser) dispatchJSONPayload(eventName string, payloadText string) error {
-	parsed, err := decodeIndexedStreamObject(payloadText)
+	var parsed map[string]any
+	var err error
+	if p.native != nil {
+		parsed, err = decodeResponsesObject([]byte(payloadText))
+		if err == nil {
+			err = p.native.observe(eventName, parsed, len(payloadText))
+		}
+		if err == nil && p.native.final != nil {
+			return nil
+		}
+	} else {
+		parsed, err = decodeIndexedStreamObject(payloadText)
+	}
 	if err != nil {
 		return err
 	}
@@ -553,8 +588,14 @@ func (p *openAIGenerateSSEParser) flushChatVisibleBuffer() error {
 }
 
 func parseOpenAIGenerateOutput(endpoint string, adapter string, body []byte, allowTextEncodedToolCalls bool) (*GenerateOutput, error) {
-	parsed := make(map[string]interface{})
-	if err := json.Unmarshal(body, &parsed); err != nil {
+	var parsed map[string]any
+	var err error
+	if normalizeEndpoint(endpoint) == EndpointResponses && NormalizeAdapter(adapter) == AdapterOpenAIResponses {
+		parsed, err = decodeResponsesObject(body)
+	} else {
+		err = json.Unmarshal(body, &parsed)
+	}
+	if err != nil {
 		return nil, err
 	}
 
@@ -606,6 +647,9 @@ func buildGenerateOutputFromParsedForAdapter(endpoint string, adapter string, pa
 		}
 	}
 
+	if normalizeEndpoint(endpoint) == EndpointResponses && NormalizeAdapter(adapter) == AdapterOpenAIResponses {
+		return result, nil
+	}
 	if result.ResponseID == "" {
 		result.ResponseID = strings.TrimSpace(getStringFromPath(parsed, "response", "id"))
 	}

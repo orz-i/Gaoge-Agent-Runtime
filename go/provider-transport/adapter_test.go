@@ -1,6 +1,8 @@
 package transport
 
 import (
+	"errors"
+	"strings"
 	"testing"
 )
 
@@ -74,5 +76,39 @@ func TestImageAdapterCapabilities(t *testing.T) {
 	}
 	if got := DefaultEndpointForAdapter(AdapterVolcengineVideo); got != EndpointContentGenerationTasks {
 		t.Fatalf("expected Volcengine video endpoint, got %q", got)
+	}
+}
+
+func TestCatalogMatchesRoutableAdapters(t *testing.T) {
+	catalog := AdapterCatalog()
+	client := NewClient(nil)
+	if len(catalog) != 40 || len(client.adapters) != len(catalog) {
+		t.Fatalf("catalog=%d implementations=%d", len(catalog), len(client.adapters))
+	}
+	for id, d := range catalog {
+		t.Run(id, func(t *testing.T) {
+			route := RouteConfig{Protocol: "  " + strings.ToUpper(id) + "  "}
+			a, err := client.adapterFor(route)
+			if err != nil || a.Name() != id || d.Endpoint == "" || NormalizeAdapter(id) != id {
+				t.Fatalf("bad descriptor or route for %s: %+v, %v", id, d, err)
+			}
+			if d.Streaming != SupportsStreamingAdapter(id) || d.PreviousResponseID != SupportsPreviousResponseID(id) ||
+				d.ImageGeneration != IsImageGenerationAdapter(id) || d.ImageEdit != IsImageEditAdapter(id) ||
+				d.VideoGeneration != IsVideoGenerationAdapter(id) || d.Endpoint != DefaultEndpointForAdapter(id) {
+				t.Fatalf("transport capability drift for %s", id)
+			}
+		})
+	}
+	if catalog[AdapterAnthropicMessages].Endpoint != EndpointMessages || catalog[AdapterMiMoSpeech].Conversation {
+		t.Fatal("native messages and chat-shaped speech need distinct capabilities")
+	}
+	const host = "metix_sound_generations"
+	delete(catalog, AdapterOpenAIResponses)
+	catalog[host] = AdapterDescriptor{Endpoint: EndpointMusicGenerations}
+	if !IsImplementedAdapter(AdapterOpenAIResponses) || IsImplementedAdapter(host) || DefaultEndpointForAdapter(host) != "" {
+		t.Fatal("external mutation altered the transport catalog")
+	}
+	if _, err := client.adapterFor(RouteConfig{Protocol: host}); !errors.Is(err, ErrUnsupportedAdapter) {
+		t.Fatalf("host-only adapter routed by transport: %v", err)
 	}
 }

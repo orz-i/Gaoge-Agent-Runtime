@@ -1059,6 +1059,8 @@ func TestResponsesStreamReasoningSummaryDeltaIsEmittedAndStored(t *testing.T) {
 		`event: response.reasoning_summary_text.delta`,
 		`data: {"type":"response.reasoning_summary_text.delta","item_id":"rs_1","delta":"，再给出答案。"}`,
 		``,
+		`data: {"type":"response.completed","response":{"id":"r","object":"response","status":"completed","output":[{"type":"message","role":"assistant","id":"message","content":[{"type":"output_text","text":"ok"}]}]}}`,
+		``,
 	}, "\n")
 
 	reasoningText := ""
@@ -1083,7 +1085,7 @@ func TestResponsesCompletedReasoningSummaryIsEmittedWhenNoDeltaArrived(t *testin
 	result := &GenerateOutput{ToolCalls: make([]ToolCall, 0)}
 	rawStream := strings.Join([]string{
 		`event: response.completed`,
-		`data: {"type":"response.completed","response":{"id":"resp_1","output":[{"id":"rs_1","type":"reasoning","status":"completed","summary":[{"type":"summary_text","text":"这是完整思考摘要。"}]},{"type":"message","content":[{"type":"output_text","text":"最终答案"}]}],"usage":{"input_tokens":1,"output_tokens":2}}}`,
+		`data: {"type":"response.completed","response":{"id":"resp_1","object":"response","status":"completed","output":[{"id":"rs_1","type":"reasoning","status":"completed","summary":[{"type":"summary_text","text":"这是完整思考摘要。"}]},{"type":"message","content":[{"type":"output_text","text":"最终答案"}]}],"usage":{"input_tokens":1,"output_tokens":2}}}`,
 		``,
 	}, "\n")
 
@@ -1112,16 +1114,18 @@ func TestResponsesStreamDoneEventsAreMergedWithoutDuplicateText(t *testing.T) {
 	result := &GenerateOutput{ToolCalls: make([]ToolCall, 0)}
 	rawStream := strings.Join([]string{
 		`event: response.output_item.added`,
-		`data: {"type":"response.output_item.added","output_index":0,"item":{"id":"legacy-message","type":"message","content":[]}}`,
+		`data: {"type":"response.output_item.added","output_index":0,"item":{"id":"legacy-message","type":"message","role":"assistant","content":[]}}`,
 		``,
 		`event: response.output_text.delta`,
 		`data: {"type":"response.output_text.delta","delta":"Hello"}`,
 		``,
 		`event: response.output_text.done`,
-		`data: {"type":"response.output_text.done","text":"Hello"}`,
+		`data: {"type":"response.output_text.done","text":"Hello","item_id":"legacy-message","output_index":0,"content_index":0}`,
 		``,
 		`event: response.reasoning_summary_text.done`,
 		`data: {"type":"response.reasoning_summary_text.done","item_id":"rs_1","text":"简要思考"}`,
+		``,
+		`data: {"type":"response.completed","response":{"id":"r","object":"response","status":"completed","output":[{"id":"legacy-message","type":"message","role":"assistant","content":[{"type":"output_text","text":"Hello"}]}]}}`,
 		``,
 	}, "\n")
 
@@ -1153,7 +1157,7 @@ func TestParseResponsesSeparatesFunctionCallsFromServerSideToolCalls(t *testing.
 		}
 	}`)
 
-	result, err := buildGenerateOutputFromParsedForAdapter(EndpointResponses, AdapterOpenAIResponses, payload, false)
+	result, err := buildGenerateOutputFromParsedForAdapter(EndpointResponses, AdapterXAIResponses, payload, false)
 	require.NoError(t, err)
 	assertResponsesFunctionAndServerToolSeparation(t, result)
 }
@@ -1163,7 +1167,7 @@ func assertResponsesFunctionAndServerToolSeparation(t *testing.T, result *Genera
 	requireCondition(t, len(result.ToolCalls) == 1 && result.ToolCalls[0].ToolName == valueMemorySaveE2BC22BD, "expected only function_call to require local execution, got %#v", result.ToolCalls)
 	requireCondition(t, len(result.ServerToolCalls) == 1 && result.ServerToolCalls[0].ToolType == "x_search_call" && result.ServerToolCalls[0].ToolName == valueXSearchFB43F46C, "expected x_search_call as server-side tool trace, got %#v", result.ServerToolCalls)
 	requireEqual(t, result.Text, "done", "expected text output, got %q", result.Text)
-	requireCondition(t, result.Usage.InputTokens == 6 && result.Usage.OutputTokens == 6 && result.Usage.CacheReadTokens == 5 && result.Usage.ReasoningTokens == 7, "unexpected usage fallback parse: %+v", result.Usage)
+	requireCondition(t, result.Usage.InputTokens == 6 && result.Usage.OutputTokens == 13 && result.Usage.CacheReadTokens == 5 && result.Usage.ReasoningTokens == 7, "unexpected xAI usage parse: %+v", result.Usage)
 	requireEqual(t, result.ServerSideToolUsage[valueXSearchFB43F46C], int64(1), "expected server side tool usage, got %#v", result.ServerSideToolUsage)
 }
 
@@ -1176,7 +1180,7 @@ func TestParseResponsesCapturesServerSideToolCallOutputItems(t *testing.T) {
 		]
 	}`)
 
-	result, err := buildGenerateOutputFromParsedForAdapter(EndpointResponses, AdapterOpenAIResponses, payload, false)
+	result, err := buildGenerateOutputFromParsedForAdapter(EndpointResponses, AdapterXAIResponses, payload, false)
 	require.NoError(t, err)
 	if len(result.ServerToolCalls) != 1 {
 		t.Fatalf("expected merged server-side tool call, got %#v", result.ServerToolCalls)
@@ -1195,7 +1199,7 @@ func TestParseResponsesCapturesServerSideToolCallOutputItems(t *testing.T) {
 
 func TestParseResponsesCapturesSearchActionSourcesAsToolOutput(t *testing.T) {
 	payload := mustDecodeObject(t, `{
-		"id": "resp_1",
+		"id": "resp_1","object":"response","status":"completed",
 		"output": [
 			{"type":"web_search_call","id":"wsc_1","status":"completed","action":{"type":"search","query":"today news","sources":[{"type":"url","url":"https://example.com/a"},{"type":"url","url":"https://example.com/b"}]}}
 		]
@@ -1231,7 +1235,7 @@ func TestParseResponsesCapturesTopLevelServerSideToolCalls(t *testing.T) {
 		]
 	}`)
 
-	result, err := buildGenerateOutputFromParsedForAdapter(EndpointResponses, AdapterOpenAIResponses, payload, false)
+	result, err := buildGenerateOutputFromParsedForAdapter(EndpointResponses, AdapterXAIResponses, payload, false)
 	require.NoError(t, err)
 	assertTopLevelServerSideToolCalls(t, result)
 }
@@ -1247,7 +1251,7 @@ func assertTopLevelServerSideToolCalls(t *testing.T, result *GenerateOutput) {
 
 func TestParseResponsesCapturesOpenAINativeShellAndImageTools(t *testing.T) {
 	payload := mustDecodeObject(t, `{
-		"id": "resp_1",
+		"id": "resp_1","object":"response","status":"completed",
 		"output": [
 			{"type":"shell_call","id":"sh_1","status":"completed","input":{"cmd":"ls -la"},"output":{"stdout":"total 0"}},
 			{"type":"image_generation_call","id":"img_1","status":"completed","output_format":"png","result":"aW1hZ2U="}
@@ -1283,7 +1287,7 @@ func TestParseResponsesTreatsXSearchCustomCallsAsServerSide(t *testing.T) {
 		}
 	}`)
 
-	result, err := buildGenerateOutputFromParsedForAdapter(EndpointResponses, AdapterOpenAIResponses, payload, false)
+	result, err := buildGenerateOutputFromParsedForAdapter(EndpointResponses, AdapterXAIResponses, payload, false)
 	require.NoError(t, err)
 	if len(result.ToolCalls) != 0 {
 		t.Fatalf("expected x_search native custom calls not to require local execution, got %#v", result.ToolCalls)
@@ -1312,7 +1316,7 @@ func TestParseResponsesCapturesMixedWebAndXSearchToolShapes(t *testing.T) {
 		}
 	}`)
 
-	result, err := buildGenerateOutputFromParsedForAdapter(EndpointResponses, AdapterOpenAIResponses, payload, false)
+	result, err := buildGenerateOutputFromParsedForAdapter(EndpointResponses, AdapterXAIResponses, payload, false)
 	require.NoError(t, err)
 	assertMixedWebAndXSearchToolShapes(t, result)
 }
@@ -1341,7 +1345,7 @@ func TestParseXAIResponsesNormalizesBillableNativeToolUsage(t *testing.T) {
 		}
 	}`)
 
-	result, err := buildGenerateOutputFromParsedForAdapter(EndpointResponses, AdapterOpenAIResponses, payload, false)
+	result, err := buildGenerateOutputFromParsedForAdapter(EndpointResponses, AdapterXAIResponses, payload, false)
 	require.NoError(t, err)
 	if result.ServerSideToolUsage[valueWebSearch6C1E23E9] != 1 ||
 		result.ServerSideToolUsage[valueXSearchFB43F46C] != 2 ||
@@ -1352,9 +1356,9 @@ func TestParseXAIResponsesNormalizesBillableNativeToolUsage(t *testing.T) {
 	}
 }
 
-func TestParseResponsesKeepsClientToolCallsGeneric(t *testing.T) {
+func TestParseResponsesRejectsAmbiguousToolAliases(t *testing.T) {
 	payload := mustDecodeObject(t, `{
-		"id": "resp_1",
+		"id": "resp_1","object":"response","status":"completed",
 		"output": [
 			{"type":"custom_tool_call","call_id":"ctc_1","name":"browser.open","input":{"url":"https://example.com"}},
 			{"type":"project_tool_call","call_id":"ptc_1","name":"workspace.lookup","input":{"query":"readme"}}
@@ -1365,27 +1369,13 @@ func TestParseResponsesKeepsClientToolCallsGeneric(t *testing.T) {
 	}`)
 
 	result, err := buildGenerateOutputFromParsedForAdapter(EndpointResponses, AdapterOpenAIResponses, payload, false)
-	require.NoError(t, err)
-	if len(result.ServerToolCalls) != 0 {
-		t.Fatalf("expected no server-side tool calls for client tools, got %#v", result.ServerToolCalls)
-	}
-	if len(result.ToolCalls) != 3 {
-		t.Fatalf("expected generic client tool calls, got %#v", result.ToolCalls)
-	}
-	if result.ToolCalls[0].ToolName != "browser.open" || result.ToolCalls[0].ArgumentsJSON == "" {
-		t.Fatalf("expected custom tool call input to be captured, got %#v", result.ToolCalls[0])
-	}
-	if result.ToolCalls[1].ToolType != "project_tool_call" || result.ToolCalls[1].ToolName != "workspace.lookup" {
-		t.Fatalf("expected unknown client tool call type to stay generic, got %#v", result.ToolCalls[1])
-	}
-	if result.ToolCalls[2].ToolCallID != "ctc_2" || result.ToolCalls[2].ToolName != valueMemorySaveE2BC22BD {
-		t.Fatalf("expected top-level client tool call to be captured, got %#v", result.ToolCalls[2])
-	}
+	require.ErrorIs(t, err, errInvalidResponsesEnvelope)
+	require.Nil(t, result)
 }
 
 func TestParseResponsesCitationsFromOutputAnnotations(t *testing.T) {
 	payload := mustDecodeObject(t, `{
-		"id": "resp_1",
+		"id": "resp_1","object":"response","status":"completed",
 		"output": [
 			{"type":"message","content":[{"type":"output_text","text":"source","annotations":[{"type":"url_citation","url":"https://example.com/a"}]}]},
 			{"type":"web_search_call","id":"wsc_1","status":"completed","results":[{"url":"https://example.com/b"}]}
@@ -1403,7 +1393,9 @@ func TestResponsesOutputItemDoneCapturesServerSideToolCall(t *testing.T) {
 	result := &GenerateOutput{ToolCalls: make([]ToolCall, 0), ServerToolCalls: make([]ToolCall, 0)}
 	rawStream := strings.Join([]string{
 		valueEventResponseOutputItemDone3451AA40,
-		`data: {"type":"response.output_item.done","item":{"type":"web_search_call","id":"wsc_1","status":"completed","action":{"query":"weather"},"sources":[{"url":"https://example.com/weather"}]}}`,
+		`data: {"type":"response.output_item.done","output_index":0,"item":{"type":"web_search_call","id":"wsc_1","status":"completed","action":{"query":"weather"},"sources":[{"url":"https://example.com/weather"}]}}`,
+		``,
+		`data: {"type":"response.completed","response":{"id":"r","object":"response","status":"completed","output":[{"type":"web_search_call","id":"wsc_1","status":"completed","action":{"query":"weather"},"sources":[{"url":"https://example.com/weather"}]}]}}`,
 		``,
 	}, "\n")
 
@@ -1429,7 +1421,9 @@ func TestResponsesStreamEmitsServerSideToolStatusEvents(t *testing.T) {
 		`data: {"type":"response.web_search_call.in_progress","item_id":"wsc_1"}`,
 		``,
 		valueEventResponseOutputItemDone3451AA40,
-		`data: {"type":"response.output_item.done","item":{"type":"web_search_call","id":"wsc_1","status":"completed","action":{"query":"weather"},"sources":[{"url":"https://example.com/weather"}]}}`,
+		`data: {"type":"response.output_item.done","output_index":0,"item":{"type":"web_search_call","id":"wsc_1","status":"completed","action":{"query":"weather"},"sources":[{"url":"https://example.com/weather"}]}}`,
+		``,
+		`data: {"type":"response.completed","response":{"id":"r","object":"response","status":"completed","output":[{"type":"web_search_call","id":"wsc_1","status":"completed","action":{"query":"weather"},"sources":[{"url":"https://example.com/weather"}]}]}}`,
 		``,
 	}, "\n")
 
@@ -1458,7 +1452,9 @@ func TestResponsesServerToolFinalItemReplacesStreamingPlaceholder(t *testing.T) 
 		`data: {"type":"response.web_search_call.searching","action":{"type":"search","query":""}}`,
 		``,
 		valueEventResponseOutputItemDone3451AA40,
-		`data: {"type":"response.output_item.done","item":{"type":"web_search_call","id":"wsc_1","status":"completed","action":{"type":"search","query":"今日新闻","sources":[{"url":"https://example.com/news"}]}}}`,
+		`data: {"type":"response.output_item.done","output_index":0,"item":{"type":"web_search_call","id":"wsc_1","status":"completed","action":{"type":"search","query":"今日新闻","sources":[{"url":"https://example.com/news"}]}}}`,
+		``,
+		`data: {"type":"response.completed","response":{"id":"r","object":"response","status":"completed","output":[{"type":"web_search_call","id":"wsc_1","status":"completed","action":{"type":"search","query":"今日新闻","sources":[{"url":"https://example.com/news"}]}}]}}`,
 		``,
 	}, "\n")
 
@@ -1479,6 +1475,8 @@ func TestResponsesStreamStatusEventCapturesNestedServerToolItem(t *testing.T) {
 	rawStream := strings.Join([]string{
 		`event: response.web_search_call.searching`,
 		`data: {"type":"response.web_search_call.searching","item":{"id":"wsc_1","action":{"query":"weather"},"sources":[{"url":"https://example.com/source"}]}}`,
+		``,
+		`data: {"type":"response.completed","response":{"id":"r","object":"response","status":"completed","output":[{"type":"message","role":"assistant","id":"message","content":[{"type":"output_text","text":"ok"}]}]}}`,
 		``,
 	}, "\n")
 
@@ -1515,6 +1513,8 @@ func TestResponsesStreamUsesOutputIndexForIdlessParallelServerToolIdentity(t *te
 		``,
 		valueEventResponseOutputItemDone3451AA40,
 		`data: {"type":"response.output_item.done","item":{"type":"web_search_call","status":"completed","action":{"type":"search","query":"beta"}},"output_index":2}`,
+		``,
+		`data: {"type":"response.completed","response":{"id":"r","object":"response","status":"completed","output":[{"type":"message","role":"assistant","id":"message","content":[{"type":"output_text","text":"ok"}]},{"type":"web_search_call","status":"completed","action":{"type":"search","query":"alpha"}},{"type":"web_search_call","status":"completed","action":{"type":"search","query":"beta"}}]}}`,
 		``,
 	}, "\n")
 
@@ -1566,17 +1566,17 @@ func TestResponsesStreamCapturesXSearchCustomToolInput(t *testing.T) {
 	assertResponsesStreamXSearchCustomInput(t, result, events)
 }
 
-func TestResponsesStreamCapturesFunctionCallArgumentsWithoutFinalItem(t *testing.T) {
+func TestResponsesStreamRejectsFunctionCallArgumentsWithoutFinalItem(t *testing.T) {
 	result := &GenerateOutput{ToolCalls: make([]ToolCall, 0), ServerToolCalls: make([]ToolCall, 0)}
 	rawStream := strings.Join([]string{
 		eventResponseOutputItemAdded,
 		`data: {"type":"response.output_item.added","item":{"id":"fc_1","call_id":"call_1","arguments":"","name":"fixture_publish_result","type":"function_call","status":"in_progress"},"output_index":1}`,
 		``,
 		`event: response.function_call_arguments.delta`,
-		`data: {"type":"response.function_call_arguments.delta","item_id":"fc_1","delta":"{\"title\":\"第3—4集\""}`,
+		`data: {"type":"response.function_call_arguments.delta","output_index":1,"item_id":"fc_1","delta":"{\"title\":\"第3—4集\""}`,
 		``,
 		`event: response.function_call_arguments.done`,
-		`data: {"type":"response.function_call_arguments.done","item_id":"fc_1","arguments":"{\"title\":\"第3—4集\",\"operations\":[]}"}`,
+		`data: {"type":"response.function_call_arguments.done","output_index":1,"item_id":"fc_1","arguments":"{\"title\":\"第3—4集\",\"operations\":[]}"}`,
 		``,
 	}, "\n")
 
@@ -1588,11 +1588,9 @@ func TestResponsesStreamCapturesFunctionCallArgumentsWithoutFinalItem(t *testing
 		nil,
 		false,
 	)
-	requireNoError(t, err, "consume stream: %v")
-	requireCondition(t, len(result.ToolCalls) == 1, "expected one local tool call, got %#v", result.ToolCalls)
-	requireCondition(t, result.ToolCalls[0].ToolCallID == "call_1", "expected provider call ID, got %#v", result.ToolCalls[0])
-	requireCondition(t, json.Valid([]byte(result.ToolCalls[0].ArgumentsJSON)), "expected valid arguments, got %q", result.ToolCalls[0].ArgumentsJSON)
-	requireCondition(t, strings.Contains(result.ToolCalls[0].ArgumentsJSON, `"operations":[]`), "expected final arguments, got %q", result.ToolCalls[0].ArgumentsJSON)
+	require.ErrorIs(t, err, errIncompleteResponsesOutput)
+	require.Empty(t, result.ToolCalls)
+	require.Empty(t, result.ReplayStateJSON)
 }
 
 func TestResponsesStreamErrorTreatsSuccessStatusAsBadGateway(t *testing.T) {

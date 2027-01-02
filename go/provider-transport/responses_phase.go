@@ -1,7 +1,6 @@
 package transport
 
 import (
-	"encoding/json"
 	"errors"
 	"strings"
 )
@@ -12,8 +11,6 @@ var (
 	errIncompleteResponsesOutput = errors.New("incomplete Responses output")
 )
 
-// Compatible endpoints may omit a status; an explicit terminal receipt
-// cannot authorize delivery when it also declares failure or truncation.
 func validateResponsesCompletion(envelope map[string]any) error {
 	if status, present := envelope["status"]; present && status != "completed" {
 		if status == "incomplete" {
@@ -27,22 +24,50 @@ func validateResponsesCompletion(envelope map[string]any) error {
 	return nil
 }
 
-// The standard Responses function_call has three required physical fields.
-// Run this only on final OpenAI output items, never on incremental tool deltas
-// or vendor-specific custom tools. In particular, an omitted arguments string
-// is not evidence of a valid no-argument call; the latter has an explicit "{}".
-func validateNativeResponsesCalls(items []any) error {
+func physicalIdentity(raw any) bool {
+	id, ok := raw.(string)
+	return ok && id != "" && strings.TrimSpace(id) == id
+}
+
+func validResponseOwner(envelope map[string]any) bool {
+	_, alias := envelope["tool_calls"]
+	return !alias && envelope["object"] == "response" && physicalIdentity(envelope["id"]) &&
+		envelope["error"] == nil && envelope["incomplete_details"] == nil
+}
+
+func validateNativeResponsesOutput(envelope map[string]any, items []any) error {
+	if !validResponseOwner(envelope) || envelope["status"] != "completed" || len(items) == 0 {
+		return errInvalidResponsesEnvelope
+	}
+	ids, calls := map[string]bool{}, map[string]bool{}
 	for _, raw := range items {
 		item := asMap(raw)
-		if item["type"] != "function_call" {
-			continue
+		if id, present := item["id"]; present {
+			if !physicalIdentity(id) || ids[id.(string)] {
+				return errInvalidResponsesEnvelope
+			}
+			ids[id.(string)] = true
 		}
-		callID, _ := item["call_id"].(string)
-		name, _ := item["name"].(string)
-		arguments, _ := item["arguments"].(string)
-		if callID == "" || strings.TrimSpace(callID) != callID || name == "" || strings.TrimSpace(name) != name ||
-			!strings.HasPrefix(strings.TrimSpace(arguments), "{") || !json.Valid([]byte(arguments)) {
+		kind, _ := item["type"].(string)
+		if status, present := item["status"]; present && status != "completed" {
 			return errInvalidResponsesEnvelope
+		}
+		switch kind {
+		case "message", "reasoning":
+		case "function_call":
+			id, _ := item["call_id"].(string)
+			args, _ := item["arguments"].(string)
+			if !physicalIdentity(id) || calls[id] || !physicalIdentity(item["name"]) {
+				return errInvalidResponsesEnvelope
+			}
+			if _, err := decodeResponsesObject([]byte(args)); err != nil {
+				return err
+			}
+			calls[id] = true
+		default:
+			if kind != strings.TrimSpace(kind) || !isResponsesServerToolCallType(AdapterOpenAIResponses, kind) {
+				return errInvalidResponsesEnvelope
+			}
 		}
 	}
 	return nil
@@ -54,14 +79,14 @@ func emptyResponsesResult(out *GenerateOutput) bool {
 
 // Missing/null phases retain the existing compatible-endpoint projection.
 // Once phase is explicit, commentary is intermediate and cannot certify a final.
-func projectResponsesPhase(items []any) (string, bool, bool, error) {
-	var commentary strings.Builder
+func projectResponsesPhase(adapter string, items []any) (string, bool, bool, error) {
+	var commentary, unphased strings.Builder
 	var final string
 	var phased, legacy, legacyText, hasFinal, hasCall, hasHostedCall, refused bool
 	for _, raw := range items {
 		item := asMap(raw)
 		kind := getString(item["type"])
-		if isResponsesClientToolCallType(kind) {
+		if isResponsesClientToolCallType(kind) && !isResponsesServerToolCallItem(adapter, item) {
 			if status, present := item["status"]; present && status != "completed" {
 				return "", false, false, errInvalidResponsesPhase
 			}
@@ -69,7 +94,7 @@ func projectResponsesPhase(items []any) (string, bool, bool, error) {
 			continue
 		}
 		if kind != "message" {
-			hasHostedCall = hasHostedCall || isResponsesServerToolCallItem(item)
+			hasHostedCall = hasHostedCall || isResponsesServerToolCallItem(adapter, item)
 			continue
 		}
 		phase, explicit, err := responsesMessagePhase(item)
@@ -96,6 +121,7 @@ func projectResponsesPhase(items []any) (string, bool, bool, error) {
 		if !explicit {
 			legacy = true
 			legacyText = legacyText || text != ""
+			unphased.WriteString(text)
 			continue
 		}
 		phased = true
@@ -119,7 +145,7 @@ func projectResponsesPhase(items []any) (string, bool, bool, error) {
 		if refused && hasCall || legacy && !legacyText && !hasCall && !hasHostedCall {
 			return "", false, refused, errInvalidResponsesPhase
 		}
-		return "", false, refused, nil
+		return unphased.String(), false, refused, nil
 	}
 	// Refusal is global across phases, even when final content is valid JSON.
 	if legacy || (refused && hasCall) || (hasFinal && hasCall) || (!hasFinal && !hasCall) {

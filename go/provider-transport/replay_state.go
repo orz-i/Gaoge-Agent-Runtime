@@ -56,13 +56,3 @@ func decodeProviderReplayItems(raw string, protocol string) []map[string]interfa
 	}
 	return result
 }
-
-func providerReplayItemsAsInterfaces(items []map[string]interface{}) []interface{} {
-	result := make([]interface{}, 0, len(items))
-	for _, item := range items {
-		if len(item) != 0 {
-			result = append(result, cloneMap(item))
-		}
-	}
-	return result
-}
